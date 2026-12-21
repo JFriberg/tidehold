@@ -237,6 +237,11 @@ export function tarBall(): Geo {
   return model(parts, false);
 }
 
+/** What a spark ward throws: a mote of pale light, one unit in radius, longer than it is wide. */
+export function sparkMote(): Geo {
+  return model([ico(1, 1, { c: [P.wardLight, 0xffffff], glow: 2.8, rough: 1 }).scale(0.7, 0.7, 1.5)], false);
+}
+
 /** The stone a catapult throws: one unit in radius. */
 export function shotStone(): Geo {
   return model([boulder(1.9, 1.7, 1.8, 12, 207, { c: [P.rockDark, P.rockLight], rough: 0.96, vary: 0.12 })], false);

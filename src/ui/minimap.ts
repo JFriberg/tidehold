@@ -142,7 +142,7 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : '#c69a66';
+      ctx.fillStyle = b.type === BT.Stone ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
       ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
     }
     ctx.fillStyle = 'rgba(140,200,255,0.75)';
@@ -152,12 +152,31 @@ export class Minimap {
     }
     for (const id of w.devices) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stairs ? '#cbc6b8' : b.type === BT.Ward ? '#fff6cc' : '#f2b04a';
+      const lamp = b.type === BT.Ward || b.type === BT.Relay || b.type === BT.Spark || b.type === BT.Mend || b.type === BT.Kindler;
+      ctx.fillStyle = b.type === BT.Stairs ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot ? '#b98f5c' : '#f2b04a';
       ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
     }
     // The beacon.
     const bc = w.beacon;
     const pulse = 0.6 + 0.4 * Math.sin(this.t * 3);
+    // The cairn lights of the skerries: a grey ring while cold, a small sun once lit.
+    for (const c of w.cairns) {
+      const x = (c.x + 0.5) * K, z = (c.z + 0.5) * K;
+      ctx.beginPath();
+      ctx.arc(x, z, 2.6, 0, Math.PI * 2);
+      if (c.lit) {
+        ctx.fillStyle = '#ffd98a';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, z, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,196,96,${0.2 + 0.15 * pulse})`;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = c.progress > 0 ? `rgba(255,217,138,${0.5 + 0.5 * pulse})` : 'rgba(200,210,220,0.9)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
     ctx.beginPath();
     ctx.arc((bc.x + 1) * K, (bc.z + 1) * K, 4.2, 0, Math.PI * 2);
     ctx.fillStyle = `rgba(255,196,96,${0.25 + 0.2 * pulse})`;

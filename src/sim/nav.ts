@@ -106,9 +106,13 @@ export class Nav {
     const w = this.w;
     const c = z * MAP + x;
     const H = w.terrain.h[c];
-    if (y < H) return false;
     const i = idx(x, y, z);
-    if (y === H) {
+    if (y < H) {
+      // Inside the ground: only in a tunnel, on its floor (or on something built there), with room for a head.
+      const cave = w.terrain.cave;
+      if (!cave[i] || !cave[i + LAYER]) return false;
+      if (cave[i - LAYER] && !(w.flags[i - LAYER] & F_SUPPORT)) return false;
+    } else if (y === H) {
       if (H < (enemy ? SEA - 1 : SEA)) return false;
       if (w.colBlocked[c]) return false;
     } else if (!(w.flags[i - LAYER] & F_SUPPORT)) return false;
@@ -267,6 +271,20 @@ export class Nav {
     return out;
   }
 
+  /**
+   * Cells from which a digger can reach the cell (x, y, z) inside the ground: beside it with feet
+   * from two below to one above, or right under it when it is the roof over their head.
+   */
+  boreCells(x: number, y: number, z: number): number[] {
+    const out: number[] = [];
+    if (this.standable(x, y - 2, z)) out.push(idx(x, y - 2, z));
+    for (let k = 0; k < 4; k++) {
+      const nx = x + DIRS8[k][0], nz = z + DIRS8[k][1];
+      for (let fy = y + 1; fy >= y - 2; fy--) if (this.standable(nx, fy, nz)) out.push(idx(nx, fy, nz));
+    }
+    return out;
+  }
+
   /** Cells beside a column, about level with y (for working on a tree, a rock, a dig site). */
   besideColumn(x: number, z: number, y: number, includeSelf = false): number[] {
     const out: number[] = [];
@@ -418,7 +436,11 @@ export class Nav {
     const w = this.w;
     const c = z * MAP + x;
     const H = w.terrain.h[c];
-    if (y < H) return false;
+    if (y < H) {
+      const cave = w.terrain.cave;
+      const i = idx(x, y, z);
+      return cave[i] !== 0 && cave[i + LAYER] !== 0 && cave[i - LAYER] === 0;
+    }
     if (y === H) {
       if (H < SEA - 1) return false;
       if (w.colBlocked[c]) return false;
@@ -451,16 +473,16 @@ export class Nav {
     }
     if (dy === 0) return 1;
     // A flight of stairs is as good a way up for a raider as for anyone.
-    if (dy === 1) return w.flags[idx(ax, ay + 2, az)] & F_SOLID_E ? -1 : this.stepsUp(ax, ay, az, bx, bz) ? 1.05 : 1.25;
-    if (dy === -1) return w.flags[idx(bx, by + 2, bz)] & F_SOLID_E ? -1 : this.stepsUp(bx, by, bz, ax, az) ? 1.05 : 1.25;
+    if (dy === 1) return w.solid(ax, ay + 2, az, F_SOLID_E) ? -1 : this.stepsUp(ax, ay, az, bx, bz) ? 1.05 : 1.25;
+    if (dy === -1) return w.solid(bx, by + 2, bz, F_SOLID_E) ? -1 : this.stepsUp(bx, by, bz, ax, az) ? 1.05 : 1.25;
     if (dy >= 2) {
       if (dy > 9) return -1;
       if (by !== w.terrain.h[bz * MAP + bx]) return -1; // only bare ground can be climbed
-      for (let y = ay + 2; y <= by + 1; y++) if (w.flags[idx(ax, y, az)] & F_SOLID_E) return -1;
+      for (let y = ay + 2; y <= by + 1; y++) if (w.solid(ax, y, az, F_SOLID_E)) return -1;
       return 1 + 2.4 * dy;
     }
     if (dy < -14) return -1;
-    for (let y = by + 2; y <= ay + 1; y++) if (w.flags[idx(bx, y, bz)] & F_SOLID_E) return -1;
+    for (let y = by + 2; y <= ay + 1; y++) if (w.solid(bx, y, bz, F_SOLID_E)) return -1; // a roof in the way
     return 1.6;
   }
 
@@ -473,6 +495,14 @@ export class Nav {
     const w = this.w;
     const c = z * MAP + x;
     const H = w.terrain.h[c];
+    if (w.terrain.caveN[c]) {
+      // Tunnel floors under this column.
+      const cave = w.terrain.cave;
+      for (let y = SEA; y < H - 1; y++) {
+        const i = idx(x, y, z);
+        if (cave[i] && cave[i + LAYER] && !cave[i - LAYER]) out.push(y);
+      }
+    }
     if (H >= SEA - 1 && !w.colBlocked[c] && H >= 1) out.push(H);
     const top = w.colTop[c];
     for (let y = H + 1; y <= top && y < MAXY - 2; y++) {

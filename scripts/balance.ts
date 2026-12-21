@@ -136,13 +136,18 @@ function setRoles(g: Game, want: [Role, number][]): void {
   }
 }
 
+/** Extra brimstone handed out at the start (`brim=N` on the command line): tells a shortage of it from other causes. */
+let extraBrim = 0;
+
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
+  if (extraBrim > 0) g.grant('brim', extraBrim);
   const b = g.world.beacon;
   const logs: NightLog[] = [];
   const ring = ringCells(g, 4, 3);
   let machineSpots: { x: number; y: number; z: number }[] = [];
-  let wardSpots: { x: number; y: number; z: number }[] = [];
+  /** The lamps a fortress sets up, in the order it asks for them. */
+  const lampPlan: { x: number; y: number; z: number; type: BT }[] = [];
   let machines = 0;
   let wards = 0;
   let kegs = 0;
@@ -174,14 +179,23 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     // Machines on the corners, wards in the middle of each side, all on top of the wall.
     const corners = ring.cols.filter((c) => (c.x === b.x - 4 || c.x === b.x + 5) && (c.z === b.z - 4 || c.z === b.z + 5));
     machineSpots = corners.map((c) => ({ x: c.x, y: c.top + 1, z: c.z }));
+    // Sear wards in the middle of each side, then spark wards over the gate. All of it stands well inside the beacon's light.
     const mids = ring.cols.filter((c) => (c.x === b.x + 1 && (c.z === b.z - 4 || c.z === b.z + 5)) || (c.z === b.z + 1 && (c.x === b.x - 4 || c.x === b.x + 5)));
-    wardSpots = mids.map((c) => ({ x: c.x, y: c.top + 1, z: c.z }));
+    for (const c of mids) lampPlan.push({ x: c.x, y: c.top + 1, z: c.z, type: BT.Ward });
+    for (const c of ring.cols.filter((q) => q.z === b.z + 5 && (q.x === b.x - 2 || q.x === b.x + 3))) lampPlan.push({ x: c.x, y: c.top + 1, z: c.z, type: BT.Spark });
   }
   // Keep the way in through the gate clear of workshops.
   for (let z = b.z + 2; z <= b.z + 5; z++) taken.add(colOf(b.x, z));
   if (builds) {
     const loom = spot(g, BT.Loom, taken, 2, 3);
     if (loom) g.placeBlueprints([{ ...loom, type: BT.Loom }]);
+    // Pallets for what the camp cannot hold, outside the wall where there is room for them.
+    const yard: PlanCell[] = [];
+    for (let i = 0; i < (policy === 'fighters' ? 3 : 6); i++) {
+      const at = spot(g, BT.Depot, taken, walls ? 6 : 3, walls ? 8 : 5);
+      if (at) yard.push({ ...at, type: BT.Depot });
+    }
+    g.placeBlueprints(yard);
     quarry = quarryCols(g);
     for (let i = 0; i < 2; i++) g.markDig(quarry);
     // A depot on the home side of the quarry, so that the stone has a short way to go.
@@ -208,6 +222,10 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
   if (policy === 'fortress') {
     const f = spot(g, BT.Furnace, taken, 2, 3);
     if (f) g.placeBlueprints([{ ...f, type: BT.Furnace }]);
+    const bench = spot(g, BT.Bench, taken, 2, 3);
+    if (bench) g.placeBlueprints([{ ...bench, type: BT.Bench }]);
+    const mend = spot(g, BT.Mend, taken, 2, 3);
+    if (mend) lampPlan.push({ ...mend, type: BT.Mend });
   }
 
   const allocate = (phase: 'day' | 'dusk'): void => {
@@ -242,9 +260,29 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       const s = machineSpots[machines];
       if (g.placeBlueprints([{ ...s, type: BT.Ballista }]).placed) machines++;
     }
-    if (wards < wardSpots.length && can(BT.Ward)) {
-      const s = wardSpots[wards];
-      if (g.placeBlueprints([{ ...s, type: BT.Ward }]).placed) wards++;
+    // The next lamp, one at a time: its brimglass is only cast once the lamp has been laid out, so the
+    // question is whether the stores hold what the glass and the lamp will take together.
+    if (wards < lampPlan.length) {
+      const next = lampPlan[wards];
+      const cost = BLOCKS[next.type].cost as Partial<Record<string, number>>;
+      const toCast = Math.max(0, (cost.glass ?? 0) - g.res.glass);
+      let benchUp = false;
+      let waiting = false;
+      for (const id of g.world.devices) {
+        const d = g.world.blocks[id]!;
+        if (d.type === BT.Bench && d.built) benchUp = true;
+      }
+      for (const id of g.world.blueprints) {
+        const d = g.world.blocks[id]!;
+        if (BLOCKS[d.type].cost.glass) waiting = true;
+      }
+      const enough =
+        (toCast === 0 || benchUp) &&
+        g.res.iron >= (cost.iron ?? 0) + toCast &&
+        g.res.brim >= toCast * 3 &&
+        g.res.stone >= (cost.stone ?? 0) &&
+        g.res.rope >= (cost.rope ?? 0);
+      if (!waiting && enough && g.placeBlueprints([next]).placed) wards++;
     }
     // Kegs out in front of the gate from day 3, when there is brimstone to spare.
     if (g.day >= 3 && g.res.brim >= 8 && can(BT.Keg)) {
@@ -292,7 +330,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       let mach = 0;
       for (const id of g.world.devices) {
         const type = g.world.blocks[id]!.type;
-        if (type === BT.Ballista || type === BT.Catapult || type === BT.Ward) mach++;
+        if (type === BT.Ballista || type === BT.Catapult || type === BT.Ward || type === BT.Spark || type === BT.Mend) mach++;
       }
       const r = g.res;
       logs.push({ night: lastDay, beacon: Math.round(b.hp), crew: g.crew, kills: g.stats.kills, lost: g.stats.lost, fighters, machines: mach, res: `${r.wood}/${r.stone}/${r.iron}/${r.rope}/${r.brim}`, bp: g.world.blueprints.size });
@@ -309,7 +347,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     const line = logs.map((l) => `n${l.night}: ${l.machines < 0 ? 'LOST' : `hp ${l.beacon}`} crew ${l.crew} k${l.kills} l${l.lost} f${l.fighters}${l.machines > 0 ? ` m${l.machines}` : ''}${l.res ? ` r${l.res}` : ''}${l.bp ? ` bp${l.bp}` : ''}`).join(' | ');
     const res = g.state === 'lost' ? `lost on night ${g.day}` : g.day > FINAL_NIGHT || g.state === 'won' ? 'WON' : 'ran out of time';
     console.log(`  ${policy.padEnd(9)} ${res.padEnd(18)} ${line}`);
-    if (policy === 'fortress') console.log(`            ballistas ${machines}, wards ${wards}, kegs ${kegs}; dug ${g.stats.dug}, crafted ${g.stats.crafted}; left: logs ${g.res.logs}, ore ${g.res.ore}, flax ${g.res.flax}, earth ${g.res.earth}`);
+    if (policy === 'fortress') console.log(`            ballistas ${machines}, lamps ${wards}, kegs ${kegs}, brimglass cast ${g.stats.glass}; dug ${g.stats.dug}, crafted ${g.stats.crafted}; left: logs ${g.res.logs}, ore ${g.res.ore}, flax ${g.res.flax}, earth ${g.res.earth}`);
   }
   g.phys.dispose();
   return logs;
@@ -324,6 +362,8 @@ async function main(): Promise<void> {
     return;
   }
   const only = raw.find((a) => ['nothing', 'fighters', 'walls', 'fortress'].includes(a)) as Policy | undefined;
+  const brim = raw.find((a) => a.startsWith('brim='));
+  if (brim) extraBrim = Number(brim.slice(5)) || 0;
   const args = raw.map(Number).filter((n) => Number.isFinite(n) && n > 0);
   const seeds = args.length ? args : [7, 11907, 71934];
   for (const seed of seeds) {

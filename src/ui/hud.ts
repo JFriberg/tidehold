@@ -1,4 +1,4 @@
-import { ALL_RES, BLOCKS, BT, BUILD_GROUP_START, BUILD_ORDER, FINAL_NIGHT, KIT_COST, NIGHT_LEN, RES_NAME, ROLES, costText, type ResKind, type Role } from '../sim/config';
+import { ALL_RES, BLOCKS, BT, BUILD_GROUPS, BUILD_GROUP_NAME, FINAL_NIGHT, KIT_COST, NIGHT_LEN, RES_NAME, ROLES, costText, type ResKind, type Role } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { Ev } from '../sim/world';
 import type { Unit } from '../sim/units';
@@ -27,7 +27,7 @@ const ROLE_TIP: Record<Role, string> = {
   forager: 'Cut flax for the loom. Flax is scarcer than trees and grows back slowly.',
   quarrier: 'Dig wherever you have marked the ground, and break stone from boulders the rest of the time.',
   miner: 'Dig where you have marked the ground, and work the outcrops and vents that show where ore and brimstone lie in the rock.',
-  crafter: 'Work the sawhorse, loom and furnace: logs into planks, flax into rope, ore and brimstone into iron.',
+  crafter: 'Work the sawhorse, loom, furnace and lamp bench: logs into planks, flax into rope, ore and brimstone into iron, iron and brimstone into brimglass.',
   guard: `Fight hand to hand and hold a post. Each needs a blade: ${costText(KIT_COST.guard)}.`,
   archer: `Shoot from a distance, farther from up high. Each needs a bow: ${costText(KIT_COST.archer)}.`,
 };
@@ -35,12 +35,20 @@ const TOOL_ICON: Record<number, string> = {
   [BT.Stone]: 'i-b-stone', [BT.Wood]: 'i-b-wood', [BT.Stairs]: 'i-b-stairs', [BT.Gate]: 'i-b-gate', [BT.Depot]: 'i-b-depot',
   [BT.Sawhorse]: 'i-b-sawhorse', [BT.Loom]: 'i-b-loom', [BT.Furnace]: 'i-b-furnace', [BT.Ballista]: 'i-b-ballista',
   [BT.Catapult]: 'i-b-catapult', [BT.Keg]: 'i-b-keg', [BT.Spikes]: 'i-b-spikes', [BT.Brazier]: 'i-b-brazier', [BT.Ward]: 'i-b-ward',
+  [BT.Span]: 'i-b-span', [BT.Bench]: 'i-b-bench', [BT.Relay]: 'i-b-relay', [BT.Spark]: 'i-b-spark', [BT.Mend]: 'i-b-mend', [BT.Kindler]: 'i-b-kindler',
 };
 const TOOL_LABEL: Record<number, string> = {
-  [BT.Stone]: 'Stone', [BT.Wood]: 'Timber', [BT.Stairs]: 'Stairs', [BT.Gate]: 'Gate', [BT.Depot]: 'Depot',
+  [BT.Stone]: 'Stone', [BT.Wood]: 'Timber', [BT.Stairs]: 'Stairs', [BT.Gate]: 'Gate', [BT.Depot]: 'Stockpile',
   [BT.Sawhorse]: 'Sawhorse', [BT.Loom]: 'Loom', [BT.Furnace]: 'Furnace', [BT.Ballista]: 'Ballista',
-  [BT.Catapult]: 'Catapult', [BT.Keg]: 'Keg', [BT.Spikes]: 'Spikes', [BT.Brazier]: 'Brazier', [BT.Ward]: 'Ward',
+  [BT.Catapult]: 'Catapult', [BT.Keg]: 'Keg', [BT.Spikes]: 'Spikes', [BT.Brazier]: 'Brazier', [BT.Ward]: 'Sear',
+  [BT.Span]: 'Bridge', [BT.Bench]: 'Bench', [BT.Relay]: 'Relay', [BT.Spark]: 'Spark', [BT.Mend]: 'Mend', [BT.Kindler]: 'Kindle',
 };
+const GROUP_TIP = [
+  'Masonry|Stone and timber blocks, stairs, gates and bridge spans: what a castle is made of.',
+  'Works|Stockpiles to keep materials in, and the workshops that turn what the crew gathers into what you build with.',
+  'War|Machines and traps that fight for you.',
+  'Wards|Lamps lit from the beacon. Relay lamps carry its light outwards; wards work only where light reaches.',
+];
 /** What a raw material waits for: the workshop that turns it into something you can build with. */
 const RAW_SHOP: Partial<Record<ResKind, { type: BT; name: string }>> = {
   logs: { type: BT.Sawhorse, name: 'sawhorse' },
@@ -66,6 +74,9 @@ export class Hud {
   private readonly resEl: Record<ResKind | 'crew', { root: HTMLElement; b: HTMLElement; i: HTMLElement; last: number }>;
   private readonly roleEl = new Map<Role, { count: HTMLElement; plus: HTMLButtonElement | null; minus: HTMLButtonElement | null }>();
   private readonly toolEl = new Map<string, HTMLElement>();
+  private readonly groupEl: HTMLElement[] = [];
+  private pieces!: HTMLElement;
+  private shownGroup = -1;
   private readonly dial: CanvasRenderingContext2D;
   private readonly notes = $('notes');
   private readonly hint = $('hint');
@@ -151,17 +162,21 @@ export class Hud {
   private buildToolbar(): void {
     const bar = $('toolbar');
     bar.textContent = '';
-    const add = (key: string, icon: string, label: string, hotkey: string, tip: string, tool: Tool): void => {
+    this.toolEl.clear();
+    const make = (key: string, icon: string, label: string, hotkey: string, tip: string, click: () => void): HTMLButtonElement => {
       const b = document.createElement('button');
       b.className = 'tool';
       b.dataset.tip = tip;
       b.innerHTML = `<svg><use href="#${icon}" /></svg><span class="key">${hotkey}</span><span class="lbl">${label}</span>`;
       b.addEventListener('click', () => {
-        this.controls.setTool(tool);
+        click();
         this.host.sfx('click');
       });
-      bar.appendChild(b);
       this.toolEl.set(key, b);
+      return b;
+    };
+    const add = (key: string, icon: string, label: string, hotkey: string, tip: string, tool: Tool): void => {
+      bar.appendChild(make(key, icon, label, hotkey, tip, () => this.controls.setTool(tool)));
     };
     const sep = (): void => {
       const s = document.createElement('div');
@@ -170,16 +185,64 @@ export class Hud {
     };
     add('select', 'i-select', 'Select', 'Esc', 'Select|Click or drag a box around your crew, then right-click to send them somewhere, at a raider, to a tree, boulder, flax or outcrop, or to a workshop.', { kind: 'select' });
     sep();
-    BUILD_ORDER.forEach((type, i) => {
-      const def = BLOCKS[type];
-      if (BUILD_GROUP_START.includes(type)) sep();
-      add(`b${type}`, TOOL_ICON[type], TOOL_LABEL[type], BUILD_KEYS[i] ?? '', `${def.name}|${def.desc}|${costText(def.cost)}`, { kind: 'build', type });
+    // The four groups, and the pieces of whichever is open.
+    const tabs = document.createElement('div');
+    tabs.className = 'tgroups';
+    this.groupEl.length = 0;
+    BUILD_GROUP_NAME.forEach((name, i) => {
+      const b = document.createElement('button');
+      b.textContent = name;
+      b.dataset.tip = `${GROUP_TIP[i]}|Tab opens the next group`;
+      b.addEventListener('click', () => {
+        this.controls.setGroup(i);
+        this.host.sfx('click');
+      });
+      tabs.appendChild(b);
+      this.groupEl.push(b);
     });
+    bar.appendChild(tabs);
+    this.pieces = document.createElement('div');
+    this.pieces.className = 'tpieces';
+    bar.appendChild(this.pieces);
+    this.shownGroup = -1;
     sep();
     add('dig', 'i-dig', 'Dig', 'G', 'Dig|Lower the ground one level at a time: quarries, ditches, level building ground. What comes out is what the ground is made of: earth from soil, stone from rock, ore and brimstone from the lodes in it. The crew always leaves itself a way out.', { kind: 'dig' });
+    add('tunnel', 'i-tunnel', 'Tunnel', 'U', 'Tunnel|Bore a passage through the ground: point at a bank or a pit wall and drag into it, or drag across open ground to cut a way down. What comes out is what the ground is made of, and the lodes lie deep. R / F slope it.', { kind: 'tunnel' });
     const earth = BLOCKS[BT.Earth];
     add(`b${BT.Earth}`, 'i-fill', 'Fill', 'T', `Fill|${earth.desc} Drag over the ground; drag again to go higher.|${costText(earth.cost)} a cell`, { kind: 'build', type: BT.Earth });
-    add('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints, or mark built blocks to be salvaged by builders (you get the material back).', { kind: 'erase' });
+    add('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and tunnel marks, or mark built blocks to be salvaged by builders (you get the material back).', { kind: 'erase' });
+    sep();
+    bar.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Cut the view open at a level, leaving out everything above it, to see into tunnels and pits. The , and . keys move the cut down and up.', () => this.controls.toggleCut()));
+  }
+
+  /** Fill in the pieces of the toolbar group that is open. */
+  private showGroup(group: number): void {
+    if (group === this.shownGroup) return;
+    this.shownGroup = group;
+    for (const k of [...this.toolEl.keys()]) if (/^b\d+$/.test(k) && k !== `b${BT.Earth}`) this.toolEl.delete(k);
+    this.pieces.textContent = '';
+    BUILD_GROUPS[group].forEach((type, i) => {
+      const def = BLOCKS[type];
+      const b = document.createElement('button');
+      b.className = 'tool';
+      b.dataset.tip = `${def.name}|${def.desc}|${costText(def.cost)}`;
+      b.innerHTML = `<svg><use href="#${TOOL_ICON[type]}" /></svg><span class="key">${BUILD_KEYS[i] ?? ''}</span><span class="lbl">${TOOL_LABEL[type]}</span>`;
+      b.addEventListener('click', () => {
+        this.controls.setTool({ kind: 'build', type });
+        this.host.sfx('click');
+      });
+      this.pieces.appendChild(b);
+      this.toolEl.set(`b${type}`, b);
+    });
+    this.groupEl.forEach((el, i) => el.classList.toggle('on', i === group));
+  }
+
+  /** The cutaway button shows the level the view is cut at. */
+  setCut(level: number | null): void {
+    const b = this.toolEl.get('cut');
+    if (!b) return;
+    b.classList.toggle('cuton', level !== null);
+    b.querySelector('.lbl')!.textContent = level === null ? 'Cutaway' : `Level ${level}`;
   }
 
   private wire(): void {
@@ -237,6 +300,7 @@ export class Hud {
   // ---- changes pushed from outside ----------------------------------------------------------
 
   toolChanged(): void {
+    this.showGroup(this.controls.group);
     const t = this.controls.tool;
     const key = t.kind === 'build' ? `b${t.type}` : t.kind;
     for (const [k, el] of this.toolEl) el.classList.toggle('on', k === key);
@@ -306,11 +370,13 @@ export class Hud {
         return 'Carrying a load home';
       case 'dig':
         return 'Digging';
+      case 'bore':
+        return 'Tunnelling';
       case 'demolish':
         return 'Taking a block down';
       case 'craft': {
         const shop = g.world.blocks[t.block]?.type;
-        return shop === BT.Loom ? 'Working flax into rope' : shop === BT.Furnace ? 'Smelting iron' : 'Sawing planks';
+        return shop === BT.Loom ? 'Working flax into rope' : shop === BT.Furnace ? 'Smelting iron' : shop === BT.Bench ? 'Casting brimglass' : 'Sawing planks';
       }
       case 'goto':
         return t.shelter ? 'Running for shelter' : 'Going where you sent them';
@@ -425,6 +491,8 @@ export class Hud {
         short = want > v;
         if (short) txt = `need ${want}`;
       }
+      // Nowhere left to put more of it: the gatherers of it have stopped.
+      if (!txt && v > 0 && k !== 'earth' && g.roomFor(k) <= 0) txt = 'full';
       el.root.classList.toggle('short', short);
       el.root.classList.toggle('none', v === 0 && !short);
       if (el.i.textContent !== txt) el.i.textContent = txt;
@@ -442,14 +510,14 @@ export class Hud {
       const n = String(g.countRole(role));
       if (el.count.textContent !== n) el.count.textContent = n;
     }
-    for (const type of BUILD_ORDER) this.toolEl.get(`b${type}`)!.classList.toggle('cant', !g.canAfford(BLOCKS[type].cost));
+    for (const type of BUILD_GROUPS[this.shownGroup] ?? []) this.toolEl.get(`b${type}`)?.classList.toggle('cant', !g.canAfford(BLOCKS[type].cost));
     this.toolEl.get(`b${BT.Earth}`)!.classList.toggle('cant', !g.canAfford(BLOCKS[BT.Earth].cost));
     $('btn-bell').classList.toggle('on', g.bell);
 
     // Clock.
     const night = g.night;
     const title = night ? `Night ${g.day}` : `Day ${g.day}`;
-    const sub = night ? (g.enemies > 0 ? `${g.enemies} ashore · dawn in ${clockText(g.untilDawn)}` : `Dawn in ${clockText(g.untilDawn)}`) : `Nightfall in ${clockText(g.untilNight)}`;
+    const sub = night ? `Dawn in ${clockText(g.untilDawn)}` : `Nightfall in ${clockText(g.untilNight)}`;
     const key = title + sub;
     if (key !== this.lastClock) {
       this.lastClock = key;
@@ -457,7 +525,10 @@ export class Hud {
       $('clock-sub').textContent = sub;
     }
     let raid = '';
-    if (!night && g.untilNight < 75) {
+    if (night) {
+      // How many are ashore gets a line of its own: a long line wraps badly in a narrow window.
+      if (g.enemies > 0) raid = `${g.enemies} ashore`;
+    } else if (g.untilNight < 75) {
       const plan = g.raidPlan(g.day);
       const parts: string[] = [];
       for (const k of ['scuttler', 'breaker', 'lobber', 'maw']) {

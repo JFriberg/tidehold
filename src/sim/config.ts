@@ -1,7 +1,7 @@
 // Tunables and static definitions for the Tidehold simulation.
 // The simulation is deliberately free of DOM / rendering code so it can run headless (see scripts/simtest.ts).
 
-export const MAP = 96; // columns per side
+export const MAP = 128; // columns per side
 export const MAXY = 40; // build ceiling (cells)
 export const SEA = 3; // lowest terrain height that stays dry
 export const WATER_HIGH = 2.55; // water surface by day
@@ -39,15 +39,17 @@ export const M_BRIM = 6;
 // Three things come out of the island raw and are worked up in a workshop before anything can be
 // made of them: logs into planks, flax into rope, ore (with brimstone) into iron.
 // In the code `wood` is always planks and `iron` is always smelted iron.
-export type ResKind = 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'earth' | 'logs' | 'ore' | 'flax';
+// A fourth thing is made from two that were already worked: brimglass, the lit heart of every ward,
+// cast from iron and brimstone at a lamp bench (`glass` in the code).
+export type ResKind = 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'earth' | 'logs' | 'ore' | 'flax';
 /** What blueprints and weapons are paid for with. */
-export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'earth'] as const;
+export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth'] as const;
 export type SpendKind = (typeof SPEND)[number];
-export const ALL_RES: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'earth', 'logs', 'ore', 'flax'];
+export const ALL_RES: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth', 'logs', 'ore', 'flax'];
 export type Cost = Partial<Record<SpendKind, number>>;
 
 export const RES_NAME: Record<ResKind, string> = {
-  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimstone', earth: 'earth', logs: 'logs', ore: 'ore', flax: 'flax',
+  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimstone', glass: 'brimglass', earth: 'earth', logs: 'logs', ore: 'ore', flax: 'flax',
 };
 
 export function costText(c: Cost): string {
@@ -75,6 +77,12 @@ export enum BT {
   Ward = 14,
   /** Not a block: a load of earth that becomes ground when it is tipped out. */
   Earth = 15,
+  Span = 16,
+  Bench = 17,
+  Relay = 18,
+  Spark = 19,
+  Mend = 20,
+  Kindler = 21,
 }
 
 export const F_SOLID_P = 1; // blocks the player's own units
@@ -129,10 +137,15 @@ export const BLOCKS: Record<number, BlockDef> = {
     desc: 'Your crew walks through it; raiders have to break it. Two cells tall.',
     cost: { wood: 2 }, hp: 170, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 9, stack: 2, drag: false, buildTime: 0.4,
   },
+  [BT.Span]: {
+    type: BT.Span, key: 'span', name: 'Bridge span',
+    desc: 'A braced plank deck, roped to its footing. Reaches 6 cells out over open water: start on the shore and drag across the channel, and it is laid level with the ground you start on.',
+    cost: { wood: 2, rope: 1 }, hp: 90, flags: STRUCT, span: 6, density: 0.6, breakCost: 5, stack: 1, drag: true, buildTime: 0.4,
+  },
   [BT.Depot]: {
-    type: BT.Depot, key: 'depot', name: 'Depot',
-    desc: 'A second place to fetch and drop materials. Shortens every haul.',
-    cost: { wood: 6 }, hp: 60, flags: DEVICE, span: 0, density: 0.7, breakCost: 4, stack: 1, drag: false, buildTime: 0.6,
+    type: BT.Depot, key: 'depot', name: 'Stockpile',
+    desc: 'A pallet that holds 20 of one material - whatever is set down on it first. The camp at the beacon only holds 50 of each: without stockpiles the gatherers stop. Drag out a yard; the crew leaves aisles.',
+    cost: { wood: 2 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: true, buildTime: 0.4,
   },
   [BT.Sawhorse]: {
     type: BT.Sawhorse, key: 'sawhorse', name: 'Sawhorse',
@@ -174,10 +187,35 @@ export const BLOCKS: Record<number, BlockDef> = {
     desc: 'Lights the dark. Archers near a lit brazier see farther at night.',
     cost: { wood: 2, iron: 1 }, hp: 30, flags: DEVICE, span: 0, density: 0.9, breakCost: 3, stack: 1, drag: false, buildTime: 0.3,
   },
+  [BT.Bench]: {
+    type: BT.Bench, key: 'bench', name: 'Lamp bench',
+    desc: 'A crafter casts brimglass here, the lit heart of every ward: one iron and three brimstone each. It is only cast when a blueprint is waiting for it.',
+    cost: { wood: 4, stone: 4 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7,
+  },
+  [BT.Relay]: {
+    type: BT.Relay, key: 'relay', name: 'Relay lamp',
+    desc: 'Carries the beacon\'s light on. Wards only work in that light: within 14 cells of the beacon, or 8 of a lit relay or cairn. Relays light each other in a chain.',
+    cost: { stone: 2, glass: 1 }, hp: 50, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.5,
+  },
   [BT.Ward]: {
-    type: BT.Ward, key: 'ward', name: 'Ward',
-    desc: 'A brimstone lamp the sea-things cannot stand. Every raider its light falls on is seared and slowed. A wall in the way shades them from it.',
-    cost: { stone: 3, iron: 1, brim: 4 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.6,
+    type: BT.Ward, key: 'ward', name: 'Sear ward',
+    desc: 'A brimglass lamp the sea-things cannot stand. Every raider its light falls on is seared and slowed. A wall in the way shades them from it. Needs the beacon\'s light.',
+    cost: { stone: 3, glass: 1 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.6,
+  },
+  [BT.Spark]: {
+    type: BT.Spark, key: 'spark', name: 'Spark ward',
+    desc: 'Throws sparks that follow their mark. Six in a row and it runs hot, and must cool before it fires again. Needs the beacon\'s light.',
+    cost: { stone: 2, iron: 2, glass: 2 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.7,
+  },
+  [BT.Mend]: {
+    type: BT.Mend, key: 'mend', name: 'Mend ward',
+    desc: 'Its warm light closes wounds: every one of the crew within 5 cells slowly heals. Needs the beacon\'s light.',
+    cost: { stone: 2, rope: 1, glass: 1 }, hp: 50, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.6,
+  },
+  [BT.Kindler]: {
+    type: BT.Kindler, key: 'kindler', name: 'Kindling ward',
+    desc: 'Set it within 3 cells of a cold cairn light on one of the skerries and it wakes the old lamp, in about a minute. A lit cairn gives light for wards out there, and guides one more islander ashore every dawn.',
+    cost: { stone: 4, glass: 3 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.8,
   },
   [BT.Earth]: {
     type: BT.Earth, key: 'earth', name: 'Earth',
@@ -188,12 +226,28 @@ export const BLOCKS: Record<number, BlockDef> = {
 
 /** The build toolbar, left to right. The first ten have the keys 1-9 and 0. */
 export const BUILD_ORDER: BT[] = [
-  BT.Stone, BT.Wood, BT.Stairs, BT.Gate,
-  BT.Depot, BT.Sawhorse, BT.Loom, BT.Furnace,
-  BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier, BT.Ward,
+  BT.Stone, BT.Wood, BT.Stairs, BT.Gate, BT.Span,
+  BT.Depot, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench,
+  BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier,
+  BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler,
 ];
 /** Where the toolbar draws a divider: before these. */
-export const BUILD_GROUP_START: BT[] = [BT.Depot, BT.Ballista];
+export const BUILD_GROUP_START: BT[] = [BT.Depot, BT.Ballista, BT.Relay];
+/** The four groups of the toolbar, in order. */
+export const BUILD_GROUP_NAME = ['Masonry', 'Works', 'War', 'Wards'] as const;
+/** The build pieces as the toolbar groups them: masonry, works, war, wards. */
+export const BUILD_GROUPS: readonly (readonly BT[])[] = (() => {
+  const out: BT[][] = [[]];
+  for (const t of BUILD_ORDER) {
+    if (BUILD_GROUP_START.includes(t)) out.push([]);
+    out[out.length - 1].push(t);
+  }
+  return out;
+})();
+/** Which toolbar group a piece is in. */
+export const groupOf = (type: BT): number => Math.max(0, BUILD_GROUPS.findIndex((g) => g.includes(type)));
+/** The lamps that only work where light reaches (and the relay that carries it). */
+export const LIT_BY_LIGHT: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend];
 
 // ---- workshops ------------------------------------------------------------------------------------
 export interface Recipe {
@@ -209,6 +263,7 @@ export const RECIPES: Partial<Record<number, Recipe>> = {
   [BT.Sawhorse]: { in: { logs: 1 }, out: 'wood', n: 2, time: 2.2 },
   [BT.Loom]: { in: { flax: 1 }, out: 'rope', n: 1, time: 3.0 },
   [BT.Furnace]: { in: { ore: 3, brim: 1 }, out: 'iron', n: 3, time: 6.0 },
+  [BT.Bench]: { in: { iron: 1, brim: 3 }, out: 'glass', n: 1, time: 5.0 },
 };
 /** The furnace stops when there is this much iron beyond what the blueprints ask for: brimstone is too scarce to burn for nothing. */
 export const IRON_AHEAD = 8;
@@ -274,7 +329,7 @@ export const KIT_COST: Record<'guard' | 'archer', Cost> = {
   archer: { wood: 2, rope: 1 },
 };
 
-export const START_RES: Record<ResKind, number> = { wood: 30, stone: 30, iron: 8, rope: 4, brim: 6, earth: 0, logs: 8, ore: 0, flax: 0 };
+export const START_RES: Record<ResKind, number> = { wood: 30, stone: 30, iron: 8, rope: 6, brim: 6, glass: 0, earth: 0, logs: 8, ore: 0, flax: 0 };
 export const START_WORKERS = 6;
 
 // The ballista looses a quarter as often as it first did (every 9.6 s, was 2.4 s).
@@ -284,6 +339,25 @@ export const KEG = { radius: 3.3, dmg: 120, blockDmg: 460, trigger: 1.6 };
 export const SPIKES = { dmg: 14, uses: 14 };
 /** A ward sears every raider its light reaches, a few times a second, and slows all but the largest. */
 export const WARD = { range: 6, dps: 9, slow: 0.65, tick: 0.5 };
+/** The beacon's light, in which wards work: how far it reaches from the beacon, from a relay lamp and from a lit cairn. */
+export const LIGHT = { beacon: 14, relay: 8, cairn: 9 };
+/** A spark ward: sparks follow their mark; `burst` in a row and it must cool. */
+export const SPARK = { range: 9, dmg: 13, cd: 0.75, speed: 13, burst: 6, cool: 7, life: 2.2 };
+/** A mend ward heals the crew around it. */
+export const MEND = { range: 5, hps: 3, tick: 0.5 };
+/** A kindling ward wakes a cairn light within `range` cells in `time` seconds. */
+export const KINDLE = { range: 3, time: 55 };
+/** What a lit cairn is worth: islanders guided ashore each dawn. */
+export const CAIRN_ARRIVALS = 1;
+
+// ---- stores ------------------------------------------------------------------------------------------
+/** The camp at the beacon holds this much of every material; a stockpile pallet holds this much of one. */
+export const CAMP_CAP = 50;
+export const PILE_CAP = 20;
+
+// ---- tunnels -----------------------------------------------------------------------------------------
+/** How long one drag of the tunnel tool may be, and how much rock must stay overhead for it to be a tunnel and not a cutting. */
+export const TUNNEL = { max: 40, roof: 1 };
 
 export const BEACON_HP = 700;
 /** Share of a raider's block damage that lands on the beacon per blow. */

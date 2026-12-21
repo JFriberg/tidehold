@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAP, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM } from '../sim/config';
+import { MAP, SEA, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM } from '../sim/config';
 import { Terrain, CHUNK, CHUNKS } from '../sim/terrain';
 import { hash2 } from '../sim/rng';
 import { PAL } from '../art/palette';
@@ -17,15 +17,85 @@ export class TerrainView {
   private readonly meshes: (THREE.Mesh | null)[] = new Array(CHUNKS * CHUNKS).fill(null);
   private readonly material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 });
   private readonly col = new THREE.Color();
+  /** The cutaway view: everything from this level up is sliced off (null = the whole island is shown). */
+  private cut: number | null = null;
+  private readonly caps: (THREE.Mesh | null)[] = new Array(CHUNKS * CHUNKS).fill(null);
+  private readonly capMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
 
   constructor(private readonly t: Terrain) {}
+
+  /**
+   * Slice the island at a level (or show it whole again). The renderer cuts everything above the
+   * level away; what this adds is the cut face itself: a dark cap wherever the slice goes through
+   * solid ground, so that tunnels show as open passages in it.
+   */
+  setCut(level: number | null): void {
+    if (level === this.cut) return;
+    this.cut = level;
+    for (let i = 0; i < CHUNKS * CHUNKS; i++) {
+      this.buildCap(i);
+      // Ground that has been sliced off must not shade what lies under it.
+      const m = this.meshes[i];
+      if (m) m.castShadow = level === null;
+    }
+  }
+
+  private buildCap(ci: number): void {
+    const t = this.t;
+    const P = this.cut;
+    const old = this.caps[ci];
+    if (old) {
+      old.geometry.dispose();
+      this.group.remove(old);
+      this.caps[ci] = null;
+    }
+    if (P === null) return;
+    const x0 = (ci % CHUNKS) * CHUNK;
+    const z0 = ((ci / CHUNKS) | 0) * CHUNK;
+    const pos: number[] = [];
+    const colr: number[] = [];
+    const ind: number[] = [];
+    const y = P - 0.004;
+    for (let z = z0; z < z0 + CHUNK; z++) {
+      for (let x = x0; x < x0 + CHUNK; x++) {
+        // Solid just below the slice and solid just above it: the knife went through ground here.
+        if (!t.ground(x, P - 1, z) || !t.ground(x, P, z)) continue;
+        const base = pos.length / 3;
+        pos.push(x, y, z, x, y, z + 1, x + 1, y, z + 1, x + 1, y, z);
+        // Dark, with the beds of the rock showing faintly, and a lode as a stain of its own colour.
+        const m = t.materialAt(x, z, P - 1);
+        const v = 0.9 + 0.2 * hash2(x, z, 91);
+        let r = 0.085 * v, g = 0.095 * v, b = 0.115 * v;
+        if (m === M_ORE) { r = 0.3 * v; g = 0.15 * v; b = 0.1 * v; }
+        else if (m === M_BRIM) { r = 0.36 * v; g = 0.31 * v; b = 0.08 * v; }
+        else if (m !== M_ROCK) { r = 0.13 * v; g = 0.105 * v; b = 0.085 * v; }
+        for (let i = 0; i < 4; i++) colr.push(r, g, b);
+        ind.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+    }
+    if (ind.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3));
+    const nor = new Float32Array(pos.length);
+    for (let i = 1; i < nor.length; i += 3) nor[i] = 1;
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setIndex(ind);
+    const mesh = new THREE.Mesh(geo, this.capMat);
+    mesh.receiveShadow = false;
+    this.caps[ci] = mesh;
+    this.group.add(mesh);
+  }
 
   /** Rebuild whatever changed. Returns the number of chunks rebuilt. */
   update(): number {
     const dirty = this.t.dirtyChunks;
     if (dirty.size === 0) return 0;
     const n = dirty.size;
-    for (const c of dirty) this.build(c);
+    for (const c of dirty) {
+      this.build(c);
+      if (this.cut !== null) this.buildCap(c);
+    }
     dirty.clear();
     return n;
   }
@@ -134,25 +204,49 @@ export class TerrainView {
           occ(x, z), occ(x, z + 1), occ(x + 1, z + 1), occ(x + 1, z),
           col.r, col.g, col.b,
         );
-        // Side faces down to each lower neighbour, one cell-high band at a time.
+        const cave = t.cave;
+        const mine = t.caveN[z * MAP + x] > 0;
+        if (mine) {
+          // A tunnel through this column: its floor and its roof.
+          for (let y = SEA; y < h - 1; y++) {
+            if (!cave[(y * MAP + z) * MAP + x]) continue;
+            if (!cave[((y - 1) * MAP + z) * MAP + x]) {
+              this.layerColor(x, z, y - 1, t.materialAt(x, z, y - 1), col).multiplyScalar(0.78);
+              quad(x, y, z, x, y, z + 1, x + 1, y, z + 1, x + 1, y, z, 0, 1, 0, 0.8, 0.8, 0.8, 0.8, col.r, col.g, col.b);
+            }
+            if (!cave[((y + 1) * MAP + z) * MAP + x]) {
+              this.layerColor(x, z, y + 1, t.materialAt(x, z, y + 1), col).multiplyScalar(0.5);
+              quad(x, y + 1, z, x + 1, y + 1, z, x + 1, y + 1, z + 1, x, y + 1, z + 1, 0, -1, 0, 1, 1, 1, 1, col.r, col.g, col.b);
+            }
+          }
+        }
+        // Side faces down to each lower neighbour, one cell-high band at a time - and, where the
+        // neighbour has a tunnel through it, the walls of that tunnel.
         for (const [dx, dz] of DIRS) {
-          const nh = H(x + dx, z + dz);
-          if (nh >= h) continue;
-          for (let y = nh; y < h; y++) {
+          const nx = x + dx, nz = z + dz;
+          const nh = H(nx, nz);
+          const theirs = nx >= 0 && nz >= 0 && nx < MAP && nz < MAP && t.caveN[nz * MAP + nx] > 0;
+          if (nh >= h && !theirs) continue;
+          for (let y = theirs ? Math.min(nh, SEA) : nh; y < h; y++) {
+            if (mine && cave[(y * MAP + z) * MAP + x]) continue; // this cell is itself dug out
+            const inside = y < nh;
+            if (inside && !cave[(y * MAP + nz) * MAP + nx]) continue; // ground against ground
             const m = t.materialAt(x, z, y);
-            const lo = y === nh ? 0.74 : 1; // darker where the wall meets the ground below
+            // Darker where the wall meets the ground below, and darker all over inside a tunnel.
+            const lo = inside ? 0.6 : y === nh ? 0.74 : 1;
             if (m === M_ORE || m === M_BRIM) {
               // A lode shows as a seam through the rock: rock, the seam, rock again.
               const a = 0.14 + 0.2 * hash2(x * 5 + y, z * 11 + y, 23);
               const b = a + 0.46 + 0.14 * hash2(x * 3 - y, z * 7 + y, 29);
               this.layerColor(x, z, y, M_ROCK, col);
-              side(dx, dz, x, z, y, y + a, lo, lo + (1 - lo) * a, col);
-              side(dx, dz, x, z, y + b, y + 1, lo + (1 - lo) * b, 1, col);
+              const hi = inside ? 0.82 : 1;
+              side(dx, dz, x, z, y, y + a, lo, lo + (hi - lo) * a, col);
+              side(dx, dz, x, z, y + b, y + 1, lo + (hi - lo) * b, hi, col);
               this.layerColor(x, z, y, m, col);
-              side(dx, dz, x, z, y + a, y + b, lo + (1 - lo) * a, lo + (1 - lo) * b, col);
+              side(dx, dz, x, z, y + a, y + b, lo + (hi - lo) * a, lo + (hi - lo) * b, col);
             } else {
               this.layerColor(x, z, y, m, col);
-              side(dx, dz, x, z, y, y + 1, lo, 1, col);
+              side(dx, dz, x, z, y, y + 1, lo, inside ? 0.82 : 1, col);
             }
           }
         }

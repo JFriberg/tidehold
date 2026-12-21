@@ -30,7 +30,7 @@ const HURT = new THREE.Color(2.0, 0.72, 0.66);
 const EMBER = new THREE.Color(1.7, 0.6, 0.22);
 /** A raider in a ward's light: bleached, as if seen at noon. */
 const SEARED = new THREE.Color(1.9, 1.75, 1.15);
-const LOADS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'earth', 'logs', 'ore', 'flax'];
+const LOADS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth', 'logs', 'ore', 'flax'];
 
 /** A part's place on its parent: position, then rotation about x, y, z (applied z first), then scale. */
 function local(out: THREE.Matrix4, px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {

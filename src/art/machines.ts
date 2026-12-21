@@ -1,10 +1,12 @@
-// The things the crew sets down rather than stacks: depot, the three workshops (sawhorse, loom,
-// furnace), ballista, catapult, powder keg, spikes, brazier and ward, and the beacon itself. Each is
-// a small group of meshes; parts the game moves are found by name (turret, kick, bolt, arm, shot,
-// flame, saw, beater, bellows, fire, light, lamp, beams).
+// The things the crew sets down rather than stacks: the stockpile pallet, the four workshops
+// (sawhorse, loom, furnace, lamp bench), ballista, catapult, powder keg, spikes, brazier, the lamps of
+// the ward family (relay lamp, sear, spark and mend wards, kindling ward), the cairn lights of the
+// skerries, and the beacon itself. Each is a small group of meshes; parts the game moves or shows
+// and hides are found by name (turret, kick, bolt, arm, shot, flame, saw, beater, bellows, fire,
+// light, hot, cold, lamp, beams).
 import * as THREE from 'three';
 import { BT } from '../sim/config';
-import { type Geo, type Skin, artMaterial, ball, boulder, box, cone, cyl, ico, jitter, lathe, model, prism, taper, topTint, torus, tube } from './kit';
+import { type Geo, type Skin, artMaterial, ball, boulder, box, cone, cyl, ico, jitter, lathe, model, prism, taper, tint, topTint, torus, tube } from './kit';
 import { P } from './palette';
 
 const WOOD: Skin = { c: P.wood, vary: 0.1, rough: 0.9 };
@@ -26,35 +28,41 @@ function part(g: Geo, name = '', shadow = true): THREE.Mesh {
 
 const X90 = Math.PI / 2;
 
+/** The lit lens of the beacon and of a cairn: its own material, so that the game can dim it. */
+const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff0c8, emissive: 0xffb347, emissiveIntensity: 2.2, roughness: 0.5 });
+
+/** A lens with no light in it: dull glass, a little glossy. */
+function dressLens(g: Geo, hex: number): Geo {
+  return tint(g, hex, 1);
+}
+
 /** A leg that starts at the origin and runs down and outwards. */
 function leg(len: number, thick: number, splay: number, turn: number, s: Skin): Geo {
   return box(thick, len, thick, s).translate(0, -len / 2, 0).rotateX(-splay).rotateY(turn);
 }
 
+/**
+ * A stockpile: a tarred pallet between four stakes, with a tally board on one of them. It is drawn
+ * empty; what lies on it is drawn by the game from `goods.ts`, so the pallet says "store" and the
+ * heap on it says of what, and how much.
+ */
 function depot(root: THREE.Group): void {
   const parts: Geo[] = [];
-  // Pallet.
-  parts.push(box(0.92, 0.05, 0.92, WOOD_D).translate(0, 0.085, 0));
-  for (const z of [-0.34, 0, 0.34]) parts.push(box(0.92, 0.06, 0.1, TAR).translate(0, 0.03, z));
-  // Crates, one on another.
-  parts.push(box(0.44, 0.38, 0.42, WOOD_L, 0.018).translate(-0.19, 0.3, -0.17));
-  for (const y of [0.17, 0.43]) parts.push(box(0.455, 0.05, 0.435, WOOD_D).translate(-0.19, y, -0.17));
-  parts.push(box(0.3, 0.25, 0.3, WOOD, 0.015).rotateY(0.45).translate(-0.2, 0.615, -0.15));
-  // Barrel.
-  parts.push(lathe([[0.115, 0], [0.15, 0.12], [0.15, 0.27], [0.115, 0.39]], 10, { ...WOOD, smooth: false }).translate(0.22, 0.11, 0.2));
-  for (const y of [0.2, 0.41]) parts.push(cyl(0.147, 0.147, 0.035, 10, IRON_D).translate(0.22, y, 0.2));
-  // Sack.
-  parts.push(ball(0.15, { c: P.canvas, rough: 1 }, 8, 6).scale(1, 0.8, 1).translate(0.2, 0.22, -0.24));
-  parts.push(cone(0.05, 0.09, 6, { c: P.canvas, rough: 1 }).translate(0.2, 0.36, -0.24));
-  // Posts and a slanted awning with one stripe.
-  for (const sx of [-1, 1]) {
-    parts.push(box(0.06, 1.0, 0.06, TAR).translate(sx * 0.41, 0.6, -0.41));
-    parts.push(box(0.06, 0.78, 0.06, TAR).translate(sx * 0.41, 0.49, 0.41));
+  for (const z of [-0.32, 0, 0.32]) parts.push(box(0.9, 0.055, 0.11, TAR).translate(0, 0.028, z));
+  for (let i = 0; i < 6; i++) {
+    const x = -0.375 + i * 0.15;
+    parts.push(box(0.13, 0.03, 0.9, i % 2 ? WOOD_D : WOOD, 0.006).translate(x, 0.07 + (i % 3) * 0.002, 0));
   }
-  const slope = Math.atan2(0.22, 0.82);
-  parts.push(box(1.0, 0.03, 0.96, CANVAS).rotateX(slope).translate(0, 1.0, 0));
-  parts.push(box(0.22, 0.034, 0.965, { c: P.brass, rough: 1 }).rotateX(slope).translate(0, 1.002, 0));
-  root.add(part(model(parts, { dist: 0.3, strength: 0.75 })));
+  // Stakes at the corners, a little out of true, one with a rope coil hung on it and one with the tally board.
+  const stakes: [number, number, number, number][] = [[-0.43, -0.43, 0.46, 0.05], [0.43, -0.43, 0.4, -0.04], [-0.43, 0.43, 0.38, -0.03], [0.43, 0.43, 0.52, 0.04]];
+  for (const [x, z, h, lean] of stakes) {
+    parts.push(taper(box(0.06, h, 0.06, TAR), 0.8).translate(0, h / 2, 0).rotateZ(lean).translate(x, 0, z));
+  }
+  parts.push(torus(0.055, 0.016, 7, 4, ROPE).rotateX(X90 * 0.8).translate(-0.43, 0.3, -0.39));
+  parts.push(box(0.2, 0.13, 0.016, { c: P.endGrain, rough: 0.9, vary: 0.06 }).translate(0.43, 0.43, 0.468));
+  parts.push(box(0.12, 0.016, 0.018, { c: P.woodTar, rough: 0.9 }).translate(0.43, 0.455, 0.47));
+  parts.push(box(0.08, 0.016, 0.018, { c: P.woodTar, rough: 0.9 }).translate(0.41, 0.415, 0.47));
+  root.add(part(model(parts, { dist: 0.22, strength: 0.7 })));
 }
 
 function ballista(root: THREE.Group): void {
@@ -373,6 +381,242 @@ function ward(root: THREE.Group): void {
   root.add(light);
 }
 
+const STONE_S: Skin = { c: [P.stoneDark, P.stoneLight], rough: 0.97, vary: 0.09 };
+const GLASS = (glow: number): Skin => ({ c: [P.wardLight, 0xffffff], glow, rough: 1 });
+
+/** A few small stones round a foot: every lamp of the ward family stands in such a ring. */
+function footRing(parts: Geo[], r: number, n: number, seed: number): void {
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + seed * 0.37;
+    const rr = r + (i % 2) * 0.03;
+    parts.push(boulder(0.16, 0.1, 0.14, 5, seed + i, { c: i % 3 ? P.rock : P.rockLight, rough: 0.97, vary: 0.1 }).rotateY(a).translate(Math.cos(a) * rr, 0.035, Math.sin(a) * rr));
+  }
+}
+
+/**
+ * The lamp bench, where brimglass is cast: a heavy trestle table with a clay crucible on a stone
+ * hearth at one end, a mould tray with two cast lenses at the other, and a rack behind on which a
+ * finished cage hangs. Low and long, with one tall hook: nothing else in the yard has that outline.
+ */
+function bench(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  // Table.
+  parts.push(box(0.94, 0.06, 0.5, WOOD_L, 0.012).translate(0, 0.47, 0.06));
+  for (const x of [-0.38, 0.38]) {
+    parts.push(leg(0.46, 0.06, 0.16, 0, WOOD_D).translate(x, 0.45, -0.1));
+    parts.push(leg(0.46, 0.06, 0.16, Math.PI, WOOD_D).translate(x, 0.45, 0.22));
+  }
+  parts.push(box(0.8, 0.045, 0.045, WOOD_D).translate(0, 0.16, 0.06));
+  // Hearth and crucible, at the left end.
+  parts.push(box(0.36, 0.07, 0.36, STONE_S, 0.02).translate(-0.26, 0.535, 0.06));
+  parts.push(lathe([[0.075, 0.57], [0.125, 0.62], [0.135, 0.74], [0.11, 0.79], [0.085, 0.79], [0.085, 0.66]], 9, { c: P.clay, rough: 0.9, vary: 0.08, smooth: false }, 'none').translate(-0.26, 0, 0.06));
+  // Mould tray with two lenses cooling in it.
+  parts.push(box(0.34, 0.035, 0.24, TAR).translate(0.22, 0.517, 0.1));
+  for (const x of [0.14, 0.3]) {
+    parts.push(torus(0.062, 0.012, 8, 4, IRON_D).rotateX(X90).translate(x, 0.55, 0.1));
+    parts.push(lathe([[0, 0.02], [0.04, 0.012], [0.052, 0]], 8, GLASS(0.9), 'bottom').translate(x, 0.545, 0.1));
+  }
+  // Tongs, lying across the corner.
+  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.5).translate(0.02, 0.51, 0.24));
+  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.62).translate(0.02, 0.512, 0.25));
+  // The rack behind: a post, an arm, and a finished cage hanging from it.
+  parts.push(box(0.06, 1.26, 0.06, TAR).translate(0.4, 0.63, -0.26));
+  parts.push(box(0.4, 0.05, 0.05, TAR).translate(0.22, 1.2, -0.26));
+  parts.push(box(0.05, 0.3, 0.05, TAR).rotateZ(-0.75).translate(0.3, 1.08, -0.26));
+  parts.push(cyl(0.006, 0.006, 0.16, 4, IRON_D).translate(0.08, 1.1, -0.26));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + 0.4;
+    const c = Math.cos(a), sn = Math.sin(a);
+    parts.push(tube([[0.08 + c * 0.02, 1.02, -0.26 + sn * 0.02], [0.08 + c * 0.075, 0.93, -0.26 + sn * 0.075], [0.08 + c * 0.03, 0.83, -0.26 + sn * 0.03]], 0.008, 4, IRON_D, 4));
+  }
+  parts.push(ico(0.045, 0, GLASS(1.1)).translate(0.08, 0.925, -0.26));
+  root.add(part(model(parts, { dist: 0.28, strength: 0.7 })));
+
+  // The melt in the crucible: glows while the bench is worked.
+  const fire = part(model([cyl(0.083, 0.083, 0.02, 9, { c: [P.ember, P.flame], glow: 2.4, rough: 1 })], false), 'fire', false);
+  fire.position.set(-0.26, 0.765, 0.06);
+  root.add(fire);
+}
+
+/**
+ * A relay lamp: a tarred mast on a stone foot with one brimglass lens in an iron hoop at its head.
+ * A ring on a stick, seen from anywhere. The lens is its own part: dark until the light reaches it.
+ */
+function relay(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  footRing(parts, 0.2, 5, 421);
+  parts.push(taper(box(0.2, 0.14, 0.2, STONE_S, 0.02), 0.8).translate(0, 0.07, 0));
+  parts.push(taper(box(0.085, 1.42, 0.085, TAR), 0.72).translate(0, 0.78, 0));
+  for (const a of [0.6, 2.7, 4.8]) parts.push(box(0.035, 0.36, 0.035, TAR).translate(0, 0.16, 0).rotateZ(0.62).translate(0.11, 0.02, 0).rotateY(a));
+  // Hoop, its bracket, and a little copper cowl over it.
+  parts.push(torus(0.185, 0.02, 12, 4, IRON_D).translate(0, 1.66, 0));
+  parts.push(box(0.03, 0.06, 0.03, IRON_D).translate(0, 1.47, 0));
+  for (const sx of [-1, 1]) parts.push(box(0.016, 0.016, 0.05, IRON_D).translate(sx * 0.165, 1.66, 0));
+  parts.push(lathe([[0.2, 1.84], [0.12, 1.88], [0.0, 1.93]], 8, { c: [0x3f7d6e, 0x79b5a0], rough: 0.7, metal: 0.25, smooth: false, vary: 0.08 }, 'bottom'));
+  parts.push(cyl(0.01, 0.01, 0.05, 4, IRON_D).translate(0, 1.86, 0));
+  // The frame the lens sits in, seen when the lens is dark.
+  parts.push(lathe([[0, 0.022], [0.1, 0.014], [0.165, 0]], 10, { c: 0x4a5560, rough: 0.35, metal: 0.2, smooth: false }, 'none').rotateX(X90).translate(0, 1.66, 0.004));
+  parts.push(lathe([[0, 0.022], [0.1, 0.014], [0.165, 0]], 10, { c: 0x4a5560, rough: 0.35, metal: 0.2, smooth: false }, 'none').rotateX(-X90).translate(0, 1.66, -0.004));
+  root.add(part(model(parts, { dist: 0.3, strength: 0.7 })));
+
+  const lens = lathe([[0, 0.04], [0.09, 0.03], [0.158, 0.004]], 10, GLASS(2.1), 'none');
+  const light = part(model([lens.clone().rotateX(X90), lens.rotateX(-X90)], false), 'light', false);
+  light.position.set(0, 1.66, 0);
+  root.add(light);
+}
+
+/**
+ * A spark ward: a squat drum of stone with three iron claws closing over a core of brimglass.
+ * Low, wide and spiked, where the sear ward is tall and thin. Two cores, of which the game shows
+ * one: `light` while it can throw, `hot` (a dull ember) while it is cooling.
+ */
+function sparkWard(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  footRing(parts, 0.36, 7, 517);
+  parts.push(lathe([[0.33, 0], [0.3, 0.2], [0.24, 0.4], [0.2, 0.46], [0.0, 0.46]], 7, STONE_S, 'none'));
+  parts.push(torus(0.245, 0.028, 7, 4, IRON_D).rotateX(X90).translate(0, 0.38, 0));
+  parts.push(torus(0.305, 0.02, 7, 4, { c: P.brim, rough: 0.7, glow: 0.45 }).rotateX(X90).translate(0, 0.19, 0));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.5;
+    const c = Math.cos(a), sn = Math.sin(a);
+    parts.push(tube([[c * 0.21, 0.4, sn * 0.21], [c * 0.34, 0.66, sn * 0.34], [c * 0.3, 0.92, sn * 0.3], [c * 0.13, 1.1, sn * 0.13]], (t: number) => 0.03 - 0.02 * t, 5, IRON_D, 6));
+    parts.push(cone(0.022, 0.1, 5, IRON).rotateZ(0.9).rotateY(-a).translate(c * 0.09, 1.13, sn * 0.09));
+    parts.push(ico(0.045, 0, { c: i % 2 ? P.brim : P.brimLight, rough: 0.6, vary: 0.14, glow: 0.3 }).scale(0.9, 1.3, 0.9).translate(c * 0.3, 0.1, sn * 0.3));
+  }
+  parts.push(lathe([[0.05, 0.46], [0.11, 0.5], [0.13, 0.58]], 7, IRON_D, 'bottom'));
+  root.add(part(model(parts, { dist: 0.3, strength: 0.7 })));
+
+  const light = part(model([ico(0.125, 1, GLASS(2.4)).scale(1, 1.1, 1)], false), 'light', false);
+  light.position.set(0, 0.76, 0);
+  root.add(light);
+  const hot = part(model([ico(0.11, 1, { c: [P.danger, P.ember], glow: 1.3, rough: 1 }).scale(1, 1.1, 1)], false), 'hot', false);
+  hot.position.set(0, 0.76, 0);
+  hot.visible = false;
+  root.add(hot);
+}
+
+/**
+ * A mend ward: a wide copper bowl gone green on a square plinth, roped round, brimming with a warm
+ * light. The only lamp of the family that is a bowl, and the only one whose light is rose-gold.
+ */
+function mendWard(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  footRing(parts, 0.38, 6, 613);
+  parts.push(taper(box(0.5, 0.34, 0.5, STONE_S, 0.03), 0.84).translate(0, 0.17, 0));
+  parts.push(box(0.36, 0.1, 0.36, { c: P.stoneLight, rough: 0.97, vary: 0.07 }, 0.02).translate(0, 0.39, 0));
+  for (const y of [0.1, 0.15, 0.2]) parts.push(torus(0.275 - (y - 0.1) * 0.25, 0.018, 4, 4, ROPE).rotateX(X90).rotateY(Math.PI / 4).translate(0, y, 0));
+  const copper: Skin = { c: [0x3f7d6e, 0x79b5a0], rough: 0.7, metal: 0.25, smooth: false, vary: 0.08 };
+  parts.push(lathe([[0.1, 0.44], [0.3, 0.52], [0.4, 0.66], [0.37, 0.67], [0.28, 0.56], [0.0, 0.5]], 10, copper, 'none'));
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.2;
+    parts.push(box(0.035, 0.2, 0.035, IRON_D).rotateZ(0.5).translate(0.33, 0.49, 0).rotateY(a));
+  }
+  root.add(part(model(parts, { dist: 0.3, strength: 0.7 })));
+
+  // The light brims over the rim, so it is seen from the side as well as from above.
+  const light = part(model([lathe([[0, 0.15], [0.2, 0.12], [0.35, 0.0]], 10, { c: [0xffb48a, 0xffe6c0], glow: 2.0, rough: 1, smooth: true }, 'none')], false), 'light', false);
+  light.position.set(0, 0.6, 0);
+  root.add(light);
+}
+
+/**
+ * A kindling ward: three poles lashed at the head, and under them a fire-pot of iron on a chain,
+ * with a lens in its side. A tripod: it looks like something carried out and set up for a job.
+ */
+function kindler(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  footRing(parts, 0.22, 5, 709);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2 + 0.9;
+    const c = Math.cos(a), sn = Math.sin(a);
+    parts.push(tube([[c * 0.4, 0, sn * 0.4], [c * 0.02, 1.36, sn * 0.02], [-c * 0.07, 1.56, -sn * 0.07]], (t: number) => 0.034 - 0.012 * t, 5, TAR, 1));
+  }
+  parts.push(torus(0.05, 0.022, 7, 4, ROPE).rotateX(X90).translate(0, 1.3, 0));
+  parts.push(torus(0.055, 0.02, 7, 4, ROPE).rotateX(X90).translate(0, 1.345, 0));
+  parts.push(cyl(0.007, 0.007, 0.36, 4, IRON_D).translate(0, 1.1, 0));
+  // The pot: a round belly, a rim, a lid with a knob.
+  parts.push(lathe([[0.03, 0.56], [0.14, 0.62], [0.17, 0.76], [0.13, 0.88], [0.08, 0.9]], 8, IRON_D, 'bottom'));
+  parts.push(lathe([[0.1, 0.9], [0.06, 0.94], [0.0, 0.95]], 8, IRON, 'none'));
+  parts.push(ico(0.05, 0, { c: P.brim, rough: 0.6, vary: 0.12, glow: 0.8 }).scale(1, 0.8, 1).translate(0, 0.08, 0));
+  root.add(part(model(parts, { dist: 0.3, strength: 0.7 })));
+
+  // A band of light round the belly of the pot, and a glow at its mouth.
+  const light = part(model([lathe([[0.176, -0.05], [0.2, 0], [0.176, 0.05]], 8, GLASS(2.2), 'none'), ico(0.075, 0, GLASS(2.2)).scale(1, 0.7, 1).translate(0, 0.17, 0)], false), 'light', false);
+  light.position.set(0, 0.76, 0);
+  root.add(light);
+}
+
+/**
+ * A cairn light: an old lamp of the first keepers, on a cairn of sea-worn boulders, one on every
+ * skerry. About two metres to its copper cap. It is the beacon's small cousin: the same green cap
+ * and iron bars, but squat and rough. Two lenses, of which the game shows one: `cold` (dull, grey)
+ * until it has been woken, `light` after; `beams` is a shaft of light standing up from it in the dark.
+ * Origin: the middle of its cell, at ground level.
+ */
+export function cairnObject(seed: number): THREE.Group {
+  const root = new THREE.Group();
+  const parts: Geo[] = [];
+  const s0 = 800 + Math.floor(seed * 90);
+  // Three courses of boulders, each smaller and turned against the one below.
+  const course = (n: number, r: number, y: number, size: number, turn: number): void => {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + turn;
+      parts.push(
+        boulder(size * 1.15, size * 0.82, size, 6, s0 + i + n * 10, { c: (i + n) % 3 ? P.rock : P.rockDark, rough: 0.98, vary: 0.12 })
+          .rotateY(a + 0.4)
+          .translate(Math.cos(a) * r, y, Math.sin(a) * r),
+      );
+    }
+  };
+  course(6, 0.4, 0.17, 0.44, 0.2);
+  course(4, 0.24, 0.5, 0.4, 0.9);
+  course(3, 0.13, 0.8, 0.34, 0.3);
+  parts.push(boulder(0.5, 0.2, 0.46, 6, s0 + 77, { c: P.rockLight, rough: 0.98, vary: 0.1 }).translate(0, 1.04, 0));
+  // Moss low on the north side, and a splash of barnacle-white where the spray reaches.
+  parts.push(ball(0.2, { c: P.moss, rough: 1, smooth: false, vary: 0.1 }, 6, 4).scale(1.3, 0.5, 0.8).translate(-0.3, 0.24, -0.33));
+  parts.push(ball(0.13, { c: P.moss, rough: 1, smooth: false, vary: 0.1 }, 6, 4).scale(1.2, 0.5, 1).translate(0.18, 0.62, -0.26));
+  // The lantern: a dish, four bars, a copper cap gone green, a vane-less spike.
+  const bars: Skin = { c: P.ironDark, rough: 0.6, metal: 0.5 };
+  parts.push(lathe([[0.06, 1.12], [0.2, 1.16], [0.22, 1.22]], 8, bars, 'bottom'));
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    parts.push(box(0.03, 0.4, 0.03, bars).translate(Math.cos(a) * 0.19, 1.4, Math.sin(a) * 0.19));
+  }
+  parts.push(lathe([[0.3, 1.58], [0.26, 1.63], [0.03, 1.88]], 8, { c: [0x3f7d6e, 0x79b5a0], rough: 0.7, metal: 0.25, smooth: false, vary: 0.08 }, 'bottom'));
+  parts.push(cyl(0.012, 0.012, 0.2, 4, bars).translate(0, 1.96, 0));
+  root.add(part(model(parts, { dist: 0.45, strength: 0.75 })));
+
+  const lens = (): Geo => lathe([[0, 0], [0.1, 0.05], [0.15, 0.18], [0.1, 0.31], [0, 0.36]], 8, { c: 0xffffff, smooth: true }, 'none');
+  const cold = part(model([dressLens(lens(), 0x55616b)], false), 'cold', false);
+  cold.position.set(0, 1.22, 0);
+  root.add(cold);
+  const light = new THREE.Mesh(model([lens()], false), lampMat.clone());
+  light.name = 'light';
+  light.position.set(0, 1.22, 0);
+  light.visible = false;
+  root.add(light);
+
+  // A shaft of light standing up from it: thin at the lamp, fading as it rises.
+  const shaft = new THREE.CylinderGeometry(0.9, 0.12, 16, 12, 1, true).translate(0, 8, 0).toNonIndexed();
+  const sp = shaft.getAttribute('position');
+  const col: number[] = [];
+  for (let i = 0; i < sp.count; i++) {
+    const k = (1 - Math.min(1, sp.getY(i) / 16)) ** 2.4;
+    col.push(k, k * 0.86, k * 0.58);
+  }
+  shaft.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const beams = new THREE.Mesh(
+    shaft,
+    new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }),
+  );
+  beams.name = 'beams';
+  beams.position.set(0, 1.5, 0);
+  beams.renderOrder = 4;
+  beams.frustumCulled = false;
+  root.add(beams);
+  return root;
+}
+
 /** A device (anything set down that is not a plain block). Origin: bottom centre of its cell. */
 export function deviceObject(type: BT): THREE.Group {
   const root = new THREE.Group();
@@ -407,6 +651,21 @@ export function deviceObject(type: BT): THREE.Group {
     case BT.Ward:
       ward(root);
       break;
+    case BT.Bench:
+      bench(root);
+      break;
+    case BT.Relay:
+      relay(root);
+      break;
+    case BT.Spark:
+      sparkWard(root);
+      break;
+    case BT.Mend:
+      mendWard(root);
+      break;
+    case BT.Kindler:
+      kindler(root);
+      break;
     default:
       root.add(part(model([box(0.8, 0.8, 0.8, WOOD, 0.03).translate(0, 0.4, 0)])));
   }
@@ -414,8 +673,6 @@ export function deviceObject(type: BT): THREE.Group {
 }
 
 // ---- the beacon ------------------------------------------------------------------------------------
-
-const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff0c8, emissive: 0xffb347, emissiveIntensity: 2.2, roughness: 0.5 });
 
 /**
  * The beacon: a whitewashed light tower on a stone foot, 2 x 2 cells, about six metres to the vane.

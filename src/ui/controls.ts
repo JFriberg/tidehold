@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, BUILD_ORDER, DIR4X, DIR4Z, F_STRUCT, MAP, MAXY, RECIPES, SPEND, UNITS, colOf, costText, idx, type Role } from '../sim/config';
+import { BT, BLOCKS, BUILD_GROUPS, DIR4X, DIR4Z, F_STRUCT, KINDLE, LIGHT, LIT_BY_LIGHT, MAP, MAXY, PILE_CAP, RECIPES, RES_NAME, SEA, SPEND, TUNNEL, UNITS, colOf, costText, groupOf, idx, type Role } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { Block, PlanCell, ResNode } from '../sim/world';
 import type { Unit } from '../sim/units';
@@ -8,7 +8,7 @@ import type { CameraRig } from '../render/camera';
 import type { GhostCell, WorldView } from '../render/worldView';
 import type { Overlay } from '../render/fx';
 
-export type Tool = { kind: 'select' } | { kind: 'build'; type: BT } | { kind: 'dig' } | { kind: 'erase' };
+export type Tool = { kind: 'select' } | { kind: 'build'; type: BT } | { kind: 'dig' } | { kind: 'tunnel' } | { kind: 'erase' };
 
 /** What the cursor ray hit in the voxel world. */
 export interface Pick {
@@ -38,11 +38,13 @@ export interface ControlHost {
   openMenu(): void;
   toggleFps(): void;
   sfx(name: 'click' | 'error' | 'blueprint' | 'select' | 'order'): void;
+  /** Cut the view open at a level (everything from that level up is left out), or make it whole again. */
+  setCut(level: number | null): void;
   /** A short marker in the world where an order went. */
   ping(x: number, y: number, z: number, kind: 'move' | 'attack' | 'gather'): void;
 }
 
-type DragKind = 'box' | 'build' | 'dig' | 'erase' | 'orbit' | 'pan';
+type DragKind = 'box' | 'build' | 'dig' | 'tunnel' | 'erase' | 'orbit' | 'pan';
 interface Drag {
   kind: DragKind;
   button: number;
@@ -54,14 +56,27 @@ interface Drag {
   start: Cell | null;
   /** Height of the plane the drag slides on. */
   planeY: number;
+  /** Where a tunnel starts, when this drag lays one out. */
+  bore?: BoreStart;
+}
+
+/** Where a tunnel starts: its first cell and floor, and the way it must go if it starts at a wall. */
+interface BoreStart {
+  x: number;
+  z: number;
+  /** Floor level of the first cell. */
+  f: number;
+  /** The way in when the tunnel starts at a wall (index into DIR4X / DIR4Z), or -1 when it starts from above. */
+  dir: number;
 }
 
 const MAX_PLAN = 900;
 /** The longest staircase one drag lays out. */
 const MAX_FLIGHT = 12;
-/** The keys of the build tools, in toolbar order. */
-export const BUILD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'K', 'P', 'L', 'O'] as const;
-const KEY_TOOL = new Map<string, number>(BUILD_KEYS.map((k, i) => [/\d/.test(k) ? `Digit${k}` : `Key${k}`, i]));
+/** The keys of the pieces in the toolbar group that is open, in order. Tab opens the next group. */
+export const BUILD_KEYS = ['1', '2', '3', '4', '5', '6'] as const;
+const KEY_TOOL = new Map<string, number>(BUILD_KEYS.map((k, i) => [`Digit${k}`, i]));
+const PITCH_NAME = ['sloping down', 'level', 'sloping up'];
 
 function lineCols(x0: number, z0: number, x1: number, z1: number): [number, number][] {
   // A 4-connected line, so a wall drawn with it has no diagonal gaps.
@@ -110,6 +125,12 @@ export class Controls {
   stairDir = 0;
   /** The cell where the player turned the stairs by hand; there their choice stands. */
   private stairHeld = '';
+  /** Which toolbar group is open: masonry, works, war or wards. */
+  group = 0;
+  /** How a tunnel runs once it is under a roof: -1 down a level every cell, 0 level, 1 up. */
+  pitch = 0;
+  /** The level the view is cut open at (everything from there up is left out), or null when it is whole. */
+  cut: number | null = null;
   readonly selected = new Set<number>();
   hoverUnit = 0;
   enabled = false;
@@ -181,6 +202,10 @@ export class Controls {
     this.height = 3;
     this.stairDir = 0;
     this.stairHeld = '';
+    this.group = 0;
+    this.pitch = 0;
+    this.cut = null;
+    this.host.setCut(null);
     this.ghostKey = '';
     this.lastPlan = [];
     this.host.toolChanged();
@@ -190,9 +215,63 @@ export class Controls {
   setTool(tool: Tool): void {
     const same = tool.kind === this.tool.kind && (tool.kind !== 'build' || (this.tool.kind === 'build' && this.tool.type === tool.type));
     this.tool = same && tool.kind !== 'select' ? { kind: 'select' } : tool;
+    if (this.tool.kind === 'build' && this.tool.type !== BT.Earth) this.group = groupOf(this.tool.type);
     this.cancelDrag();
     this.ghostKey = '';
     this.host.toolChanged();
+  }
+
+  /** Open a toolbar group. */
+  setGroup(group: number): void {
+    this.group = ((group % BUILD_GROUPS.length) + BUILD_GROUPS.length) % BUILD_GROUPS.length;
+    if (this.tool.kind === 'build' && this.tool.type !== BT.Earth && groupOf(this.tool.type) !== this.group) this.setTool({ kind: 'select' });
+    else this.host.toolChanged();
+  }
+
+  /** Cut the view open, or make it whole. Opened, it starts at the level of the tunnels near the middle of the view. */
+  toggleCut(): void {
+    if (this.cut !== null) {
+      this.cut = null;
+    } else {
+      const t = this.game.world.terrain;
+      const fx = Math.max(2, Math.min(MAP - 3, Math.floor(this.rig.target.x)));
+      const fz = Math.max(2, Math.min(MAP - 3, Math.floor(this.rig.target.z)));
+      // The level most tunnel roofs near the middle of the view lie at; with no tunnels, one below the surface.
+      const votes = new Map<number, number>();
+      for (let z = Math.max(2, fz - 9); z <= Math.min(MAP - 3, fz + 9); z++) {
+        for (let x = Math.max(2, fx - 9); x <= Math.min(MAP - 3, fx + 9); x++) {
+          if (!t.caveN[colOf(x, z)]) continue;
+          for (let y = t.h[colOf(x, z)] - 2; y >= SEA; y--) {
+            if (t.cave[idx(x, y, z)]) {
+              votes.set(y + 1, (votes.get(y + 1) ?? 0) + 1);
+              break;
+            }
+          }
+        }
+      }
+      let level = t.h[colOf(fx, fz)] - 1;
+      let most = 0;
+      for (const [y, n] of votes) {
+        if (n > most) {
+          most = n;
+          level = y;
+        }
+      }
+      this.cut = Math.max(SEA + 1, Math.min(MAXY - 1, level));
+    }
+    this.ghostKey = '';
+    this.host.setCut(this.cut);
+  }
+
+  /** Move the cut one level up or down (opening it if the view is whole). */
+  stepCut(d: number): void {
+    if (this.cut === null) {
+      this.toggleCut();
+      return;
+    }
+    this.cut = Math.max(SEA + 1, Math.min(MAXY - 1, this.cut + d));
+    this.ghostKey = '';
+    this.host.setCut(this.cut);
   }
 
   select(ids: Iterable<number>, add = false): void {
@@ -213,7 +292,9 @@ export class Controls {
   /** Walk the ray through the voxel grid until it meets ground or a block. */
   private pickVoxel(ray: THREE.Ray): Pick | null {
     const w = this.game.world;
-    const h = w.terrain.h;
+    const terrain = w.terrain;
+    // With the view cut open, nothing from the cut level up is there to be pointed at.
+    const lid = this.cut ?? MAXY;
     const o = ray.origin;
     const d = ray.direction;
     // Clip against the grid's box.
@@ -262,8 +343,8 @@ export class Controls {
     for (let i = 0; i < 400; i++) {
       const cx = cell[0], cy = cell[1], cz = cell[2];
       if (cx < 0 || cy < 0 || cz < 0 || cx >= MAP || cy >= MAXY || cz >= MAP) return null;
-      const ground = cy < h[cz * MAP + cx];
-      const id = ground ? 0 : w.cellBlock[idx(cx, cy, cz)];
+      const ground = cy < lid && terrain.ground(cx, cy, cz);
+      const id = ground || cy >= lid ? 0 : w.cellBlock[idx(cx, cy, cz)];
       if (ground || id) {
         const n = [0, 0, 0];
         if (axis >= 0) n[axis] = -step[axis];
@@ -291,6 +372,7 @@ export class Controls {
     for (const u of this.game.units) {
       if (!u.alive || u.spawnT > 0.5) continue;
       if (team >= 0 && u.team !== team) continue;
+      if (this.cut !== null && u.y >= this.cut) continue;
       const def = UNITS[u.kind];
       const cx = u.x - o.x;
       const cy = u.y + def.height * 0.5 - o.y;
@@ -438,7 +520,23 @@ export class Controls {
       for (let k = 0; k < def.stack; k++) out.push({ x: cx, y: s.y + k, z: cz, type });
       return out;
     }
-    const cols = this.shift ? rectCols(s.x, s.z, cx, cz, false) : this.alt ? rectCols(s.x, s.z, cx, cz, true) : lineCols(s.x, s.z, cx, cz);
+    let cols = this.shift ? rectCols(s.x, s.z, cx, cz, false) : this.alt ? rectCols(s.x, s.z, cx, cz, true) : lineCols(s.x, s.z, cx, cz);
+    if (type === BT.Span) {
+      // A deck, flush with the ground it was started from: one layer, and nothing where the ground is already that high.
+      const t = this.game.world.terrain;
+      for (const [x, z] of cols) {
+        if (out.length >= MAX_PLAN) break;
+        if (t.h[colOf(x, z)] >= s.y) continue;
+        out.push({ x, y: s.y - 1, z, type });
+      }
+      return out;
+    }
+    // A yard of stockpiles keeps an aisle after every second row, so the crew can reach every pallet.
+    if (type === BT.Depot && this.shift) {
+      const az = Math.min(s.z, cz), ax = Math.min(s.x, cx);
+      const wide = Math.abs(cx - s.x) >= Math.abs(cz - s.z);
+      cols = cols.filter(([x, z]) => (wide ? (z - az) % 3 !== 2 : (x - ax) % 3 !== 2));
+    }
     const struct = (def.flags & F_STRUCT) !== 0;
     const top = s.y + this.height - 1;
     for (const [x, z] of cols) {
@@ -516,6 +614,14 @@ export class Controls {
             tip += tool.type === BT.Earth ? ` · ${refused} cannot be filled` : ` · ${refused} will not hold`;
           }
           if (short && good.length) tip += tool.type === BT.Earth ? ' · more earth than you have dug' : ' · more than you have';
+          if (good.length && tool.type === BT.Span) tip += ` · ${good.length} ${good.length === 1 ? 'span' : 'spans'}`;
+          if (good.length && LIT_BY_LIGHT.includes(tool.type) && !w.inLight(good[0].x, good[0].z)) {
+            tip += tool.type === BT.Relay ? ' · no light reaches here to pass on' : ' · no light reaches here: it will stand dark';
+            bad = true;
+          } else if (good.length && tool.type === BT.Kindler && !w.cairnNear(good[0].x, good[0].z)) {
+            tip = `Set it within ${KINDLE.range} cells of a cold cairn light`;
+            bad = true;
+          }
           this.setTip(tip, bad || short);
           this.view.setGhost(cells);
           this.ghostKey = key;
@@ -524,6 +630,39 @@ export class Controls {
           this.lastPlan = this.keptPlan;
         }
         this.keptPlan = this.lastPlan;
+        return;
+      }
+      key = 'none';
+    } else if (tool.kind === 'tunnel') {
+      const start = drag && drag.kind === 'tunnel' ? (drag.bore ?? null) : p ? this.boreStart(p) : null;
+      if (start) {
+        const c = drag && drag.kind === 'tunnel' && drag.moved ? this.planeCell(this.ray.ray, drag.planeY) : null;
+        const path = this.borePath(start, c ? c.x : start.x, c ? c.z : start.z);
+        key = `t:${start.x},${start.f},${start.z},${start.dir}:${path.length}:${path.length ? `${path[path.length - 1].x},${path[path.length - 1].z}` : ''}:${this.pitch}:${w.terrain.version}`;
+        if (key !== this.ghostKey || this.ghostAge > 0.4) {
+          const t = w.terrain;
+          let open = 0;
+          for (let i = 0; i < path.length; i++) {
+            const c0 = path[i];
+            const top = Math.max(c0.f, i > 0 ? path[i - 1].f : c0.f, i + 1 < path.length ? path[i + 1].f : c0.f) + 1;
+            const H = t.h[colOf(c0.x, c0.z)];
+            const cutting = top > H - 1 - TUNNEL.roof;
+            if (cutting) open++;
+            for (let y = c0.f; y <= (cutting ? H - 1 : top); y++) {
+              if (t.ground(c0.x, y, c0.z) && cells.length < MAX_PLAN) cells.push({ x: c0.x, y, z: c0.z, ok: true });
+            }
+          }
+          const tooLow = path.length === 0;
+          if (tooLow) this.setTip('A tunnel cannot go below the waterline', true);
+          else if (!cells.length) this.setTip('Nothing to tunnel through here', true);
+          else {
+            const len = path.length;
+            this.setTip(`Tunnel ${len} ${len === 1 ? 'cell' : 'cells'}, ${PITCH_NAME[this.pitch + 1]} (R / F)${open ? ` · ${open} open to the sky` : ''}`, false);
+          }
+          this.view.setGhost(cells, 0xffb040, 0x8a3a30, true);
+          this.ghostKey = key;
+          this.ghostAge = 0;
+        }
         return;
       }
       key = 'none';
@@ -581,8 +720,90 @@ export class Controls {
   private startCell(type: BT, p: Pick): Cell {
     // Earth goes on the ground of the column pointed at, whichever face of it the cursor is on.
     if (type === BT.Earth && !p.block) return { x: p.x, y: this.game.world.terrain.h[colOf(p.x, p.z)], z: p.z };
+    // A bridge deck lies level with the top of whatever was pointed at: its start is the cell above that.
+    if (type === BT.Span) return { x: p.x + p.nx, y: p.y + 1, z: p.z + p.nz };
     return this.frontCell(p);
   }
+
+  /** Where a tunnel pointed at the face `p` would start: into a wall at the level of its foot, or down from the ground. */
+  private boreStart(p: Pick): BoreStart | null {
+    if (p.block) return null;
+    const t = this.game.world.terrain;
+    if (p.ny === 0) {
+      // Into a wall: the floor is the level one stands on in front of it.
+      const fx = p.x + p.nx, fz = p.z + p.nz;
+      if (fx < 1 || fz < 1 || fx >= MAP - 1 || fz >= MAP - 1) return null;
+      let f = p.y;
+      while (f > 0 && !t.ground(fx, f - 1, fz)) f--;
+      const dir = p.nx === -1 ? 0 : p.nz === -1 ? 1 : p.nx === 1 ? 2 : 3;
+      return { x: p.x, z: p.z, f, dir };
+    }
+    if (p.ny === 1) return { x: p.x, z: p.z, f: p.y, dir: -1 };
+    return null;
+  }
+
+  /**
+   * The cells of a tunnel from `s` towards the column (cx, cz): straight along one axis, at most
+   * TUNNEL.max long. Started from above it steps down until there is ground enough over it for a
+   * roof; from there on, and from the first cell if it starts at a wall, it runs at the chosen pitch.
+   */
+  private borePath(s: BoreStart, cx: number, cz: number): { x: number; z: number; f: number }[] {
+    const t = this.game.world.terrain;
+    const dx = cx - s.x, dz = cz - s.z;
+    let dir = s.dir;
+    let n = 1;
+    if (dir >= 0) n = Math.max(1, dx * DIR4X[dir] + dz * DIR4Z[dir] + 1);
+    else if (dx !== 0 || dz !== 0) {
+      dir = Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 0 : 2) : dz > 0 ? 1 : 3;
+      n = Math.max(Math.abs(dx), Math.abs(dz)) + 1;
+    } else dir = 0;
+    n = Math.min(TUNNEL.max, n);
+    const out: { x: number; z: number; f: number }[] = [];
+    let f = s.f;
+    let under = s.dir >= 0;
+    for (let i = 0; i < n; i++) {
+      const x = s.x + DIR4X[dir] * i, z = s.z + DIR4Z[dir] * i;
+      if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) break;
+      if (i > 0) {
+        if (!under) f -= 1;
+        else f += this.pitch;
+      }
+      if (f < SEA || f > MAXY - 6) break;
+      out.push({ x, z, f });
+      // Two cells of tunnel and one of roof fit under the ground here: from now on it holds its pitch.
+      if (!under && f + 1 <= t.h[colOf(x, z)] - 1 - TUNNEL.roof - 1) under = true;
+    }
+    return out;
+  }
+
+  /** What the thing under the cursor is and how it stands, when it is a store, a lamp or a cairn light. */
+  private hoverText(ray: THREE.Ray): string {
+    const g = this.game;
+    const w = g.world;
+    const p = this.pick;
+    const o = ray.origin, d = ray.direction;
+    const maxT = p ? p.t + 0.6 : 400;
+    for (const c of w.cairns) {
+      if (this.cut !== null && c.y >= this.cut) continue;
+      const cx = c.x + 0.5 - o.x, cy = c.y + 1 - o.y, cz = c.z + 0.5 - o.z;
+      const tc = cx * d.x + cy * d.y + cz * d.z;
+      if (tc < 0 || tc > maxT + 1) continue;
+      if (cx * cx + cy * cy + cz * cz - tc * tc > 1.1) continue;
+      if (c.lit) return `Cairn light · lit. Wards work within ${LIGHT.cairn} cells of it`;
+      if (g.time - c.kindled < 2) return `Cairn light · waking, ${Math.round(c.progress * 100)}%`;
+      return `Cairn light · cold. Set a kindling ward within ${KINDLE.range} cells to wake it`;
+    }
+    const b = p?.block;
+    if (!b || !b.built) return '';
+    if (b.type === BT.Depot) return b.stock > 0 && b.store ? `Stockpile · ${b.stock} of ${PILE_CAP} ${RES_NAME[b.store]}` : 'Stockpile · empty: it takes whatever is brought first';
+    if (LIT_BY_LIGHT.includes(b.type)) {
+      const state = !b.on ? 'dark: no light reaches it' : b.type === BT.Spark && b.coolUntil > g.time ? 'cooling down' : 'lit';
+      return `${BLOCKS[b.type].name} · ${state}`;
+    }
+    if (b.type === BT.Kindler) return b.on ? 'Kindling ward · waking the cairn' : 'Kindling ward · no cold cairn in reach';
+    return '';
+  }
+  private hoverTip = '';
 
   private setTip(text: string, bad: boolean): void {
     const el = this.tipEl;
@@ -629,6 +850,10 @@ export class Controls {
     if (tool.kind === 'build') {
       const s = this.startCell(tool.type, pick);
       this.drag = { ...base, kind: 'build', start: s, planeY: s.y };
+    } else if (tool.kind === 'tunnel') {
+      const bore = this.boreStart(pick);
+      if (!bore) return;
+      this.drag = { ...base, kind: 'tunnel', start: { x: bore.x, y: bore.f, z: bore.z }, planeY: pick.py, bore };
     } else {
       this.drag = { ...base, kind: tool.kind, start: { x: pick.x, y: pick.y, z: pick.z }, planeY: pick.y + 1 };
     }
@@ -705,6 +930,15 @@ export class Controls {
             'warn',
           );
         }
+        break;
+      }
+      case 'tunnel': {
+        if (!d.bore) break;
+        const c = d.moved ? this.planeCell(ray, d.planeY) : null;
+        const path = this.borePath(d.bore, c ? c.x : d.bore.x, c ? c.z : d.bore.z);
+        const n = game.markTunnel(path);
+        this.host.sfx(n ? 'blueprint' : 'error');
+        if (!n) game.note('No tunnel can be bored there: it is open already, at the waterline, or under the beacon.', 'warn');
         break;
       }
       case 'dig': {
@@ -895,14 +1129,39 @@ export class Controls {
       return;
     }
     const slot = KEY_TOOL.get(e.code);
-    if (slot !== undefined && slot < BUILD_ORDER.length) {
-      this.setTool({ kind: 'build', type: BUILD_ORDER[slot] });
+    if (slot !== undefined && slot < BUILD_GROUPS[this.group].length) {
+      this.setTool({ kind: 'build', type: BUILD_GROUPS[this.group][slot] });
       this.host.sfx('click');
       return;
     }
     if (e.code.startsWith('Digit')) return;
     const stairs = this.tool.kind === 'build' && this.tool.type === BT.Stairs;
-    switch (e.code) {
+    // The two level keys are also read by the character typed, so they sit right on any keyboard layout.
+    const code = e.key === ',' ? 'Comma' : e.key === '.' ? 'Period' : e.code;
+    switch (code) {
+      case 'Tab':
+        e.preventDefault();
+        this.setGroup(this.group + (e.shiftKey ? -1 : 1));
+        this.host.sfx('click');
+        break;
+      case 'KeyU':
+        this.setTool({ kind: 'tunnel' });
+        this.host.sfx('click');
+        break;
+      case 'KeyC':
+        this.toggleCut();
+        this.host.sfx('click');
+        break;
+      case 'Period':
+      case 'PageUp':
+        e.preventDefault();
+        this.stepCut(1);
+        break;
+      case 'Comma':
+      case 'PageDown':
+        e.preventDefault();
+        this.stepCut(-1);
+        break;
       case 'KeyG':
         this.setTool({ kind: 'dig' });
         this.host.sfx('click');
@@ -923,7 +1182,8 @@ export class Controls {
           const now = s ? this.stairDirAt(s) : this.stairDir;
           this.stairDir = (now + (e.code === 'KeyR' ? 1 : 3)) & 3;
           this.stairHeld = s ? `${s.x},${s.y},${s.z}` : '';
-        } else this.height = e.code === 'KeyR' ? Math.min(8, this.height + 1) : Math.max(1, this.height - 1);
+        } else if (this.tool.kind === 'tunnel') this.pitch = Math.max(-1, Math.min(1, this.pitch + (e.code === 'KeyR' ? 1 : -1)));
+        else this.height = e.code === 'KeyR' ? Math.min(8, this.height + 1) : Math.max(1, this.height - 1);
         this.ghostKey = '';
         this.host.toolChanged();
         break;
@@ -1002,6 +1262,17 @@ export class Controls {
       this.pick = null;
     }
     this.refreshGhost(dt);
+    // With nothing in hand, pointing at a store, a lamp or a cairn says how it stands.
+    if (this.tool.kind === 'select') {
+      const text = this.inside && !this.drag ? this.hoverText(this.ray.ray) : '';
+      if (text !== this.hoverTip) {
+        this.hoverTip = text;
+        this.setTip(text, false);
+      }
+    } else this.hoverTip = '';
+    // While a lamp is being placed, show how far the light reaches.
+    const lampTool = this.tool.kind === 'build' && (LIT_BY_LIGHT.includes(this.tool.type) || this.tool.type === BT.Kindler);
+    this.view.showReach(lampTool);
     // The tip follows the cursor.
     if (!this.tipEl.classList.contains('hidden')) {
       this.tipEl.style.transform = `translate(${Math.round(this.mx + 18)}px, ${Math.round(this.my + 20)}px)`;
@@ -1017,6 +1288,11 @@ export class Controls {
       const def = BLOCKS[t.type];
       if (t.type === BT.Stairs) return 'Stairs: click to set one flight (R / F turn it), or drag from the bottom step to run a staircase up, with stone laid under it. Right-click to finish.';
       if (t.type === BT.Earth) return 'Fill: drag over the ground to raise it one level with earth you have dug. Drag again to go higher. Right-click to finish.';
+      if (t.type === BT.Span) return 'Bridge span: drag from the shore out over the water. Spans carry themselves six cells from their last support; a pier of stone or timber under the deck takes a bridge further. Shift-drag lays a wider deck.';
+      if (t.type === BT.Depot) return 'Stockpile: click or drag a row of pallets; Shift-drag lays out a yard with aisles. Each pallet holds 20 of one material, whatever is brought to it first.';
+      if (t.type === BT.Relay) return 'Relay lamp: set it inside the ring of light and it throws a ring of its own. Wards only work where light reaches. Right-click to finish.';
+      if (t.type === BT.Kindler) return 'Kindling ward: set it within three cells of a cold cairn light on a skerry. It wakes the cairn in under a minute, and needs no light of its own.';
+      if (LIT_BY_LIGHT.includes(t.type)) return `${def.name}: click to place, inside a ring of light. Outside the rings it stands dark and does nothing. Right-click to finish.`;
       if (def.drag && def.flags & F_STRUCT) {
         return `${def.name}: drag to draw a wall, ${this.height} high (R / F). Shift-drag fills, Alt-drag draws a ring. Two high stops raiders. Right-click to finish.`;
       }
@@ -1024,7 +1300,11 @@ export class Controls {
       return `${def.name}: click to place. Right-click to finish.`;
     }
     if (t.kind === 'dig') return 'Dig: drag over ground to lower it one level; drag again to go deeper. Soil gives earth, rock gives stone, lodes give ore and brimstone. Right-click to finish.';
+    if (t.kind === 'tunnel') {
+      return 'Tunnel: point at a bank or a pit wall and drag into it, or drag across open ground to cut a way down. R / F slope it up or down. C cuts the view open so you can see inside (, and . move the cut).';
+    }
     if (t.kind === 'erase') return 'Take down: click a block or drag over an area. Blueprints are withdrawn at once, built blocks are salvaged by builders.';
+    if (this.cut !== null && !this.selected.size) return `The view is cut open at level ${this.cut}: everything from there up is left out. , and . move the cut, C closes it.`;
     if (this.selected.size) {
       const hov = this.hoverUnit ? game.byId.get(this.hoverUnit) : undefined;
       if (hov && hov.team === 1) return 'Right-click: attack (guards and archers).';

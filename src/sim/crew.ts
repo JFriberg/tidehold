@@ -61,6 +61,8 @@ export function releaseTask(g: Game, u: Unit): void {
     if (n && t.phase === 1 && n.users > 0) n.users--;
   } else if (t.t === 'dig') {
     if (w.digClaim[t.col] === u.id) w.digClaim[t.col] = 0;
+  } else if (t.t === 'bore') {
+    if (w.boreClaim.get(t.cell) === u.id) w.boreClaim.delete(t.cell);
   }
 }
 
@@ -75,16 +77,66 @@ function goTo(g: Game, u: Unit, goals: readonly number[]): boolean {
   return true;
 }
 
-/** Hand in whatever is being carried. */
-function unload(g: Game, u: Unit): void {
-  if (u.carry && u.carryN > 0) {
-    g.res[u.carry] += u.carryN;
-    g.world.ev({ t: 'deposit', id: u.id, x: u.x, y: u.y + 1.2, z: u.z, n: u.carryN, kind: u.carry });
+/** Set down what is being carried in the store the unit stands beside. Returns false if some of it would not fit. */
+function unload(g: Game, u: Unit): boolean {
+  if (u.kit) {
+    g.refund(BLOCKS[u.kit].cost, u.x, u.z);
+    u.kit = BT.None;
   }
-  if (u.kit) g.refund(BLOCKS[u.kit].cost);
-  u.carry = null;
-  u.carryN = 0;
-  u.kit = BT.None;
+  if (u.carry && u.carryN > 0) {
+    const s = g.storeBeside(u, u.carry, true);
+    let put = s === undefined ? 0 : g.putIn(s, u.carry, u.carryN);
+    if (put === 0 && g.atCamp(u) && g.roomFor(u.carry) <= 0) {
+      // No store has room for it. A load already in hand is heaped at the camp all the same,
+      // so that nobody stands about holding it; what stops is the gathering of more.
+      g.grant(u.carry, u.carryN);
+      put = u.carryN;
+    }
+    if (put > 0) g.world.ev({ t: 'deposit', id: u.id, x: u.x, y: u.y + 1.2, z: u.z, n: put, kind: u.carry });
+    u.carryN -= put;
+  }
+  if (u.carryN <= 0) {
+    u.carry = null;
+    u.carryN = 0;
+    u.spoil = false;
+  }
+  return u.carryN === 0;
+}
+
+/**
+ * Carry the load to the nearest store with room and set it down. Returns true while the unit is
+ * still on its way (or has more to put down), false when the task is over one way or the other.
+ */
+function haulHome(g: Game, u: Unit, dt: number): boolean {
+  if (u.carryN <= 0 && !u.kit) return false;
+  if (!u.path && !u.seg) {
+    let goals = u.carry && u.carryN > 0 ? g.dropGoals(u.carry) : g.nav.dropCells();
+    if (goals.length === 0 && u.carry) {
+      if (u.carry === 'earth' || u.spoil) {
+        // What comes out of a digging and has nowhere to go is tipped out: the digging goes on,
+        // the material is lost. (Earth always; stone, ore and brimstone only when the stores are full.)
+        if (u.carry !== 'earth') g.spilled(u.carry, u.carryN);
+        g.world.ev({ t: 'spill', x: u.x, y: u.y + 0.6, z: u.z });
+        u.carry = null;
+        u.carryN = 0;
+        u.spoil = false;
+        return false;
+      }
+      g.noRoom(u.carry);
+      goals = g.nav.beaconCells(2, false);
+    }
+    if (!goTo(g, u, goals)) {
+      u.think = 2;
+      return false;
+    }
+  }
+  if (walk(g.nav, u, dt) !== ARRIVED) return true;
+  if (unload(g, u)) {
+    u.think = 0;
+    return false;
+  }
+  u.path = null; // that store filled up meanwhile: on to the next
+  return true;
 }
 
 function inReach(u: Unit, b: Block): boolean {
@@ -101,6 +153,17 @@ function beside(u: Unit, x: number, z: number, y: number): boolean {
   return Math.abs(x - ux) <= 1 && Math.abs(z - uz) <= 1 && Math.abs(uy - y) <= 1;
 }
 
+/** Is there a blueprint close by that the crew can still get on with? Then this one only has to wait its turn. */
+function waitsForNeighbour(g: Game, b: Block): boolean {
+  const w = g.world;
+  for (const id of w.blueprints) {
+    const o = w.blocks[id]!;
+    if (o === b || o.badUntil > g.time || o.waitUntil > g.time) continue;
+    if (Math.abs(o.x - b.x) <= 2 && Math.abs(o.z - b.z) <= 2 && Math.abs(o.y - b.y) <= 2) return true;
+  }
+  return false;
+}
+
 // ---- choosing work --------------------------------------------------------------------------------
 
 function pickBuild(g: Game, u: Unit): boolean {
@@ -113,7 +176,7 @@ function pickBuild(g: Game, u: Unit): boolean {
   let short: Cost | null = null;
   for (const id of w.blueprints) {
     const b = w.blocks[id]!;
-    if (b.badUntil > now) continue;
+    if (b.badUntil > now || b.waitUntil > now) continue;
     if (b.claimed && b.claimed !== u.id && claimAlive(g, b)) continue;
     const def = BLOCKS[b.type];
     let ok: boolean;
@@ -210,7 +273,61 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
   return false;
 }
 
-function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[]): boolean {
+/** Is there anywhere to put more of this? (Earth can always be tipped out.) Says so, once in a while, when there is not. */
+function hasRoom(g: Game, kind: ResKind, quiet = false): boolean {
+  if (kind === 'earth' || g.roomFor(kind) > 0) return true;
+  if (!quiet) g.noRoom(kind);
+  return false;
+}
+
+/**
+ * Take up the nearest cell marked for tunnelling that can be got at. A tunnel is dug from its open
+ * end inwards: a marked cell deep in the rock has to wait until the ones before it are out.
+ */
+function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
+  const w = g.world;
+  if (w.boreSet.size === 0) return false;
+  const t = w.terrain;
+  const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+  const carrying = u.carryN > 0 ? u.carry : null;
+  const cand: { cell: number; d: number }[] = [];
+  let stale: number[] | null = null;
+  for (const cell of w.boreSet) {
+    if ((w.boreBad.get(cell) ?? 0) > g.time) continue;
+    const claim = w.boreClaim.get(cell);
+    if (claim && claim !== u.id) {
+      const o = g.byId.get(claim);
+      if (o && o.alive && o.task && o.task.t === 'bore' && o.task.cell === cell) continue;
+    }
+    const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+    if (!t.canCarve(x, y, z)) {
+      (stale ??= []).push(cell); // the ground over it has gone: nothing left to tunnel
+      continue;
+    }
+    const mat = t.materialAt(x, z, y);
+    if (lodeOnly && mat !== M_ORE && mat !== M_BRIM) continue;
+    const kind = DUG_RES[mat];
+    if (carrying && kind !== carrying) continue;
+    cand.push({ cell, d: Math.abs(x - ux) + Math.abs(z - uz) + Math.abs(y - uy) * 1.5 });
+  }
+  if (stale) for (const cell of stale) w.setBore(cell, false);
+  cand.sort((a, b) => a.d - b.d);
+  // The nearest cell as the crow flies is often deep in the rock, with the open end of the tunnel
+  // on the far side of the hill: every marked cell gets its chance, not only the nearest few.
+  for (let i = 0; i < cand.length; i++) {
+    const cell = cand[i].cell;
+    if (g.nav.boreCells(cellX(cell), cellY(cell), cellZ(cell)).length === 0) continue;
+    w.boreClaim.set(cell, u.id);
+    u.task = { t: 'bore', cell, phase: 0, timer: 0 };
+    u.path = null;
+    return true;
+  }
+  return false;
+}
+
+function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[], quiet = false): boolean {
+  if (kinds.length === 0) return false;
+  kinds = kinds.filter((k) => hasRoom(g, NODE_RES[k], quiet));
   if (kinds.length === 0) return false;
   const w = g.world;
   let best: ResNode | null = null;
@@ -287,7 +404,7 @@ function lendHand(g: Game, u: Unit): boolean {
   const wood = g.res.wood + g.res.logs * 2;
   if (Math.min(wood, g.res.stone) >= 80) return false;
   const first: NodeKind = wood <= g.res.stone ? 'tree' : 'rock';
-  return pickGather(g, u, [first]) || pickGather(g, u, [first === 'tree' ? 'rock' : 'tree']);
+  return pickGather(g, u, [first], true) || pickGather(g, u, [first === 'tree' ? 'rock' : 'tree'], true);
 }
 
 function chooseTask(g: Game, u: Unit): void {
@@ -301,7 +418,7 @@ function chooseTask(g: Game, u: Unit): void {
     // Something in the basket: go on with work that uses it or adds to it, else take it home.
     if (hands && pickBuild(g, u)) return;
     if (u.carryN < carryCap(u.carry)) {
-      if (DIGS[role] && pickDig(g, u)) return;
+      if (DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
       const same = NODES_OF[role].filter((k) => NODE_RES[k] === u.carry);
       if (pickGather(g, u, same)) return;
     }
@@ -312,19 +429,19 @@ function chooseTask(g: Game, u: Unit): void {
   if (hands) {
     if (pickBuild(g, u)) return;
     if (pickDemolish(g, u)) return;
-    if (pickDig(g, u)) return;
+    if (pickBore(g, u) || pickDig(g, u)) return;
     if (role === 'builder' && pickCraft(g, u)) return;
     lendHand(g, u);
     return;
   }
   // A miner goes for ore and brimstone first: a lode laid bare, then the outcrops and vents, then any other digging.
   if (role === 'miner') {
-    if (pickDig(g, u, true) || pickGather(g, u, NODES_OF[role]) || pickDig(g, u)) return;
+    if (pickBore(g, u, true) || pickDig(g, u, true) || pickGather(g, u, NODES_OF[role]) || pickBore(g, u) || pickDig(g, u)) return;
     pickBuild(g, u);
     return;
   }
   // The other trades: ground marked for digging is an order and comes first, then what they gather by themselves.
-  if (DIGS[role] && pickDig(g, u)) return;
+  if (DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
   if (pickGather(g, u, NODES_OF[role])) return;
   pickBuild(g, u);
 }
@@ -341,15 +458,25 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   }
   const def = BLOCKS[b.type];
   if (t.phase === 0) {
-    if (!u.path && !u.seg && !goTo(g, u, g.nav.dropCells())) {
-      releaseTask(g, u);
-      u.think = 1.5;
-      return;
+    const single = singleRes(def.cost);
+    if (!u.path && !u.seg) {
+      const kinds: SpendKind[] = single ? [single] : SPEND.filter((k) => def.cost[k]);
+      const goals = g.fetchGoals(kinds);
+      if (goals.length === 0) {
+        releaseTask(g, u);
+        g.shortage(def.cost);
+        u.think = 1.5;
+        return;
+      }
+      if (!goTo(g, u, goals)) {
+        releaseTask(g, u);
+        u.think = 1.5;
+        return;
+      }
     }
     const r = walk(g.nav, u, dt);
     if (r === BLOCKED) return;
     if (r !== ARRIVED) return;
-    const single = singleRes(def.cost);
     if (single) {
       const cap = carryCap(single);
       let want = 1;
@@ -361,14 +488,18 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         if (claimAlive(g, o)) continue;
         want++;
       }
-      const n = Math.min(want, cap, g.res[single]);
+      // It comes from the store they are standing at; if someone emptied that meanwhile, on to another.
+      const store = g.storeBeside(u, single, false);
+      const n = store === undefined ? 0 : g.takeOut(store, single, Math.min(want, cap));
       if (n <= 0) {
-        releaseTask(g, u);
-        g.shortage(def.cost);
-        u.think = 1.5;
+        u.path = null;
+        if (g.res[single] <= 0) {
+          releaseTask(g, u);
+          g.shortage(def.cost);
+          u.think = 1.5;
+        }
         return;
       }
-      g.res[single] -= n;
       u.carry = single;
       u.carryN = n;
     } else {
@@ -378,7 +509,8 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         u.think = 1.5;
         return;
       }
-      g.pay(def.cost);
+      // Something made of several materials is put together here; what this store lacks is brought from the others.
+      g.pay(def.cost, u.x, u.z);
       u.kit = b.type;
     }
     w.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y, z: u.z });
@@ -394,8 +526,12 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         return;
       }
       if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z))) {
-        b.badUntil = g.time + 7;
-        g.cannotReach();
+        // A bridge is built from its own deck: a span that cannot be reached yet waits for the one before it.
+        if (waitsForNeighbour(g, b)) b.waitUntil = g.time + 2.5;
+        else {
+          b.badUntil = g.time + 7;
+          g.cannotReach();
+        }
         releaseTask(g, u);
         u.think = 0.2;
         return;
@@ -480,6 +616,7 @@ function tickGather(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t:
     t.timer = 0;
     n.amount--;
     u.carry = NODE_RES[n.kind];
+    u.spoil = false;
     u.carryN++;
     w.ev({ t: 'gather', x: n.x + 0.5, y: n.y + 0.8, z: n.z + 0.5, kind: n.kind, node: n });
     const done = n.amount <= 0;
@@ -501,16 +638,7 @@ function tickGather(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t:
     u.think = 0;
     return;
   }
-  if (!u.path && !u.seg && !goTo(g, u, g.nav.dropCells())) {
-    u.task = null;
-    u.think = 2;
-    return;
-  }
-  if (walk(g.nav, u, dt) === ARRIVED) {
-    unload(g, u);
-    u.task = null;
-    u.think = 0;
-  }
+  if (!haulHome(g, u, dt)) u.task = null;
 }
 
 function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'dig' }>, dt: number): void {
@@ -568,6 +696,7 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
   if (left > 0) w.digClaim[t.col] = u.id;
   if (got >= 0) {
     u.carry = DUG_RES[got];
+    u.spoil = true;
     u.carryN++;
     g.stats.dug++;
   }
@@ -607,7 +736,7 @@ function tickDemolish(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { 
   u.work += dt;
   faceTo(u, b.x + 0.5, b.z + 0.5, dt);
   if (t.timer < 0.55) return;
-  g.refund(BLOCKS[b.type].cost);
+  g.refund(BLOCKS[b.type].cost, b.x, b.z);
   w.ev({ t: 'salvage', x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5, n: b.type });
   w.removeBlock(b, 'vanish');
   u.task = null;
@@ -658,15 +787,78 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   if (t.timer < r.time) return;
   t.timer = 0;
   b.work = 0;
-  for (const k of Object.keys(r.in) as (keyof typeof r.in)[]) g.res[k] -= r.in[k] ?? 0;
-  g.res[r.out] += r.n;
+  for (const k of Object.keys(r.in) as (keyof typeof r.in)[]) g.take(k, r.in[k] ?? 0, b.x, b.z);
+  g.add(r.out, r.n, b.x, b.z);
   g.stats.crafted += r.n;
+  if (r.out === 'glass') g.stats.glass += r.n;
   w.ev({ t: 'crafted', x: b.x + 0.5, y: b.y + 1.1, z: b.z + 0.5, n: r.n, kind: r.out, a: b.type });
   // A builder only fills in here; a crafter stays while there is more to do, unless another bench needs them more.
   if (u.role !== 'crafter' || !g.canCraft(b.type) || neededElsewhere(g, u, b)) {
     releaseTask(g, u);
     u.think = 0;
   }
+}
+
+/** Can the unit get at a marked cell from where it stands: beside it, or right under it when it is the roof overhead? */
+function inBoreReach(u: Unit, x: number, y: number, z: number): boolean {
+  const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+  const d = Math.abs(x - ux) + Math.abs(z - uz);
+  if (d === 0) return y - uy === 2;
+  if (d !== 1) return false;
+  const dy = y - uy;
+  return dy >= -1 && dy <= 2;
+}
+
+/** Dig one marked cell out of the inside of the ground. What comes out goes into the basket, as with any digging. */
+function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'bore' }>, dt: number): void {
+  const w = g.world;
+  const cell = t.cell;
+  const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+  if (!w.boreSet.has(cell) || !w.terrain.canCarve(x, y, z)) {
+    if (w.boreSet.has(cell)) w.setBore(cell, false);
+    releaseTask(g, u);
+    u.think = 0;
+    return;
+  }
+  const mat = w.terrain.materialAt(x, z, y);
+  const kind = DUG_RES[mat];
+  if (u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind))) {
+    releaseTask(g, u);
+    u.think = 0;
+    return;
+  }
+  if (t.phase === 0) {
+    if (!u.path && !u.seg) {
+      if (inBoreReach(u, x, y, z)) {
+        t.phase = 1;
+        t.timer = 0;
+        return;
+      }
+      if (!goTo(g, u, g.nav.boreCells(x, y, z))) {
+        w.boreBad.set(cell, g.time + 6);
+        releaseTask(g, u);
+        u.think = 0.3;
+        return;
+      }
+    }
+    walk(g.nav, u, dt);
+    return;
+  }
+  t.timer += dt;
+  u.work += dt;
+  faceTo(u, x + 0.5, z + 0.5, dt);
+  // Working rock out from under a roof is slower than digging it from above.
+  if (t.timer < DIG_TIME[mat] * 1.2) return;
+  const got = w.bore(cell);
+  if (got >= 0) {
+    u.carry = DUG_RES[got];
+    u.spoil = true;
+    u.carryN++;
+    g.stats.dug++;
+  }
+  w.ev({ t: 'dug', x: x + 0.5, y: y + 0.5, z: z + 0.5, n: got });
+  releaseTask(g, u);
+  u.think = 0;
 }
 
 /** Find a free spot near the beacon to wait out a raid (or to stand guard by default). */
@@ -933,6 +1125,9 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
     case 'dig':
       tickDig(g, u, t, dt);
       break;
+    case 'bore':
+      tickBore(g, u, t, dt);
+      break;
     case 'demolish':
       tickDemolish(g, u, t, dt);
       break;
@@ -943,20 +1138,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       tickGoto(g, u, t, dt);
       break;
     case 'deposit':
-      if (u.carryN <= 0 && !u.kit) {
-        u.task = null;
-        break;
-      }
-      if (!u.path && !u.seg && !goTo(g, u, g.nav.dropCells())) {
-        u.task = null;
-        u.think = 2;
-        break;
-      }
-      if (walk(g.nav, u, dt) === ARRIVED) {
-        unload(g, u);
-        u.task = null;
-        u.think = 0;
-      }
+      if (!haulHome(g, u, dt)) u.task = null;
       break;
   }
 }

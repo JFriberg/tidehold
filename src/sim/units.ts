@@ -6,6 +6,8 @@ export type Task =
   | { t: 'gather'; node: number; phase: number; timer: number }
   | { t: 'deposit' }
   | { t: 'dig'; col: number; phase: number; timer: number }
+  /** Digging one marked cell out of the inside of the ground (a tunnel). */
+  | { t: 'bore'; cell: number; phase: number; timer: number }
   | { t: 'demolish'; block: number; phase: number; timer: number }
   | { t: 'craft'; block: number; phase: number; timer: number }
   | { t: 'goto'; cell: number; hold: number; shelter: boolean };
@@ -55,6 +57,8 @@ export interface Unit {
   task: Task | null;
   carry: ResKind | null;
   carryN: number;
+  /** The load came out of a digging or a tunnel: if no store has room for it, it is tipped out. */
+  spoil: boolean;
   kit: BT;
   cd: number;
   think: number;
@@ -103,7 +107,7 @@ export function makeUnit(kind: UnitKind, team: number, cell: number, rand: () =>
     x: cellX(cell) + 0.5 + ox, y: cellY(cell), z: cellZ(cell) + 0.5 + oz, vx: 0, vz: 0,
     cell, ox, oz, yaw: rand() * Math.PI * 2,
     hp: def.hp, maxHp: def.hp, alive: true, deadT: 0, speed: def.speed,
-    path: null, pi: 0, seg: null, task: null, carry: null, carryN: 0, kit: BT.None,
+    path: null, pi: 0, seg: null, task: null, carry: null, carryN: 0, spoil: false, kit: BT.None,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
     work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0,

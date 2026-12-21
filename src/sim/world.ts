@@ -1,6 +1,6 @@
 import {
   MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, STAIR_SHIFT, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, idx, colOf, cellX, cellY, cellZ, type NodeKind,
+  BEACON_HP, LIGHT, KINDLE, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -21,6 +21,8 @@ export interface Block {
   claimed: number;
   /** Game time until which builders should not try this blueprint again (they could not reach it). */
   badUntil: number;
+  /** Game time until which builders leave this blueprint be: it can only be reached from blocks still to be set (a bridge). */
+  waitUntil: number;
   demolish: boolean;
   /** Wear counter (spikes). */
   uses: number;
@@ -32,6 +34,34 @@ export interface Block {
   work: number;
   /** Game time at which a workshop was last worked or a ward last seared something. */
   lit: number;
+  /** Lamps of the ward family: does the beacon's light reach it? (A kindling ward needs none.) */
+  on: boolean;
+  /** A stockpile: which material lies on it (null = empty), and how much. */
+  store: ResKind | null;
+  stock: number;
+  /** A spark ward: sparks thrown since it last cooled, and the game time until which it is cooling. */
+  heat: number;
+  coolUntil: number;
+}
+
+/** The lamps of the ward family. */
+export const LAMPS: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
+export const isLamp = (t: BT): boolean => t === BT.Relay || t === BT.Ward || t === BT.Spark || t === BT.Mend || t === BT.Kindler;
+
+/** An old lamp on a cairn, one on each skerry: cold until a kindling ward wakes it. */
+export interface Cairn {
+  id: number;
+  /** The island it stands on. */
+  isle: number;
+  x: number;
+  z: number;
+  y: number;
+  lit: boolean;
+  /** How far it has been woken, 0..1. */
+  progress: number;
+  /** Game time at which a kindling ward last worked on it. */
+  kindled: number;
+  seed: number;
 }
 
 export type { NodeKind };
@@ -74,6 +104,8 @@ export interface PhysHooks {
 
 const LAYER = MAP * MAP;
 const UNSUPPORTED = 127;
+/** The longest reach any block has (a bridge span). */
+const MAX_SPAN = 6;
 
 export interface PlanCell {
   x: number;
@@ -89,7 +121,7 @@ export class World {
   readonly cellBlock = new Int32Array(GRID_N);
   /** Navigation / structure flags of built blocks only. */
   readonly flags = new Uint8Array(GRID_N);
-  /** 1 = a resource node stands on this column, 2 = the beacon. */
+  /** 1 = a resource node stands on this column, 2 = the beacon, 3 = a cairn light. */
   readonly colBlocked = new Uint8Array(MAP * MAP);
   readonly colNode = new Int32Array(MAP * MAP);
   /** Highest occupied built cell + 1 per column (0 = nothing built). */
@@ -109,7 +141,24 @@ export class World {
   readonly depots = new Set<number>();
   /** Sawhorses, looms and furnaces. */
   readonly workshops = new Set<number>();
+  /** Sear wards. */
   readonly wards = new Set<number>();
+  /** Every lamp of the ward family: relays, sear, spark and mend wards, kindling wards. */
+  readonly lamps = new Set<number>();
+  readonly cairns: Cairn[] = [];
+  /** Set when a lamp or a cairn changes: the reach of the beacon's light has to be worked out again. */
+  lightDirty = true;
+  /** Bumped whenever the reach of the light has changed (for the view). */
+  lightVersion = 0;
+  /** Bumped whenever what a stockpile holds changes kind, fills up or empties (for the crew's choice of where to go). */
+  storeVersion = 1;
+  /** Called when a stockpile with something on it leaves the world. */
+  onPileGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
+  /** Cells inside the ground the player has asked to be dug out (tunnels). */
+  readonly boreSet = new Set<number>();
+  /** Who is at work on a marked cell (unit id), and until when the crew leaves it alone because nobody could get to it. */
+  readonly boreClaim = new Map<number, number>();
+  readonly boreBad = new Map<number, number>();
   readonly structs = new Set<number>();
   readonly nodes: (ResNode | undefined)[] = [undefined];
   readonly regrow: { x: number; z: number; at: number; kind: NodeKind }[] = [];
@@ -139,6 +188,13 @@ export class World {
         t.soil[c] = Math.max(1, t.soil[c]);
       }
     }
+    // A cold cairn light on every skerry.
+    for (const isle of t.isles) {
+      if (isle.cairnX < 0) continue;
+      const c = colOf(isle.cairnX, isle.cairnZ);
+      this.colBlocked[c] = 3;
+      this.cairns.push({ id: this.cairns.length + 1, isle: isle.id, x: isle.cairnX, z: isle.cairnZ, y: t.h[c], lit: false, progress: 0, kindled: -100, seed: rng.next() });
+    }
     this.placeNodes();
   }
 
@@ -162,16 +218,24 @@ export class World {
   opaque(x: number, y: number, z: number): boolean {
     if (x < 0 || z < 0 || x >= MAP || z >= MAP || y < 0) return true;
     if (y >= MAXY) return false;
-    if (y < this.terrain.h[z * MAP + x]) return true;
-    return (this.flags[idx(x, y, z)] & F_STRUCT) !== 0;
+    const i = idx(x, y, z);
+    if (y < this.terrain.h[z * MAP + x] && !this.terrain.cave[i]) return true;
+    return (this.flags[i] & F_STRUCT) !== 0;
   }
 
   /** Terrain or any built block with one of the given flags. */
   solid(x: number, y: number, z: number, mask: number): boolean {
     if (x < 0 || z < 0 || x >= MAP || z >= MAP || y < 0) return true;
     if (y >= MAXY) return false;
-    if (y < this.terrain.h[z * MAP + x]) return true;
-    return (this.flags[idx(x, y, z)] & mask) !== 0;
+    const i = idx(x, y, z);
+    if (y < this.terrain.h[z * MAP + x] && !this.terrain.cave[i]) return true;
+    return (this.flags[i] & mask) !== 0;
+  }
+
+  /** Solid ground (not a block), for cells inside the map. */
+  ground(x: number, y: number, z: number): boolean {
+    if (x < 0 || z < 0 || x >= MAP || z >= MAP) return false;
+    return this.terrain.ground(x, y, z);
   }
 
   // ---- blocks -------------------------------------------------------------------------------
@@ -181,11 +245,13 @@ export class World {
     if (!this.inGrid(x, y, z) || y > MAXY - 4) return false;
     if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) return false;
     const c = colOf(x, z);
-    if (y < this.terrain.h[c]) return false;
-    if (this.terrain.h[c] < SEA - 1) return false; // not out in deep water
-    if (this.colBlocked[c]) return false;
+    const H = this.terrain.h[c];
+    if (y < H && !this.terrain.cave[idx(x, y, z)]) return false; // inside the ground (a tunnel is not)
+    if (H < SEA - 1 && y < SEA - 1) return false; // nothing is built under deep water: over it, yes
+    if (this.colBlocked[c] && y >= H) return false;
     if (this.cellBlock[idx(x, y, z)]) return false;
     if (type === BT.None) return false;
+    if (this.boreSet.has(idx(x, y, z))) return false;
     // Earth only goes on the ground (or on earth still to be tipped), and only so high.
     if (type === BT.Earth && y >= this.terrain.h0[c] + FILL_RISE) return false;
     return true;
@@ -196,7 +262,8 @@ export class World {
     const def = BLOCKS[type];
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
-      claimed: 0, badUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: dir & 3, work: 0, lit: -100,
+      claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: dir & 3, work: 0, lit: -100,
+      on: false, store: null, stock: 0, heat: 0, coolUntil: 0,
     };
     this.blocks.push(b);
     this.cellBlock[idx(x, y, z)] = b.id;
@@ -223,6 +290,11 @@ export class World {
     if (b.type === BT.Depot) this.depots.add(b.id);
     if (RECIPES[b.type]) this.workshops.add(b.id);
     if (b.type === BT.Ward) this.wards.add(b.id);
+    if (b.type === BT.Depot) this.storeVersion++;
+    if (isLamp(b.type)) {
+      this.lamps.add(b.id);
+      this.lightDirty = true;
+    }
     b.stress = this.localStress(b);
     this.phys?.addBlock(b);
     this.navVersion++;
@@ -264,6 +336,11 @@ export class World {
       this.depots.delete(b.id);
       this.workshops.delete(b.id);
       this.wards.delete(b.id);
+      if (this.lamps.delete(b.id)) this.lightDirty = true;
+      if (b.type === BT.Depot) {
+        this.storeVersion++;
+        if (b.stock > 0) this.onPileGone?.(b, how);
+      }
       const c = colOf(b.x, b.z);
       if (this.colTop[c] === b.y + 1) {
         let top = b.y;
@@ -283,18 +360,18 @@ export class World {
   localStress(b: { x: number; y: number; z: number; type: BT }): number {
     const def = BLOCKS[b.type];
     const t = this.terrain;
-    const H = t.h[colOf(b.x, b.z)];
+    const onGround = t.ground(b.x, b.y - 1, b.z);
     const below = b.y > 0 ? this.blockAt(b.x, b.y - 1, b.z) : undefined;
     if (def.flags & F_DEVICE) {
-      if (b.y === H) return 0;
+      if (onGround) return 0;
       if (below && below.built && BLOCKS[below.type].flags & F_SUPPORT && below.stress !== UNSUPPORTED) return 0;
       return UNSUPPORTED;
     }
-    if (b.y === H) return 0;
+    if (onGround) return 0;
     let s = UNSUPPORTED;
     if (below && below.built && BLOCKS[below.type].flags & F_STRUCT && below.stress !== UNSUPPORTED) s = below.stress;
     for (const [dx, dz] of NEIGH4) {
-      if (t.height(b.x + dx, b.z + dz) > b.y) s = Math.min(s, 1);
+      if (this.ground(b.x + dx, b.y, b.z + dz)) s = Math.min(s, 1);
       const n = this.blockAt(b.x + dx, b.y, b.z + dz);
       if (n && n.built && BLOCKS[n.type].flags & F_STRUCT && n.stress !== UNSUPPORTED) s = Math.min(s, n.stress + 1);
     }
@@ -321,13 +398,14 @@ export class World {
     const nodeAt = this.nodeAt;
     const h = this.terrain.h;
     for (let i = 0; i < n; i++) nodeAt[cells[i]] = i;
-    const buckets: number[][] = [[], [], [], [], []];
+    const buckets: number[][] = [];
+    for (let i = 0; i <= MAX_SPAN + 1; i++) buckets.push([]);
     for (let i = 0; i < n; i++) {
       const cell = cells[i];
       const x = cellX(cell);
       const y = cellY(cell);
       const z = cellZ(cell);
-      if (y <= h[z * MAP + x]) {
+      if (y <= h[z * MAP + x] && (y === 0 || !this.terrain.cave[cell - LAYER])) {
         stress[i] = 0;
         buckets[0].push(i);
       } else if (
@@ -341,7 +419,7 @@ export class World {
         buckets[1].push(i);
       }
     }
-    for (let s = 0; s < 4; s++) {
+    for (let s = 0; s <= MAX_SPAN; s++) {
       const q = buckets[s];
       for (let qi = 0; qi < q.length; qi++) {
         const i = q[qi];
@@ -358,7 +436,7 @@ export class World {
           }
         }
         const s1 = s + 1;
-        if (s1 > 3) continue;
+        if (s1 > MAX_SPAN) continue;
         const next = buckets[s1];
         let j: number;
         if (x > 0 && (j = nodeAt[cell - 1]) >= 0 && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
@@ -452,7 +530,7 @@ export class World {
         return true;
       }
       // A device: needs the ground or a supported block directly below.
-      if (c.y === H) return true;
+      if (this.terrain.ground(c.x, c.y - 1, c.z)) return true;
       const bi = lookup.get(idx(c.x, c.y - 1, c.z));
       return bi !== undefined && stress[bi] !== UNSUPPORTED;
     });
@@ -494,6 +572,94 @@ export class World {
     return removed;
   }
 
+  // ---- tunnels ------------------------------------------------------------------------------
+
+  /** Mark (or unmark) one cell inside the ground to be dug out. */
+  setBore(cell: number, on: boolean): void {
+    if (on === this.boreSet.has(cell)) return;
+    if (on) this.boreSet.add(cell);
+    else {
+      this.boreSet.delete(cell);
+      this.boreClaim.delete(cell);
+      this.boreBad.delete(cell);
+    }
+    this.ev({ t: 'boreMark', x: cellX(cell), y: cellY(cell), z: cellZ(cell), n: on ? 1 : 0 });
+  }
+
+  /** Dig one marked cell out of the inside of the ground. Returns the material, or -1 if it could not be done. */
+  bore(cell: number): number {
+    const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+    this.setBore(cell, false);
+    if (!this.terrain.canCarve(x, y, z) || this.colBlocked[colOf(x, z)] === 2) return -1;
+    const removed = this.terrain.carve(x, y, z);
+    this.phys?.setColumn(x, z);
+    this.navVersion++;
+    this.digCount++;
+    this.ev({ t: 'terrain', x, z });
+    return removed;
+  }
+
+  // ---- the beacon's light ------------------------------------------------------------------------
+
+  /** Everything that gives light for wards to work in: the beacon, lit cairns, lit relays. */
+  private readonly lights: { x: number; z: number; r: number }[] = [];
+
+  /** Does the beacon's light (carried on by relays and lit cairns) reach this column? */
+  inLight(x: number, z: number): boolean {
+    for (const l of this.lights) {
+      const dx = x + 0.5 - l.x, dz = z + 0.5 - l.z;
+      if (dx * dx + dz * dz <= l.r * l.r) return true;
+    }
+    return false;
+  }
+
+  /** The sources of light, for the view (do not change). */
+  lightSources(): readonly { x: number; z: number; r: number }[] {
+    return this.lights;
+  }
+
+  /** Work out which lamps the light reaches. Relays pass it on to each other in a chain. */
+  refreshLight(): void {
+    this.lightDirty = false;
+    const lights = this.lights;
+    lights.length = 0;
+    lights.push({ x: this.beacon.x + 1, z: this.beacon.z + 1, r: LIGHT.beacon });
+    for (const c of this.cairns) if (c.lit) lights.push({ x: c.x + 0.5, z: c.z + 0.5, r: LIGHT.cairn });
+    const relays: Block[] = [];
+    for (const id of this.lamps) {
+      const b = this.blocks[id]!;
+      if (b.type === BT.Relay) relays.push(b);
+    }
+    const lit = new Set<Block>();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const b of relays) {
+        if (lit.has(b) || !this.inLight(b.x, b.z)) continue;
+        lit.add(b);
+        lights.push({ x: b.x + 0.5, z: b.z + 0.5, r: LIGHT.relay });
+        grew = true;
+      }
+    }
+    for (const id of this.lamps) {
+      const b = this.blocks[id]!;
+      const on = b.type === BT.Relay ? lit.has(b) : b.type === BT.Kindler ? this.cairnNear(b.x, b.z) !== null : this.inLight(b.x, b.z);
+      if (on !== b.on) {
+        b.on = on;
+        this.ev({ t: 'lamp', block: b });
+      }
+    }
+    this.lightVersion++;
+  }
+
+  /** The cold cairn a kindling ward at (x, z) would wake, if there is one in reach. */
+  cairnNear(x: number, z: number): Cairn | null {
+    for (const c of this.cairns) {
+      if (c.lit) continue;
+      if (Math.max(Math.abs(c.x - x), Math.abs(c.z - z)) <= KINDLE.range) return c;
+    }
+    return null;
+  }
+
   // ---- resource nodes -----------------------------------------------------------------------
 
   nodeAtCol(x: number, z: number): ResNode | undefined {
@@ -529,6 +695,12 @@ export class World {
   }
 
   private nodeFree(x: number, z: number): boolean {
+    // The landings of the straits stay clear: that is where bridges start and end.
+    for (const isle of this.terrain.isles) {
+      const s = isle.strait;
+      if (!s) continue;
+      if (Math.max(Math.abs(x - s.hx), Math.abs(z - s.hz)) <= 2 || Math.max(Math.abs(x - s.sx), Math.abs(z - s.sz)) <= 2) return false;
+    }
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const x2 = x + dx;

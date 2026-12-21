@@ -45,7 +45,8 @@ export type SfxName =
   | 'collapse' | 'debrisHit' | 'hitUnit' | 'hitBlock' | 'arrow' | 'ballista' | 'catapult' | 'lob' | 'splat'
   | 'explosion' | 'unitDown' | 'enemyDown' | 'horn' | 'bell' | 'arrive' | 'victory' | 'defeat'
   | 'splash' | 'beaconHit' | 'select' | 'order'
-  | 'saw' | 'weave' | 'bellows' | 'smelt' | 'sear' | 'cut' | 'fill';
+  | 'saw' | 'weave' | 'bellows' | 'smelt' | 'sear' | 'cut' | 'fill'
+  | 'spark' | 'vent' | 'mend' | 'kindle' | 'lampOn' | 'lampOff';
 
 export type Mood = 'menu' | 'day' | 'dusk' | 'night';
 
@@ -631,6 +632,67 @@ const SFX: Record<SfxName, SfxDef> = {
       p.noise({ src: 'crackle', f: 3600, q: 1.2, dur: 0.28, a: 0.01, g: 0.45, rate: 1.5 });
       p.tone({ f: 2960, f2: 3320, dur: 0.26, g: 0.1, a: 0.02 });
       p.tone({ f: 4440, f2: 4980, dur: 0.2, g: 0.06, a: 0.02 });
+    },
+  },
+
+  /** A spark ward throws: a short glassy snap with a falling tail. */
+  spark: {
+    prio: 0, max: 4, gain: 0.42, wet: 0.18,
+    build(p) {
+      p.tone({ type: 'triangle', f: 2350, f2: 1180, dur: 0.16, g: 0.5, a: 0.002 });
+      p.tone({ f: 4700, f2: 2900, dur: 0.09, g: 0.16, a: 0.001 });
+      p.noise({ type: 'highpass', f: 6000, dur: 0.07, a: 0.002, g: 0.3 });
+    },
+  },
+
+  /** A spark ward has thrown too much: it vents, and ticks as it cools. */
+  vent: {
+    prio: 1, max: 2, gain: 0.5, wet: 0.15,
+    build(p) {
+      p.noise({ type: 'highpass', f: 3800, f2: 1500, dur: 0.9, a: 0.02, hold: 0.2, g: 0.5 });
+      p.tone({ f: 620, f2: 240, dur: 0.5, g: 0.22, a: 0.01 });
+      for (let i = 0; i < 4; i++) p.tone({ f: 2100 - i * 180, at: 0.5 + i * 0.16, dur: 0.05, g: 0.14, a: 0.001 });
+    },
+  },
+
+  /** A mend ward at work: two soft notes, a fifth apart. */
+  mend: {
+    prio: 0, max: 2, gain: 0.3, wet: 0.35,
+    build(p) {
+      p.tone({ f: 660, dur: 0.5, g: 0.32, a: 0.05 });
+      p.tone({ f: 990, at: 0.09, dur: 0.5, g: 0.22, a: 0.05 });
+    },
+  },
+
+  /** A cairn light wakes: a low bell, and a slow run of notes climbing out of it. */
+  kindle: {
+    prio: 3, max: 1, gain: 0.5, wet: 0.45,
+    build(p) {
+      p.tone({ f: 196, dur: 2.2, g: 0.5, a: 0.004 });
+      p.tone({ f: 392.4, dur: 1.6, g: 0.22, a: 0.004 });
+      p.tone({ f: 588.2, dur: 1.1, g: 0.1, a: 0.004 });
+      const notes = [392, 493.88, 587.33, 783.99, 987.77];
+      notes.forEach((f, i) => {
+        p.tone({ type: 'triangle', f, at: 0.35 + i * 0.16, dur: i === notes.length - 1 ? 1.1 : 0.5, g: 0.34, a: 0.01 });
+        p.tone({ f: f * 2, at: 0.35 + i * 0.16, dur: 0.2, g: 0.08, a: 0.004 });
+      });
+    },
+  },
+
+  /** Light reaches a lamp: one small bright note. */
+  lampOn: {
+    prio: 0, max: 2, gain: 0.3, wet: 0.3,
+    build(p) {
+      p.tone({ type: 'triangle', f: 1174.66, dur: 0.4, g: 0.4, a: 0.01 });
+      p.tone({ f: 1760, at: 0.05, dur: 0.3, g: 0.16, a: 0.01 });
+    },
+  },
+
+  /** A lamp goes dark: the same note, falling. */
+  lampOff: {
+    prio: 0, max: 2, gain: 0.3, wet: 0.2,
+    build(p) {
+      p.tone({ type: 'triangle', f: 880, f2: 520, dur: 0.4, g: 0.4, a: 0.01 });
     },
   },
 

@@ -10,7 +10,8 @@ import { type Geo, modelMaterial, setArtFrame } from './art/kit';
 import { P } from './art/palette';
 import * as build from './art/build';
 import { BT } from './sim/config';
-import { beaconObject, deviceObject } from './art/machines';
+import { beaconObject, cairnObject, deviceObject } from './art/machines';
+import { GOODS, goods } from './art/goods';
 import * as nature from './art/nature';
 import { LOAD } from './art/folk';
 import { ROLES, UNITS, type ResKind, type Role, type UnitKind } from './sim/config';
@@ -176,12 +177,69 @@ scenes.ground = {
     put(nature.pine(0), -5.6, 0, -2.2);
     // Every basket load, enlarged three times and set on a block each.
     const stone = build.stoneBlock(0);
-    (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'stone', 'earth'] as ResKind[]).forEach((k, i) => {
-      put(stone, -4.4 + i * 1.1, 0.5, -2.6);
-      put(LOAD[k](), -4.4 + i * 1.1, 1.24, -2.6, 0, 3);
+    (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'glass', 'stone', 'earth'] as ResKind[]).forEach((k, i) => {
+      put(stone, -4.95 + i * 1.1, 0.5, -2.6);
+      put(LOAD[k](), -4.95 + i * 1.1, 1.24, -2.6, 0, 3);
     });
     unit('worker', 'forager', -1.4, 0.6, Math.PI);
     unit('worker', 'miner', 1.3, 0.8, Math.PI);
+  },
+};
+
+// The lamps of the ward family, the bench their glass is cast at, and a cairn light cold and lit.
+scenes.lamps = {
+  view: [0, 0.8, 0, 8],
+  build() {
+    const types = [BT.Bench, BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
+    types.forEach((t, i) => add(deviceObject(t), -4.5 + i * 1.5, 0, 0));
+    // The same six with no light reaching them: lens hidden, as the game shows a dark ward.
+    types.forEach((t, i) => {
+      const o = add(deviceObject(t), -4.5 + i * 1.5, 0, -2.4, Math.PI / 2);
+      const light = o.getObjectByName('light');
+      if (light && t !== BT.Bench) light.visible = false;
+      const fire = o.getObjectByName('fire');
+      if (fire) fire.visible = false;
+    });
+    // A spark ward cooling.
+    const hotOne = add(deviceObject(BT.Spark), 4.5, 0, -2.4);
+    hotOne.getObjectByName('light')!.visible = false;
+    hotOne.getObjectByName('hot')!.visible = true;
+    // A cairn light cold, and one woken.
+    add(cairnObject(0.2), -2.2, 0, 2.8);
+    const lit = add(cairnObject(0.7), 1.2, 0, 2.8);
+    lit.getObjectByName('cold')!.visible = false;
+    lit.getObjectByName('light')!.visible = true;
+    unit('worker', 'crafter', -4.5, 0.9, Math.PI);
+    unit('worker', 'builder', -0.5, 2.8, Math.PI / 2);
+  },
+};
+
+// A stockpile yard with every material at its three sizes, and a bridge of spans with its rails.
+scenes.stores = {
+  view: [0, 0.6, 0, 9.5],
+  build() {
+    GOODS.forEach((k, i) => {
+      for (let level = 0; level < 3; level++) {
+        const x = -4.95 + i * 1.1, z = -3.6 + level * 1.3;
+        add(deviceObject(BT.Depot), x, 0, z);
+        put(goods(k, level), x, 0.085, z);
+      }
+    });
+    // A bridge: six spans in a row, the fourth one damaged, rails on both open sides.
+    const span = [build.spanBlock(0), build.spanBlock(1)];
+    const rail = build.spanRail();
+    const stone = build.stoneBlock(0);
+    for (const x of [-4.5, 2.5]) put(stone, x, 0.5, 2.5);
+    for (let i = 0; i < 6; i++) {
+      put(span[i === 3 ? 1 : 0], -3.5 + i, 0.5, 2.5);
+      put(rail, -3.5 + i, 0.5, 2.5);
+      put(rail, -3.5 + i, 0.5, 2.5, Math.PI);
+    }
+    // One span and one rail alone.
+    put(span[0], 4.6, 0.5, 2.5);
+    put(span[1], 6.2, 0.5, 2.5);
+    put(rail, 4.6, 0.5, 4.3);
+    unit('worker', 'builder', -1.5, 2.5, Math.PI / 2).y = GROUND + 1;
   },
 };
 

@@ -1,12 +1,13 @@
 import {
   MAP, SEA, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
   UNITS, GUARD, ARCHER, MAX_WORKERS, ARRIVALS_PER_DAWN, KIT_COST, START_RES, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD,
-  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, idx, colOf, cellX, cellY, cellZ, costText,
+  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, TUNNEL,
+  idx, colOf, cellX, cellY, cellZ, costText,
   type Cost, type NodeKind, type ResKind, type Role, type UnitKind,
 } from './config';
 import { RNG, clamp, smoothstep } from './rng';
 import { Terrain } from './terrain';
-import { World, type Block, type ResNode, type PlanCell } from './world';
+import { World, type Block, type Cairn, type ResNode, type PlanCell } from './world';
 import { Nav } from './nav';
 import { Physics, DK_BOULDER, DK_CHUNK, DK_TREE, DK_BLOCK, type Debris, type RagState } from './physics';
 import { makeUnit, resetUnitIds, type Unit } from './units';
@@ -16,6 +17,8 @@ import { tickRaider } from './raiders';
 export const PK_ARROW = 0;
 export const PK_BOLT = 1;
 export const PK_TAR = 2;
+/** A spark from a spark ward: it has no weight and follows its mark. */
+export const PK_SPARK = 3;
 
 export interface Proj {
   kind: number;
@@ -30,6 +33,8 @@ export interface Proj {
   stuck: number;
   pierce: number;
   seed: number;
+  /** Sparks: the unit it is following (0 = none). */
+  target: number;
 }
 
 export interface Turret {
@@ -57,12 +62,15 @@ export class Game {
   readonly phys: Physics;
   readonly units: Unit[] = [];
   readonly byId = new Map<number, Unit>();
+  /** What all the stores hold together. Read it freely; change it only through the store methods below. */
   readonly res: Record<ResKind, number> = { ...START_RES };
+  /** What lies at the camp by the beacon (the rest is on the stockpiles). */
+  readonly camp: Record<ResKind, number> = { ...START_RES };
   /** Weapons the hold owns; one is needed per guard / archer. */
   readonly kits = { guard: 0, archer: 0 };
   readonly projs: Proj[] = [];
   readonly turrets = new Map<number, Turret>();
-  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0 };
+  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0 };
 
   time = 0;
   day = 1;
@@ -91,6 +99,9 @@ export class Game {
   private lastReachNote = -100;
   private lastPitNote = -1000;
   private wardT = 0;
+  private lampT = 0;
+  private lastRoomNote = -100;
+  private lastSpillNote = -100;
   private hintT = 0;
   private readonly hinted = new Set<string>();
   private readonly blasts: { x: number; y: number; z: number }[] = [];
@@ -108,8 +119,9 @@ export class Game {
     this.terrain = new Terrain(seed);
     this.world = new World(this.terrain, this.rng);
     this.nav = new Nav(this.world);
-    this.phys = new Physics(this.world);
+    this.phys = new Physics(this.world, new RNG((seed ^ 0x5bd1e995) >>> 0));
     this.world.phys = this.phys;
+    this.world.onPileGone = (b, how) => this.pileGone(b, how);
     for (let i = 0; i < HW * HW; i++) {
       this.hashP.push([]);
       this.hashE.push([]);
@@ -287,12 +299,241 @@ export class Game {
     return true;
   }
 
-  pay(c: Cost): void {
-    for (const k of SPEND) this.res[k] -= c[k] ?? 0;
+  /** Take what something costs out of the stores, the ones nearest (x, z) first. */
+  pay(c: Cost, x?: number, z?: number): void {
+    for (const k of SPEND) if (c[k]) this.take(k, c[k]!, x, z);
   }
 
-  refund(c: Cost): void {
-    for (const k of SPEND) this.res[k] += c[k] ?? 0;
+  refund(c: Cost, x?: number, z?: number): void {
+    for (const k of SPEND) if (c[k]) this.add(k, c[k]!, x, z);
+  }
+
+  // ---- stores ---------------------------------------------------------------------------------
+  // Materials lie in real places: at the camp by the beacon, which holds a little of everything, and
+  // on stockpile pallets, each of which holds one kind. The crew carries to the nearest store with
+  // room and fetches from the nearest that has what is wanted; when there is no room, gathering stops.
+
+  /** Free room for a material in all the stores together. */
+  roomFor(kind: ResKind): number {
+    const w = this.world;
+    let room = Math.max(0, CAMP_CAP - this.camp[kind]);
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.demolish) continue;
+      if (b.stock === 0) room += PILE_CAP;
+      else if (b.store === kind) room += PILE_CAP - b.stock;
+    }
+    return room;
+  }
+
+  /** How much of a material the stores could hold as they stand (empty pallets count for every kind). */
+  capacityFor(kind: ResKind): number {
+    const w = this.world;
+    let cap = CAMP_CAP;
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (!b.demolish && (b.stock === 0 || b.store === kind)) cap += PILE_CAP;
+    }
+    return cap;
+  }
+
+  /** Put some of a material into one store (null = the camp). Returns how much went in. */
+  putIn(store: Block | null, kind: ResKind, n: number): number {
+    if (!store) {
+      const k = Math.min(n, Math.max(0, CAMP_CAP - this.camp[kind]));
+      this.camp[kind] += k;
+      this.res[kind] += k;
+      return k;
+    }
+    if (store.stock > 0 && store.store !== kind) return 0;
+    const k = Math.min(n, PILE_CAP - store.stock);
+    if (k <= 0) return 0;
+    store.store = kind;
+    store.stock += k;
+    this.res[kind] += k;
+    this.world.storeVersion++;
+    this.world.ev({ t: 'pile', block: store });
+    return k;
+  }
+
+  /** Take some of a material out of one store (null = the camp). Returns how much came out. */
+  takeOut(store: Block | null, kind: ResKind, n: number): number {
+    if (!store) {
+      const k = Math.min(n, this.camp[kind]);
+      this.camp[kind] -= k;
+      this.res[kind] -= k;
+      return k;
+    }
+    if (store.store !== kind) return 0;
+    const k = Math.min(n, store.stock);
+    if (k <= 0) return 0;
+    store.stock -= k;
+    if (store.stock === 0) store.store = null;
+    this.res[kind] -= k;
+    this.world.storeVersion++;
+    this.world.ev({ t: 'pile', block: store });
+    return k;
+  }
+
+  /** Put a material into the stores, the nearest with room first. What fits nowhere is heaped at the camp all the same. */
+  add(kind: ResKind, n: number, x?: number, z?: number): void {
+    if (n <= 0) return;
+    const w = this.world;
+    const bc = w.beacon;
+    const px = x ?? bc.x + 1, pz = z ?? bc.z + 1;
+    const cands: { s: Block | null; d: number }[] = [];
+    if (this.camp[kind] < CAMP_CAP) cands.push({ s: null, d: Math.abs(bc.x + 1 - px) + Math.abs(bc.z + 1 - pz) });
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.demolish) continue;
+      if (b.stock === 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) + 3 });
+      else if (b.store === kind && b.stock < PILE_CAP) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
+    }
+    cands.sort((a, b) => a.d - b.d);
+    let left = n;
+    for (const c of cands) {
+      if (left <= 0) break;
+      left -= this.putIn(c.s, kind, left);
+    }
+    if (left > 0) {
+      this.camp[kind] += left;
+      this.res[kind] += left;
+    }
+  }
+
+  /** Take a material out of the stores, the nearest that have it first. Returns how much there was to take. */
+  take(kind: ResKind, n: number, x?: number, z?: number): number {
+    if (n <= 0) return 0;
+    const w = this.world;
+    const bc = w.beacon;
+    const px = x ?? bc.x + 1, pz = z ?? bc.z + 1;
+    const cands: { s: Block | null; d: number }[] = [];
+    if (this.camp[kind] > 0) cands.push({ s: null, d: Math.abs(bc.x + 1 - px) + Math.abs(bc.z + 1 - pz) });
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.store === kind && b.stock > 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
+    }
+    cands.sort((a, b) => a.d - b.d);
+    let left = n;
+    for (const c of cands) {
+      if (left <= 0) break;
+      left -= this.takeOut(c.s, kind, left);
+    }
+    return n - left;
+  }
+
+  /** Put a material straight into the camp, cap or no cap (the start of a game, tests). */
+  grant(kind: ResKind, n: number): void {
+    this.camp[kind] += n;
+    this.res[kind] += n;
+  }
+
+  /** A stockpile with something on it has left the world. Taken down by the crew, its load goes to the other stores; smashed, it is lost. */
+  private pileGone(b: Block, how: 'debris' | 'vanish' | 'cancel'): void {
+    const kind = b.store;
+    const n = b.stock;
+    if (!kind || n <= 0) return;
+    b.stock = 0;
+    b.store = null;
+    this.res[kind] -= n;
+    if (how === 'vanish') this.add(kind, n, b.x, b.z);
+    else this.note(`A stockpile was smashed: ${n} ${RES_NAME[kind]} lost.`, 'bad');
+  }
+
+  /** Cells beside every store that has room for this material. */
+  dropGoals(kind: ResKind): number[] {
+    const w = this.world;
+    const out: number[] = [];
+    if (this.camp[kind] < CAMP_CAP) for (const c of this.nav.beaconCells(2, false)) out.push(c);
+    // A yard fills one pallet at a time: an empty pallet is only taken when no part-filled one of this kind lies near it.
+    const part: Block[] = [];
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (!b.demolish && b.store === kind && b.stock > 0 && b.stock < PILE_CAP) part.push(b);
+    }
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.demolish) continue;
+      if (b.stock === 0) {
+        let near = false;
+        for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 6) near = true;
+        if (near) continue;
+      } else if (b.store !== kind || b.stock >= PILE_CAP) continue;
+      for (const c of this.nav.besideColumn(b.x, b.z, b.y)) out.push(c);
+    }
+    return out;
+  }
+
+  /** Cells beside every store that holds any of these materials. */
+  fetchGoals(kinds: readonly ResKind[]): number[] {
+    const w = this.world;
+    const out: number[] = [];
+    let camp = false;
+    for (const k of kinds) if (this.camp[k] > 0) camp = true;
+    if (camp) for (const c of this.nav.beaconCells(2, false)) out.push(c);
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.stock <= 0 || !b.store || !kinds.includes(b.store)) continue;
+      for (const c of this.nav.besideColumn(b.x, b.z, b.y)) out.push(c);
+    }
+    return out;
+  }
+
+  /**
+   * The store right beside a unit that it can put this material into (`put`) or take it from.
+   * A stockpile, null for the camp, or undefined when there is none.
+   */
+  storeBeside(u: Unit, kind: ResKind, put: boolean): Block | null | undefined {
+    const w = this.world;
+    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+    let best: Block | undefined;
+    let bestScore = 0;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const b = w.blockAt(ux + dx, uy + dy, uz + dz);
+          if (!b || !b.built || b.type !== BT.Depot) continue;
+          let score = 0;
+          if (put) {
+            if (b.demolish) continue;
+            if (b.stock === 0) score = 1;
+            else if (b.store === kind && b.stock < PILE_CAP) score = 2;
+          } else if (b.store === kind && b.stock > 0) score = 2 - b.stock / 100; // empty the smallest heap first
+          if (score > bestScore) {
+            bestScore = score;
+            best = b;
+          }
+        }
+      }
+    }
+    if (best) return best;
+    const bc = w.beacon;
+    if (ux >= bc.x - 2 && ux <= bc.x + 3 && uz >= bc.z - 2 && uz <= bc.z + 3 && Math.abs(uy - bc.y) <= 2) {
+      if (put ? this.camp[kind] < CAMP_CAP : this.camp[kind] > 0) return null;
+    }
+    return undefined;
+  }
+
+  /** Is this unit standing at the camp by the beacon? */
+  atCamp(u: Unit): boolean {
+    const bc = this.world.beacon;
+    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+    return ux >= bc.x - 2 && ux <= bc.x + 3 && uz >= bc.z - 2 && uz <= bc.z + 3 && Math.abs(uy - bc.y) <= 2;
+  }
+
+  /** Someone is standing with a load and nowhere to put it. */
+  noRoom(kind: ResKind): void {
+    if (this.time - this.lastRoomNote < 30) return;
+    this.lastRoomNote = this.time;
+    this.note(`The stores are full of ${RES_NAME[kind]}: the gatherers have stopped. Build stockpiles - each pallet holds ${PILE_CAP} of one material.`, 'warn');
+  }
+
+  /** Material from a digging was tipped out because no store had room for it. */
+  spilled(kind: ResKind, n: number): void {
+    this.stats.spilled += n;
+    if (this.time - this.lastSpillNote < 45) return;
+    this.lastSpillNote = this.time;
+    this.note(`No store has room for the ${RES_NAME[kind]} from the diggings: it is being tipped out and lost. Lay out stockpiles to keep it.`, 'warn');
   }
 
   /** The builders are waiting for something. Say what, and where it comes from. */
@@ -306,6 +547,7 @@ export class Game {
       stone: ' Quarriers break it from boulders, or dig it out of rock.',
       iron: ' Iron is smelted from ore and brimstone at a furnace.',
       rope: ' Rope is made from flax at a loom.',
+      brimglass: ' Brimglass is cast from iron and brimstone at a lamp bench.',
       brimstone: ' Brimstone lies in the rock under the yellow vents: dig for it.',
       earth: ' Earth comes out of the ground: mark some soil to dig.',
     };
@@ -331,6 +573,9 @@ export class Game {
     const r = RECIPES[type];
     if (!r) return false;
     for (const k of Object.keys(r.in) as ResKind[]) if (this.res[k] < (r.in[k] ?? 0)) return false;
+    if (this.roomFor(r.out) < r.n) return false;
+    // Brimglass is only cast when a blueprint is waiting for it.
+    if (type === BT.Bench && (this.blueprintNeed().glass ?? 0) <= this.res.glass) return false;
     if (type === BT.Furnace) {
       // Brimstone is too scarce to burn for iron nobody is waiting for.
       const need = this.blueprintNeed();
@@ -499,7 +744,7 @@ export class Game {
         return true;
       }
       const H = w.terrain.h[colOf(x, z)];
-      if (y - H <= 1 && !w.colBlocked[colOf(x, z)] && H >= SEA - (enemy ? 1 : 0)) {
+      if (y >= H && y - H <= 1 && !w.colBlocked[colOf(x, z)] && H >= SEA - (enemy ? 1 : 0)) {
         u.cell = idx(x, H, z);
         u.y = H;
         u.path = null;
@@ -650,7 +895,7 @@ export class Game {
     this.projs.push({
       kind, team, x, y, z,
       vx: (tx - x) / T, vy: (ty - y) / T + 0.5 * GRAVITY * T, vz: (tz - z) / T,
-      dmg, knock, splash, life: T + 2.5, stuck: -1, pierce: kind === PK_BOLT ? 2 : 1, seed: this.rand(),
+      dmg, knock, splash, life: T + 2.5, stuck: -1, pierce: kind === PK_BOLT ? 2 : 1, seed: this.rand(), target: 0,
     });
   }
 
@@ -669,7 +914,17 @@ export class Game {
       }
       p.life -= dt;
       const ox = p.x, oy = p.y, oz = p.z;
-      p.vy -= GRAVITY * dt;
+      if (p.kind === PK_SPARK) {
+        // A spark turns towards its mark; with its mark gone it flies on straight and dies out.
+        const tu = p.target ? this.byId.get(p.target) : undefined;
+        if (tu && tu.alive && !tu.rag) {
+          const ax = tu.x - p.x, ay = tu.y + UNITS[tu.kind].height * 0.55 - p.y, az = tu.z - p.z;
+          const inv = SPARK.speed / Math.max(0.05, Math.hypot(ax, ay, az));
+          p.vx = ax * inv;
+          p.vy = ay * inv;
+          p.vz = az * inv;
+        }
+      } else p.vy -= GRAVITY * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
@@ -704,6 +959,9 @@ export class Game {
       if (!gone && w.opaque(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z))) {
         if (p.kind === PK_TAR) {
           this.tarBurst(p, ox, oy, oz);
+          gone = true;
+        } else if (p.kind === PK_SPARK) {
+          this.world.ev({ t: 'projHit', x: ox, y: oy, z: oz, n: p.kind });
           gone = true;
         } else {
           p.x = ox;
@@ -836,6 +1094,7 @@ export class Game {
     this.wardT = 0;
     for (const id of w.wards) {
       const b = w.blocks[id]!;
+      if (!b.on) continue; // outside the beacon's light it is only a lamp
       const mx = b.x + 0.5, my = b.y + 1.2, mz = b.z + 0.5;
       let lit = false;
       this.forNear(1, mx, mz, WARD.range, (u) => {
@@ -851,6 +1110,97 @@ export class Game {
       });
       if (lit) b.lit = this.time;
     }
+  }
+
+  /**
+   * The other lamps of the ward family. A spark ward throws sparks that follow their mark and must
+   * cool after a burst; a mend ward heals the crew around it; a kindling ward wakes a cold cairn.
+   */
+  private tickLamps(dt: number): void {
+    const w = this.world;
+    if (w.lamps.size === 0) return;
+    this.lampT += dt;
+    const tick = this.lampT >= MEND.tick;
+    if (tick) this.lampT = 0;
+    for (const id of w.lamps) {
+      const b = w.blocks[id]!;
+      if (b.type === BT.Kindler) {
+        const c = w.cairnNear(b.x, b.z);
+        if (!c || c.kindled === this.time) continue; // one kindling ward at a time does the work
+        c.kindled = this.time;
+        c.progress = Math.min(1, c.progress + dt / KINDLE.time);
+        b.lit = this.time;
+        if (c.progress >= 1) this.lightCairn(c);
+        continue;
+      }
+      if (!b.on) continue;
+      const mx = b.x + 0.5, mz = b.z + 0.5;
+      if (b.type === BT.Spark) {
+        b.work -= dt; // seconds until it may throw again
+        if (this.time < b.coolUntil) continue;
+        if (b.heat > 0 && this.time - b.lit > 4) b.heat = 0;
+        if (b.work > 0 || this.enemies === 0) continue;
+        const my = b.y + 1.25;
+        let best: Unit | null = null;
+        let bd = 1e9;
+        this.forNear(1, mx, mz, SPARK.range, (u, d2) => {
+          if (u.spawnT > 0.3 || u.rag || d2 >= bd) return;
+          if (!this.nav.los(mx, my, mz, u.x, u.y + UNITS[u.kind].height * 0.6, u.z)) return;
+          bd = d2;
+          best = u;
+        });
+        if (!best) continue;
+        const u = best as Unit;
+        b.work = SPARK.cd;
+        b.lit = this.time;
+        b.heat++;
+        const ax = u.x - mx, ay = u.y + UNITS[u.kind].height * 0.55 - my, az = u.z - mz;
+        const inv = SPARK.speed / Math.max(0.05, Math.hypot(ax, ay, az));
+        this.projs.push({
+          kind: PK_SPARK, team: 0, x: mx, y: my, z: mz, vx: ax * inv, vy: ay * inv, vz: az * inv,
+          dmg: SPARK.dmg, knock: 1.5, splash: 0, life: SPARK.life, stuck: -1, pierce: 1, seed: this.rand(), target: u.id,
+        });
+        w.ev({ t: 'fire', x: mx, y: my, z: mz, kind: 'spark' });
+        if (b.heat >= SPARK.burst) {
+          b.heat = 0;
+          b.coolUntil = this.time + SPARK.cool;
+          w.ev({ t: 'vent', x: mx, y: my, z: mz, block: b });
+        }
+      } else if (b.type === BT.Mend && tick) {
+        let any = false;
+        this.forNear(0, mx, mz, MEND.range, (u) => {
+          if (u.hp >= u.maxHp || u.rag || Math.abs(u.y - b.y) > 4) return;
+          u.hp = Math.min(u.maxHp, u.hp + MEND.hps * MEND.tick);
+          any = true;
+          w.ev({ t: 'mend', x: u.x, y: u.y + 0.9, z: u.z });
+        });
+        if (any) b.lit = this.time;
+      }
+    }
+  }
+
+  /** A cold cairn light has been woken: it lights the ground around it for wards, and guides more islanders in. */
+  lightCairn(c: Cairn): void {
+    if (c.lit) return;
+    c.lit = true;
+    c.progress = 1;
+    this.stats.cairns++;
+    const w = this.world;
+    w.lightDirty = true;
+    w.ev({ t: 'cairnLit', id: c.id, x: c.x + 0.5, y: c.y + 2, z: c.z + 0.5 });
+    const left = w.cairns.filter((o) => !o.lit).length;
+    this.note(
+      `The cairn light on the ${this.compassOf(colOf(c.x, c.z))} skerry burns again. Wards work in its light, and one more islander will find the way here each dawn.` +
+        (left ? ` ${left} still cold.` : ' All four are lit.'),
+      'good',
+    );
+  }
+
+  /** How many cairn lights are burning. */
+  litCairns(): number {
+    let n = 0;
+    for (const c of this.world.cairns) if (c.lit) n++;
+    return n;
   }
 
   /** Loose masonry, boulders and falling trees hurt whoever they land on. */
@@ -1123,7 +1473,8 @@ export class Game {
     this.stats.nights = survived;
     for (const u of this.units) if (u.alive && u.team === 1) u.burn = true;
     let arrived = 0;
-    for (let i = 0; i < ARRIVALS_PER_DAWN && this.crew < MAX_WORKERS; i++) if (this.spawnWorker()) arrived++;
+    const due = ARRIVALS_PER_DAWN + this.litCairns() * CAIRN_ARRIVALS;
+    for (let i = 0; i < due && this.crew < MAX_WORKERS; i++) if (this.spawnWorker()) arrived++;
     this.world.ev({ t: 'dawn', n: this.day, a: arrived });
     if (survived === FINAL_NIGHT && !this.endless) {
       this.state = 'won';
@@ -1149,6 +1500,7 @@ export class Game {
     this.time += dt;
     if (this.state === 'playing') this.tickClock(dt);
 
+    if (w.lightDirty) w.refreshLight();
     if (w.structDirty) this.collapse();
     if (this.blasts.length) {
       const list = this.blasts.splice(0, this.blasts.length);
@@ -1194,6 +1546,7 @@ export class Game {
 
     this.tickTurrets(dt);
     this.tickWards(dt);
+    this.tickLamps(dt);
     this.tickProjectiles(dt);
     this.phys.step(dt, this.waterLevel);
     this.syncRagdolls(dt);
@@ -1250,6 +1603,26 @@ export class Game {
     } else if (this.day >= 2 && r.iron < 4 && r.ore === 0 && this.countRole('miner') === 0) {
       this.hint('miner', 'Iron is running low. Miners work the rust-red outcrops; the ore lies in the rock beneath, so mark the ground there to dig.');
     }
+    if (this.hinted.size === before) {
+      let tight: ResKind | null = null;
+      for (const k of ['stone', 'wood', 'logs', 'ore'] as const) if (this.res[k] >= CAMP_CAP - 6 && this.roomFor(k) <= 6) tight = k;
+      let dark = false;
+      for (const id of w.lamps) {
+        const b = w.blocks[id]!;
+        if (!b.on && b.type !== BT.Kindler && b.type !== BT.Relay) dark = true;
+      }
+      let spans = false;
+      for (const id of w.structs) if (w.blocks[id]!.type === BT.Span) spans = true;
+      if (tight) {
+        this.hint('stock', `The camp is nearly full of ${RES_NAME[tight]}, and it only holds ${CAMP_CAP} of each. Lay out stockpiles: each pallet takes ${PILE_CAP} of one material, and the gatherers stop when there is no room.`);
+      } else if (dark) {
+        this.hint('dark', 'A ward stands outside the beacon\'s light and is dark. Carry the light to it with relay lamps: each must stand in the light of the beacon, a lit cairn or another lit relay.');
+      } else if (this.day >= 2 && !spans && this.clock > 20 && !this.night) {
+        this.hint('skerries', 'The skerries across the water hold the richest ore and brimstone, and a cold cairn light each. Find where a channel is narrowest and drag a bridge span across from the shore.');
+      } else if (spans && w.cairns.some((c) => !c.lit) && this.day >= 3 && !w.lamps.size) {
+        this.hint('cairn', 'The old cairn lights on the skerries can be woken. Build a lamp bench to cast brimglass, then set a kindling ward within 3 cells of a cairn.');
+      }
+    }
     if (this.hinted.size !== before) this.hintT = this.time;
   }
 
@@ -1305,6 +1678,7 @@ export class Game {
     for (const c of cells) {
       const key = idx(c.x, c.y, c.z);
       if (seen.has(key) || !w.canPlace(c.type, c.x, c.y, c.z)) continue;
+      if (c.type === BT.Kindler && !w.cairnNear(c.x, c.z)) continue; // it has nothing to wake here
       seen.add(key);
       ok.push(c);
     }
@@ -1340,6 +1714,11 @@ export class Game {
         w.setDig(c.x, c.z, 0);
         n++;
       }
+      for (const cell of [...w.boreSet]) {
+        if (cellX(cell) !== c.x || cellZ(cell) !== c.z) continue;
+        w.setBore(cell, false);
+        n++;
+      }
       const H = w.terrain.h[col];
       for (let y = H; y < H + 30 && y < 38; y++) {
         const b = w.blockAt(c.x, y, c.z);
@@ -1367,6 +1746,46 @@ export class Game {
       if (w.digMark[col] >= DIG_DEPTH || w.terrain.h[col] - w.digMark[col] <= SEA) continue;
       w.setDig(c.x, c.z, w.digMark[col] + 1);
       n++;
+    }
+    return n;
+  }
+
+  /**
+   * Mark a passage to be dug: cells in a row, each with the level of its floor. It is two cells
+   * high, three where the floor steps (so that there is room to jump). Where too little ground
+   * lies over it for a roof, it becomes an open cutting instead. Returns how many cells were marked.
+   */
+  markTunnel(path: { x: number; z: number; f: number }[]): number {
+    const w = this.world;
+    const t = w.terrain;
+    const bc = w.beacon;
+    let n = 0;
+    for (let i = 0; i < path.length; i++) {
+      const p = path[i];
+      if (p.x < 2 || p.z < 2 || p.x >= MAP - 2 || p.z >= MAP - 2 || p.f < SEA) continue;
+      if (p.x >= bc.x - 3 && p.x <= bc.x + 4 && p.z >= bc.z - 3 && p.z <= bc.z + 4) continue;
+      const col = colOf(p.x, p.z);
+      const H = t.h[col];
+      if (H <= p.f) continue; // open already at this level
+      let top = p.f;
+      if (i > 0) top = Math.max(top, path[i - 1].f);
+      if (i + 1 < path.length) top = Math.max(top, path[i + 1].f);
+      top += 1;
+      if (top > H - 1 - TUNNEL.roof) {
+        if (!w.canDig(p.x, p.z)) continue;
+        const depth = Math.min(DIG_DEPTH, H - p.f);
+        if (w.digMark[col] < depth) {
+          w.setDig(p.x, p.z, depth);
+          n++;
+        }
+        continue;
+      }
+      for (let y = p.f; y <= top; y++) {
+        const cell = idx(p.x, y, p.z);
+        if (!t.canCarve(p.x, y, p.z) || w.cellBlock[cell] || w.boreSet.has(cell)) continue;
+        w.setBore(cell, true);
+        n++;
+      }
     }
     return n;
   }
@@ -1460,15 +1879,21 @@ export class Game {
     const w = this.world;
     // Blueprints come and go with events; the count and the newest id together are a cheap fingerprint.
     const v = w.blueprints.size * 100003 + w.blocks.length;
-    if (v === this.needV) return this.needCache;
-    this.needV = v;
-    const total: Cost = {};
-    for (const id of w.blueprints) {
-      const k = BLOCKS[w.blocks[id]!.type].cost;
-      for (const r of SPEND) if (k[r]) total[r] = (total[r] ?? 0) + k[r]!;
+    if (v !== this.needV) {
+      this.needV = v;
+      const total: Cost = {};
+      for (const id of w.blueprints) {
+        const k = BLOCKS[w.blocks[id]!.type].cost;
+        for (const r of SPEND) if (k[r]) total[r] = (total[r] ?? 0) + k[r]!;
+      }
+      this.needCache = total;
     }
-    this.needCache = total;
-    return total;
+    // Brimglass that is still to be cast needs its own iron and brimstone.
+    const direct = this.needCache;
+    const cast = Math.max(0, (direct.glass ?? 0) - this.res.glass);
+    if (cast === 0) return direct;
+    const r = RECIPES[BT.Bench]!.in;
+    return { ...direct, iron: (direct.iron ?? 0) + cast * (r.iron ?? 0), brim: (direct.brim ?? 0) + cast * (r.brim ?? 0) };
   }
 
   hasBrazierNear(x: number, y: number, z: number): boolean {

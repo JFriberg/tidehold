@@ -11,7 +11,32 @@ export interface Lode {
   kind: 'ore' | 'brim';
   /** How many cells of it there are. */
   size: number;
+  /** Which island it lies under (1 = the home island). */
+  isle: number;
 }
+
+/** One piece of land. The first is the home island; the rest are skerries, each across a deep channel. */
+export interface Isle {
+  /** 1 = the home island. The same number is in `reach` for every column of it the crew could walk. */
+  id: number;
+  x: number;
+  z: number;
+  /** Rough radius, in cells. */
+  r: number;
+  /**
+   * The narrowest crossing from the home island: the last cell of land on the home side (hx, hz) and on
+   * the skerry side (sx, sz), in one straight line, and how many cells of deep water lie between them.
+   */
+  strait: { hx: number; hz: number; sx: number; sz: number; gap: number } | null;
+  /** Where its cairn light stands (-1 on the home island, which has the beacon). */
+  cairnX: number;
+  cairnZ: number;
+}
+
+/** Radius of the home island and how the skerries lie around it. */
+const HOME_R = 33;
+const SKERRY_GAPS = [4, 5, 6, 6];
+const STRAIT_H = 4;
 
 /**
  * The island: a heightmap of unit columns. Column (x, z) is solid for y in [0, h) and its top
@@ -33,7 +58,16 @@ export class Terrain {
   /** Cells that are not what their depth says: ore, brimstone, or earth that was tipped back in. 0 = nothing special. */
   readonly vein = new Uint8Array(GRID_N);
   readonly lodes: Lode[] = [];
-  /** 1 where the crew could walk to from the start when the island was new. */
+  /**
+   * Tunnels: 1 for every cell inside the ground that has been dug out. Such a cell lies under the
+   * column's top (y < h) and is air all the same. A column's top cell is never one: when digging or a
+   * blast takes the roof off, the hollow below simply becomes part of the open air.
+   */
+  readonly cave = new Uint8Array(GRID_N);
+  /** How many dug-out cells each column has (most have none). */
+  readonly caveN = new Uint8Array(MAP * MAP);
+  readonly isles: Isle[] = [];
+  /** Which island a column belongs to, for every column the crew could walk when the land was new (0 = sea, or cut off). */
   readonly reach = new Uint8Array(MAP * MAP);
   /** Shallow-water columns next to a walkable beach: where raiders come ashore. */
   readonly shore: number[] = [];
@@ -71,14 +105,43 @@ export class Terrain {
     this.version++;
   }
 
+  /** Is this cell solid ground? (Inside the map; below it everything is solid, above the columns nothing is.) */
+  ground(x: number, y: number, z: number): boolean {
+    if (y < 0) return true;
+    return y < this.h[z * MAP + x] && this.cave[(y * MAP + z) * MAP + x] === 0;
+  }
+
   /** Lower a column by one. Returns the material that was removed. */
   lower(x: number, z: number): number {
     const c = colOf(x, z);
-    const y = this.h[c] - 1;
+    let y = this.h[c] - 1;
     const removed = this.materialAt(x, z, y);
     this.vein[idx(x, y, z)] = 0;
+    // With the roof gone, a tunnel underneath is open to the sky: the column's top drops to its floor.
+    while (y > 0 && this.cave[idx(x, y - 1, z)]) {
+      y--;
+      this.cave[idx(x, y, z)] = 0;
+      this.caveN[c]--;
+    }
     this.h[c] = y;
     this.refreshSurface(x, z);
+    this.markDirty(x, z);
+    return removed;
+  }
+
+  /** May this cell be dug out as part of a tunnel: solid, dry, and with rock left over it? */
+  canCarve(x: number, y: number, z: number): boolean {
+    if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2 || y < SEA) return false;
+    return y < this.h[z * MAP + x] - 1 && this.cave[idx(x, y, z)] === 0;
+  }
+
+  /** Dig one cell out from inside the ground, leaving the ground above it. Returns the material that was removed. */
+  carve(x: number, y: number, z: number): number {
+    const removed = this.materialAt(x, z, y);
+    const i = idx(x, y, z);
+    this.vein[i] = 0;
+    this.cave[i] = 1;
+    this.caveN[colOf(x, z)]++;
     this.markDirty(x, z);
     return removed;
   }
@@ -149,18 +212,23 @@ export class Terrain {
     return n;
   }
 
-  /** Put the ore and the brimstone into the hills. */
+  /**
+   * Put the ore and the brimstone into the hills. The home island holds enough for a full defence on its
+   * own (nine lodes of ore, six pockets of brimstone); the skerries add bigger lodes on top of that.
+   */
   private seedLodes(rng: RNG): void {
     const h = this.h;
     const sx = this.startX, sz = this.startZ;
     const seed = this.seed | 0;
-    const place = (kind: 'ore' | 'brim', count: number, first: [number, number], rest: [number, number]): void => {
+    const place = (kind: 'ore' | 'brim', count: number, isle: Isle, first: [number, number], rest: [number, number], rich: number): void => {
       let made = 0;
+      const lo0 = Math.max(6, Math.floor(isle.x - isle.r * 1.4)), hi0 = Math.min(MAP - 7, Math.ceil(isle.x + isle.r * 1.4));
+      const lo1 = Math.max(6, Math.floor(isle.z - isle.r * 1.4)), hi1 = Math.min(MAP - 7, Math.ceil(isle.z + isle.r * 1.4));
       for (let tries = 0; made < count && tries < 12000; tries++) {
-        const x = rng.int(6, MAP - 7);
-        const z = rng.int(6, MAP - 7);
+        const x = rng.int(lo0, hi0);
+        const z = rng.int(lo1, hi1);
         const c = colOf(x, z);
-        if (!this.reach[c] || this.mat0[c] === M_SAND) continue;
+        if (this.reach[c] !== isle.id || this.mat0[c] === M_SAND) continue;
         const d = Math.hypot(x + 0.5 - sx, z + 0.5 - sz);
         const [lo, hi] = made === 0 ? first : rest;
         // Late tries take what they can get, so that every island has its lodes.
@@ -168,25 +236,75 @@ export class Terrain {
         if (d < lo || d > hi + slack) continue;
         const topRock = h[c] - 1 - this.soil[c];
         const room = topRock - SEA + 1; // layers of rock that can be dug
-        if (room < (kind === 'ore' ? 3 : 4) - (tries > 9000 ? 1 : 0)) continue;
+        if (room < (kind === 'ore' ? 3 : 4) - (tries > 9000 ? 1 : 0) - (tries > 11000 ? 1 : 0)) continue;
         let near = false;
-        for (const l of this.lodes) if (Math.hypot(l.x - x, l.z - z) < (tries > 6000 ? 6 : 10)) near = true;
+        for (const l of this.lodes) if (Math.hypot(l.x - x, l.z - z) < (tries > 6000 ? 5 : isle.id === 1 ? 10 : 7)) near = true;
         if (near) continue;
         let size: number;
         if (kind === 'ore') {
           const cy = Math.max(SEA, topRock - rng.int(1, 2));
-          size = this.blob(x, cy, z, M_ORE, rng.range(1.7, 2.5), rng.range(1.1, 1.6), rng.range(1.7, 2.5), seed + 301 + made);
+          size = this.blob(x, cy, z, M_ORE, rng.range(1.7, 2.5) * rich, rng.range(1.1, 1.6) * rich, rng.range(1.7, 2.5) * rich, seed + 301 + this.lodes.length);
         } else {
           const cy = Math.max(SEA, topRock - rng.int(2, 3));
-          size = this.blob(x, cy, z, M_BRIM, rng.range(1.25, 1.7), rng.range(0.9, 1.25), rng.range(1.25, 1.7), seed + 401 + made);
+          size = this.blob(x, cy, z, M_BRIM, rng.range(1.25, 1.7) * rich, rng.range(0.9, 1.25) * rich, rng.range(1.25, 1.7) * rich, seed + 401 + this.lodes.length);
         }
         if (size < 3) continue;
-        this.lodes.push({ x, z, kind, size });
+        this.lodes.push({ x, z, kind, size, isle: isle.id });
         made++;
       }
     };
-    place('ore', 9, [12, 19], [17, 44]);
-    place('brim', 6, [13, 21], [19, 44]);
+    for (const isle of this.isles) {
+      if (isle.id === 1) {
+        place('ore', 9, isle, [12, 19], [17, 40], 1);
+        place('brim', 6, isle, [13, 21], [19, 40], 1);
+      } else {
+        // The skerries are extra: bigger lodes than the home rock has, for whoever bridges out to them.
+        place('ore', 2, isle, [0, 999], [0, 999], 1.25);
+        place('brim', isle.id % 2 ? 2 : 1, isle, [0, 999], [0, 999], 1.3);
+      }
+    }
+  }
+
+  /** Mark every column that can be walked to from (x0, z0) with an island's number. Returns how many. */
+  private flood(x0: number, z0: number, id: number): number {
+    const h = this.h;
+    const c0 = colOf(x0, z0);
+    if (h[c0] < SEA || this.reach[c0]) return 0;
+    const queue: number[] = [c0];
+    this.reach[c0] = id;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const c = queue[qi];
+      const x = c % MAP;
+      const z = (c / MAP) | 0;
+      for (const [dx, dz] of NEIGH4) {
+        const x2 = x + dx;
+        const z2 = z + dz;
+        if (!this.inBounds(x2, z2)) continue;
+        const c2 = colOf(x2, z2);
+        if (this.reach[c2] || h[c2] < SEA) continue;
+        if (Math.abs(h[c2] - h[c]) > 1) continue;
+        this.reach[c2] = id;
+        queue.push(c2);
+      }
+    }
+    return queue.length;
+  }
+
+  /** Walk from (x, z) towards (tx, tz), easing every step to one cell of rise at most, until `done` says we are there. */
+  private easeWay(x: number, z: number, tx: number, tz: number, done: (c: number) => boolean): void {
+    const h = this.h;
+    for (let guard = 0; guard < MAP * 2; guard++) {
+      const c = colOf(x, z);
+      if (done(c) || (x === tx && z === tz)) return;
+      const dx = tx - x, dz = tz - z;
+      let nx = x, nz = z;
+      if (Math.abs(dx) >= Math.abs(dz)) nx += Math.sign(dx);
+      else nz += Math.sign(dz);
+      const c2 = colOf(nx, nz);
+      h[c2] = clamp(Math.max(h[c2], SEA), h[c] - 1, h[c] + 1);
+      x = nx;
+      z = nz;
+    }
   }
 
   private generate(): void {
@@ -196,25 +314,55 @@ export class Terrain {
     const h = this.h;
     const COAST = 0.8;
 
+    // ---- where the land lies: the home island in the middle, four skerries around it ----------------
+    const home: Isle = { id: 1, x: C, z: C, r: HOME_R, strait: null, cairnX: -1, cairnZ: -1 };
+    this.isles.push(home);
+    const gaps = SKERRY_GAPS.slice();
+    for (let i = gaps.length - 1; i > 0; i--) {
+      const j = rng.int(0, i);
+      [gaps[i], gaps[j]] = [gaps[j], gaps[i]];
+    }
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2 + rng.range(-0.28, 0.28);
+      const r = rng.range(9.5, 12);
+      const reach = (C - 4 - r * 1.22) / Math.max(Math.abs(Math.cos(ang)), Math.abs(Math.sin(ang)));
+      const d = Math.min(49, reach);
+      this.isles.push({ id: k + 2, x: Math.round(C + Math.cos(ang) * d), z: Math.round(C + Math.sin(ang) * d), r, strait: null, cairnX: -1, cairnZ: -1 });
+    }
+    const elev = (isle: Isle, x: number, z: number): number => {
+      const ce = isle.r / COAST;
+      const r = Math.hypot((x + 0.5 - isle.x) / ce, (z + 0.5 - isle.z) / ce);
+      const isHome = isle.id === 1;
+      const wf = isHome ? 0.045 : 0.085;
+      const rr = r + (fbm(x * wf, z * wf, seed + 11 + isle.id * 7, 3) - 0.5) * (isHome ? 0.36 : 0.3);
+      if (rr >= COAST) return 2.45 - 2.7 * smoothstep(COAST, COAST + (isHome ? 0.2 : 0.32), rr);
+      const inland = (COAST - rr) / COAST; // 0 at the waterline, 1 in the middle
+      const hills = fbm(x * 0.055, z * 0.055, seed + 23, 4);
+      const ridge = 1 - Math.abs(fbm(x * 0.03, z * 0.03, seed + 37, 3) * 2 - 1);
+      if (isHome) {
+        const rise = smoothstep(0.03, 0.22, inland);
+        const high = smoothstep(0.12, 0.5, inland);
+        return 3.05 + rise * (2.1 + 8.5 * Math.pow(hills, 1.7) * high + 2.2 * ridge * ridge * high);
+      }
+      // A skerry is a steep little rock: it comes up fast and stands high for its size.
+      const rise = smoothstep(0.04, 0.3, inland);
+      const high = smoothstep(0.18, 0.7, inland);
+      return 3.05 + rise * (2.0 + 6.5 * Math.pow(hills, 1.3) * high + 1.6 * ridge * ridge * high);
+    };
+    /** Which island each column's height comes from. */
+    const own = new Uint8Array(MAP * MAP);
     for (let z = 0; z < MAP; z++) {
       for (let x = 0; x < MAP; x++) {
-        const nx = (x + 0.5 - C) / C;
-        const nz = (z + 0.5 - C) / C;
-        const r = Math.hypot(nx, nz);
-        const warp = (fbm(x * 0.045, z * 0.045, seed + 11, 3) - 0.5) * 0.36;
-        const rr = r + warp;
-        let e: number;
-        if (rr >= COAST) {
-          const t = smoothstep(COAST, COAST + 0.2, rr);
-          e = 2.45 - 2.7 * t;
-        } else {
-          const inland = (COAST - rr) / COAST; // 0 at the waterline, 1 in the middle
-          const hills = fbm(x * 0.055, z * 0.055, seed + 23, 4);
-          const ridge = 1 - Math.abs(fbm(x * 0.03, z * 0.03, seed + 37, 3) * 2 - 1);
-          const rise = smoothstep(0.03, 0.22, inland);
-          const high = smoothstep(0.12, 0.5, inland);
-          e = 3.05 + rise * (2.1 + 8.5 * Math.pow(hills, 1.7) * high + 2.2 * ridge * ridge * high);
+        let e = -1;
+        let who = 0;
+        for (const isle of this.isles) {
+          const v = elev(isle, x, z);
+          if (v > e) {
+            e = v;
+            who = isle.id;
+          }
         }
+        own[colOf(x, z)] = who;
         h[colOf(x, z)] = clamp(Math.round(e), 0, 16);
       }
     }
@@ -258,6 +406,7 @@ export class Terrain {
         if (!this.inBounds(x, z)) return false;
         const c = colOf(x, z);
         const natural = h[c];
+        if (own[c] !== 1) return false; // a lane stays on the home island
         const nh = clamp(natural, Math.max(prevH - 1, 0), prevH + 1);
         h[c] = nh;
         prevH = nh;
@@ -288,9 +437,160 @@ export class Terrain {
           const z2 = z + dz;
           if (!this.inBounds(x2, z2)) continue;
           const c2 = colOf(x2, z2);
-          if (chain.includes(c2)) continue;
+          if (chain.includes(c2) || own[c2] !== 1) continue;
           h[c2] = clamp(h[c2], Math.max(ch - 1, 0), ch + 1);
         }
+      }
+    }
+
+    // ---- the straits ---------------------------------------------------------------------------------
+    // Every skerry lies across deep water that nothing can wade. Around each one a channel is cut,
+    // at least as many cells wide as its strait, and then the two shores are brought to face each other
+    // in one straight line across exactly that much water: the place for a bridge.
+    const dist = new Int16Array(MAP * MAP);
+    const moat = (isle: Isle, gap: number): void => {
+      dist.fill(-1);
+      const queue: number[] = [];
+      for (let c = 0; c < MAP * MAP; c++) {
+        if (own[c] === isle.id && h[c] >= SEA) {
+          dist[c] = 0;
+          queue.push(c);
+        }
+      }
+      for (let qi = 0; qi < queue.length; qi++) {
+        const c = queue[qi];
+        const d = dist[c];
+        if (d >= gap) continue;
+        const x = c % MAP;
+        const z = (c / MAP) | 0;
+        for (const [dx, dz] of NEIGH4) {
+          const x2 = x + dx;
+          const z2 = z + dz;
+          if (!this.inBounds(x2, z2)) continue;
+          const c2 = colOf(x2, z2);
+          if (dist[c2] >= 0) continue;
+          dist[c2] = d + 1;
+          queue.push(c2);
+          h[c2] = d + 1 >= 2 ? 0 : Math.min(h[c2], 1);
+        }
+      }
+    };
+    const isLand = (x: number, z: number): boolean => this.inBounds(x, z) && h[colOf(x, z)] >= SEA;
+    for (let k = 1; k < this.isles.length; k++) {
+      const isle = this.isles[k];
+      const gap = gaps[k - 1];
+      moat(isle, gap);
+      // The shortest straight crossing from this skerry to any other land.
+      let best: { x: number; z: number; dx: number; dz: number; n: number } | null = null;
+      let bestScore = 1e9;
+      const x0 = Math.max(2, Math.floor(isle.x - isle.r * 1.6)), x1 = Math.min(MAP - 3, Math.ceil(isle.x + isle.r * 1.6));
+      const z0 = Math.max(2, Math.floor(isle.z - isle.r * 1.6)), z1 = Math.min(MAP - 3, Math.ceil(isle.z + isle.r * 1.6));
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          const c = colOf(x, z);
+          if (own[c] !== isle.id || h[c] < SEA) continue;
+          for (const [dx, dz] of NEIGH4) {
+            if (isLand(x + dx, z + dz)) continue;
+            for (let i = 1; i <= 30; i++) {
+              const x2 = x + dx * i, z2 = z + dz * i;
+              if (x2 < 2 || z2 < 2 || x2 >= MAP - 2 || z2 >= MAP - 2) break;
+              if (!isLand(x2, z2)) continue;
+              if (own[colOf(x2, z2)] !== 1) break; // its own far shore, or another skerry
+              // Prefer the short crossing; among equals, the one nearest the line between the two islands.
+              const mx = x + dx * i * 0.5 - isle.x, mz = z + dz * i * 0.5 - isle.z;
+              const tx = home.x - isle.x, tz = home.z - isle.z;
+              const off = Math.abs(mx * tz - mz * tx) / Math.hypot(tx, tz);
+              const score = (i - 1) * 4 + off;
+              if (score < bestScore) {
+                bestScore = score;
+                best = { x, z, dx, dz, n: i - 1 };
+              }
+              break;
+            }
+          }
+        }
+      }
+      if (!best) continue;
+      // Too wide: run a spit of land out from the skerry until the water left is what the strait should have.
+      const fill = best.n - gap;
+      const px = best.dz !== 0 ? 1 : 0, pz = best.dx !== 0 ? 1 : 0;
+      for (let i = 1; i <= fill; i++) {
+        for (let side = -1; side <= 1; side++) {
+          const x = best.x + best.dx * i + px * side, z = best.z + best.dz * i + pz * side;
+          if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) continue;
+          const c = colOf(x, z);
+          if (h[c] >= SEA && own[c] !== isle.id) continue;
+          own[c] = isle.id;
+          h[c] = Math.max(h[c], side === 0 ? STRAIT_H : STRAIT_H - 1);
+        }
+      }
+      if (fill > 0) moat(isle, gap);
+      const ex = best.x + best.dx * Math.max(0, fill), ez = best.z + best.dz * Math.max(0, fill);
+      const hx = ex + best.dx * (gap + 1), hz = ez + best.dz * (gap + 1);
+      if (!isLand(hx, hz) || own[colOf(hx, hz)] !== 1) continue; // should not happen
+      isle.strait = { hx, hz, sx: ex, sz: ez, gap };
+      // Bring both shores to the same height, with the ground rising away from them one cell at a time.
+      for (const [gx, gz, who] of [[hx, hz, 1], [ex, ez, isle.id]] as const) {
+        for (let dz = -13; dz <= 13; dz++) {
+          for (let dx = -13; dx <= 13; dx++) {
+            const x = gx + dx, z = gz + dz;
+            const md = Math.abs(dx) + Math.abs(dz);
+            if (md > 13 || !this.inBounds(x, z)) continue;
+            const c = colOf(x, z);
+            if (h[c] < SEA || own[c] !== who) continue;
+            h[c] = md === 0 ? STRAIT_H : Math.min(h[c], STRAIT_H + md);
+          }
+        }
+      }
+    }
+
+    // ---- where can the crew walk? -----------------------------------------------------------------------
+    this.flood(sx, sz, 1);
+    for (let k = 1; k < this.isles.length; k++) {
+      const st = this.isles[k].strait;
+      if (!st) continue;
+      if (!this.reach[colOf(st.hx, st.hz)]) {
+        // The home end of the strait lies below a cliff: ease a way up from it towards the shelf.
+        this.easeWay(st.hx, st.hz, sx, sz, (c) => this.reach[c] === 1);
+        this.reach.fill(0);
+        this.flood(sx, sz, 1);
+      }
+    }
+    for (let k = 1; k < this.isles.length; k++) {
+      const isle = this.isles[k];
+      const st = isle.strait;
+      if (!st) continue;
+      this.flood(st.sx, st.sz, isle.id);
+      // The cairn stands on the highest ground near the middle that can be walked to.
+      let top = -1;
+      let score = -1e9;
+      const pick = (): void => {
+        for (let dz = -6; dz <= 6; dz++) {
+          for (let dx = -6; dx <= 6; dx++) {
+            const x = isle.x + dx, z = isle.z + dz;
+            if (x < 3 || z < 3 || x >= MAP - 3 || z >= MAP - 3) continue;
+            const c = colOf(x, z);
+            if (this.reach[c] !== isle.id) continue;
+            if (Math.abs(x - st.sx) + Math.abs(z - st.sz) < 5) continue;
+            const v = h[c] - Math.hypot(dx, dz) * 0.35;
+            if (v > score) {
+              score = v;
+              top = c;
+            }
+          }
+        }
+      };
+      pick();
+      if (top < 0) {
+        // Nothing near the middle can be walked to: ease a way in from the landing.
+        this.easeWay(st.sx, st.sz, isle.x, isle.z, () => false);
+        for (let c = 0; c < MAP * MAP; c++) if (this.reach[c] === isle.id) this.reach[c] = 0;
+        this.flood(st.sx, st.sz, isle.id);
+        pick();
+      }
+      if (top >= 0) {
+        isle.cairnX = top % MAP;
+        isle.cairnZ = (top / MAP) | 0;
       }
     }
 
@@ -319,8 +619,10 @@ export class Terrain {
             }
           }
         }
-        if (hh === SEA || (hh === SEA + 1 && nearWater)) this.mat[c] = M_SAND;
+        if (hh === SEA || (hh === SEA + 1 && nearWater && slope < 2)) this.mat[c] = M_SAND;
         else if (slope >= 2 || hh >= 12) this.mat[c] = M_ROCK;
+        // The skerries are bare rock where they stand high: thin turf only on their lower ground.
+        else if (own[c] !== 1 && hh >= 8) this.mat[c] = M_ROCK;
         else this.mat[c] = M_GRASS;
       }
     }
@@ -338,35 +640,16 @@ export class Terrain {
     }
     this.mat0.set(this.mat);
 
-    // Where can the crew walk to from the shelf?
-    const queue: number[] = [colOf(sx, sz)];
-    this.reach[queue[0]] = 1;
-    for (let qi = 0; qi < queue.length; qi++) {
-      const c = queue[qi];
-      const x = c % MAP;
-      const z = (c / MAP) | 0;
-      for (const [dx, dz] of NEIGH4) {
-        const x2 = x + dx;
-        const z2 = z + dz;
-        if (!this.inBounds(x2, z2)) continue;
-        const c2 = colOf(x2, z2);
-        if (this.reach[c2] || h[c2] < SEA) continue;
-        if (Math.abs(h[c2] - h[c]) > 1) continue;
-        this.reach[c2] = 1;
-        queue.push(c2);
-      }
-    }
-
     this.seedLodes(rng);
 
-    // Landing places.
+    // Landing places: the raiders come ashore on the home island only.
     for (let z = 1; z < MAP - 1; z++) {
       for (let x = 1; x < MAP - 1; x++) {
         const c = colOf(x, z);
         if (h[c] !== SEA - 1) continue;
         for (const [dx, dz] of NEIGH4) {
           const c2 = colOf(x + dx, z + dz);
-          if (h[c2] === SEA && this.reach[c2]) {
+          if (h[c2] === SEA && this.reach[c2] === 1) {
             this.shore.push(c);
             break;
           }

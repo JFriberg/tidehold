@@ -248,17 +248,21 @@ button:disabled {
   grid-column: 5;
 }
 
-#res-earth {
+#res-glass {
   grid-column: 6;
 }
 
-#resources .sep {
+#res-earth {
   grid-column: 7;
+}
+
+#resources .sep {
+  grid-column: 8;
   grid-row: 1 / span 2;
 }
 
 #res-crew {
-  grid-column: 8;
+  grid-column: 9;
   grid-row: 1 / span 2;
 }
 
@@ -699,6 +703,58 @@ button:disabled {
   margin: 4px 3px;
 }
 
+/* The four groups of things to build: a small tab each, two by two, and the open group's pieces beside them. */
+.tgroups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  align-content: center;
+}
+
+.tgroups button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.tgroups button.on {
+  color: #ffe3b0;
+  border-color: var(--accent, #e0a13c);
+  background: rgba(224, 161, 60, 0.16);
+}
+
+.tpieces {
+  display: flex;
+  gap: 5px;
+  /* Room for the largest group, so the bar does not jump about as groups change. */
+  min-width: 280px;
+}
+
+.tool.cuton {
+  border-color: var(--accent, #e0a13c);
+  background: rgba(224, 161, 60, 0.16);
+}
+
+.tool.cuton .lbl {
+  color: #ffe3b0;
+}
+
+@media (max-width: 1660px) {
+  .tpieces {
+    gap: 4px;
+    min-width: 221px;
+  }
+
+  .tgroups button {
+    height: 22px;
+    padding: 0 6px;
+    font-size: 9.5px;
+  }
+}
+
 #mapbox {
   position: absolute;
   right: 12px;
@@ -1066,6 +1122,14 @@ button.link {
   #clock {
     position: static;
     transform: none;
+    gap: 8px;
+    padding-right: 10px;
+  }
+
+  #dial {
+    width: 64px;
+    height: 35px;
+    flex: none;
   }
 }
 

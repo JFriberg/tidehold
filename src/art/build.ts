@@ -252,6 +252,75 @@ export function timberBlock(level: number): Geo {
   return model(parts, { ground: null, dist: 0.16, strength: 0.62 });
 }
 
+// ---- bridge span -----------------------------------------------------------------------------------
+
+const ROPE: Skin = { c: P.rope, rough: 1 };
+const TARRED: Skin = { c: P.woodTar, vary: 0.08, rough: 0.9 };
+
+/**
+ * A bridge span: a plank deck on two stringers over an open lattice, lashed with rope. It fills the
+ * top half of its cell and leaves the rest to the air, so a row of them reads as a bridge and not as
+ * a wall lying down. The bridge runs along x. `level` 0 is whole; 1 has lost planks and a lashing.
+ */
+export function spanBlock(level: number): Geo {
+  const r = rnd(911 + level * 7);
+  const parts: Geo[] = [];
+  // Deck planks, laid across the bridge, each a hair off line.
+  for (let i = 0; i < 5; i++) {
+    if (level === 1 && (i === 1 || i === 3)) continue;
+    const tilt = level === 1 && i === 2 ? 0.06 : 0;
+    parts.push(box(0.188, 0.07, 1.0 - r() * 0.03, DECK, 0.008).rotateX(tilt).translate(-0.4 + i * 0.2, 0.465, (r() - 0.5) * 0.02));
+  }
+  for (const sz of [-1, 1]) {
+    // Stringer under the deck and the lower chord, with a lattice of two crossed braces between them.
+    parts.push(box(1.0, 0.13, 0.11, POST).translate(0, 0.365, sz * 0.37));
+    parts.push(box(1.0, 0.08, 0.08, TARRED).translate(0, -0.06, sz * 0.37));
+    for (const lean of [-1, 1]) {
+      if (level === 1 && sz === 1 && lean === 1) continue;
+      parts.push(box(0.055, 0.66, 0.04, POST).rotateZ(lean * 0.86).translate(0, 0.15, sz * (0.37 + lean * 0.022)));
+    }
+    // Rope lashing where the braces cross and at the stringer's ends.
+    if (!(level === 1 && sz === -1)) parts.push(box(0.09, 0.09, 0.075, ROPE).rotateZ(0.78).translate(0, 0.15, sz * 0.385));
+    for (const sx of [-1, 1]) parts.push(box(0.05, 0.15, 0.125, ROPE).translate(sx * 0.4, 0.365, sz * 0.37));
+  }
+  // A tie across the bottom, so that the two sides are one frame.
+  parts.push(box(0.07, 0.07, 0.8, TARRED).translate(0, -0.06, 0));
+  return model(parts, { ground: null, dist: 0.2, strength: 0.6 });
+}
+
+/**
+ * The rope rail on one open side of a bridge span: two stakes and two ropes looped over them, the
+ * ropes dipping to the cell's ends so that they join up along a row. Modelled on the +z side of a
+ * cell centred on the origin, standing on the deck; the view turns it to the side it is needed on.
+ */
+export function spanRail(): Geo {
+  const parts: Geo[] = [];
+  const z = 0.455;
+  for (const x of [-0.25, 0.25]) {
+    parts.push(box(0.05, 0.56, 0.05, TARRED).translate(x, 0.75, z));
+    parts.push(box(0.064, 0.05, 0.064, ROPE).translate(x, 0.95, z));
+    parts.push(box(0.064, 0.04, 0.064, ROPE).translate(x, 0.73, z));
+  }
+  const line = (top: number, dip: number): Geo => {
+    const pts: [number, number][] = [[-0.5, top - dip], [-0.25, top], [0, top - dip], [0.25, top], [0.5, top - dip]];
+    const tris: number[] = [];
+    const w = 0.016;
+    // A flat ribbon bent twice across its width reads as a rope from above and from the side.
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      // top face
+      tris.push(x0, y0 + w, z - w, x0, y0 + w, z + w, x1, y1 + w, z + w, x0, y0 + w, z - w, x1, y1 + w, z + w, x1, y1 + w, z - w);
+      // outer face
+      tris.push(x0, y0 - w, z + w, x1, y1 - w, z + w, x1, y1 + w, z + w, x0, y0 - w, z + w, x1, y1 + w, z + w, x0, y0 + w, z + w);
+      // inner face
+      tris.push(x1, y1 - w, z - w, x0, y0 - w, z - w, x0, y0 + w, z - w, x1, y1 - w, z - w, x0, y0 + w, z - w, x1, y1 + w, z - w);
+    }
+    return mesh(tris, ROPE);
+  };
+  parts.push(line(0.95, 0.07), line(0.73, 0.05));
+  return model(parts, false);
+}
+
 // ---- gate ------------------------------------------------------------------------------------------
 
 const GATE_POST: Skin = { c: P.woodTar, vary: 0.08, rough: 0.9 };

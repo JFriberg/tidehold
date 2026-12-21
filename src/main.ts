@@ -2,7 +2,7 @@ import './ui/styles.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { BT, FINAL_NIGHT, MAP, M_BRIM, M_ORE, M_ROCK, RES_NAME, TICK, type ResKind } from './sim/config';
-import { Game } from './sim/game';
+import { Game, PK_SPARK } from './sim/game';
 import type { Ev } from './sim/world';
 import { AudioEngine, type SfxName } from './audio/audio';
 import { CameraRig } from './render/camera';
@@ -178,6 +178,11 @@ async function boot(): Promise<void> {
     toggleFps: (): void => {
       showFps = !showFps;
     },
+    setCut: (level: number | null): void => {
+      stage.setCut(level);
+      session.terrain.setCut(level);
+      hud?.setCut(level);
+    },
     setSpeed,
     sfx: (name: 'click' | 'error' | 'blueprint' | 'select' | 'order'): void => audio.play(name, { vol: name === 'select' ? 0.5 : 0.8 }),
     ping: (x: number, y: number, z: number, kind: 'move' | 'attack' | 'gather'): void => {
@@ -199,11 +204,11 @@ async function boot(): Promise<void> {
 
   // ---- events from the simulation -------------------------------------------------------------
 
-  const tintOf = (type: number): THREE.Color =>
-    type === BT.Stone || type === BT.Stairs || type === BT.Furnace || type === BT.Ward ? PAL.stone : type === BT.Wood || type === BT.Gate ? PAL.wood : PAL.device;
+  const STONY = new Set<number>([BT.Stone, BT.Stairs, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
-    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', earth: '#b89474', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
+    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', earth: '#b89474', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
   };
 
   function onEvent(ev: Ev): void {
@@ -302,7 +307,10 @@ async function boot(): Promise<void> {
           effects.chips(x, y - 0.05, z, 3, 0.88, 0.74, 0.52, 1.1);
           sfxAt('saw', x, z, 0.6, 0.12);
         } else if (ev.n === BT.Loom) sfxAt('weave', x, z, 0.5, 0.1);
-        else {
+        else if (ev.n === BT.Bench) {
+          effects.sparks(x, y + 0.25, z, 2, 1.0, 0.9, 0.6, 1.2);
+          sfxAt('bellows', x, z, 0.45, 0.1);
+        } else {
           effects.sparks(x, y + 0.3, z, 3, 1.0, 0.55, 0.2, 1.5);
           effects.smoke(x, y + 0.45, z, 1);
           sfxAt('bellows', x, z, 0.6, 0.08);
@@ -314,9 +322,43 @@ async function boot(): Promise<void> {
         if (ev.a === BT.Furnace) {
           effects.sparks(x, y - 0.5, z, 10, 1.0, 0.62, 0.25, 3);
           sfxAt('smelt', x, z, 0.8);
+        } else if (ev.a === BT.Bench) {
+          effects.sparks(x, y - 0.3, z, 8, 1.0, 0.95, 0.7, 2.4);
+          sfxAt('lampOn', x, z, 0.8);
         } else sfxAt('deposit', x, z, 0.45, 0.12);
         break;
       }
+      case 'spill':
+        // Earth nobody has room for is tipped out where the carrier stands.
+        effects.dust(x, y, z, 4, 0.35, 0.6, 0.5);
+        sfxAt('fill', x, z, 0.4, 0.1);
+        break;
+      case 'vent':
+        for (let i = 0; i < 6; i++) effects.smoke(x + (Math.random() - 0.5) * 0.3, y + 0.1 + i * 0.12, z + (Math.random() - 0.5) * 0.3, 1);
+        effects.sparks(x, y, z, 8, 1.0, 0.5, 0.25, 2.5);
+        sfxAt('vent', x, z, 0.8);
+        break;
+      case 'mend':
+        // Motes of warm light rise off whoever is being mended.
+        for (let i = 0; i < 3; i++) {
+          effects.glow.emit(x + (Math.random() - 0.5) * 0.4, y - 0.5 + Math.random() * 0.4, z + (Math.random() - 0.5) * 0.4, 0, 0.9, 0, 1.0, 0.78, 0.6, 0.7, 0.12, 0.7, 0, 1, 0);
+        }
+        sfxAt('mend', x, z, 0.5, 0.1);
+        break;
+      case 'lamp': {
+        const b = ev.block!;
+        if (g.time > 1) sfxAt(b.on ? 'lampOn' : 'lampOff', b.x, b.z, 0.6, 0.05);
+        if (b.on) effects.sparks(b.x + 0.5, b.y + 1.1, b.z + 0.5, 6, 1.0, 0.95, 0.7, 1.6);
+        break;
+      }
+      case 'cairnLit':
+        for (let i = 0; i < 40; i++) {
+          const a = (i / 40) * Math.PI * 2;
+          effects.glow.emit(x, y - 0.4, z, Math.cos(a) * 3.2, 1.4 + (i % 4) * 0.5, Math.sin(a) * 3.2, 1.0, 0.86, 0.52, 1, 0.24, 1.3, 0, 2, 0);
+        }
+        effects.sparks(x, y - 0.4, z, 24, 1.0, 0.86, 0.5, 5);
+        if (mode !== 'title') audio.play('kindle', { vol: 1 });
+        break;
       case 'sear': {
         // A thread of pale light from the ward's lamp to the raider it has caught, and the raider smokes.
         const wx = ev.a ?? x, wy = ev.n ?? y, wz = ev.b ?? z;
@@ -334,6 +376,11 @@ async function boot(): Promise<void> {
         sfxAt('fill', x, z, 0.7, 0.1);
         break;
       case 'fire':
+        if (ev.kind === 'spark') {
+          effects.sparks(x, y, z, 4, 1.0, 0.95, 0.72, 2);
+          sfxAt('spark', x, z, 0.6, 0.12);
+          break;
+        }
         sfxAt(ev.kind === 'arrow' ? 'arrow' : ev.kind === 'ballista' ? 'ballista' : ev.kind === 'catapult' ? 'catapult' : 'lob', x, z, ev.kind === 'arrow' ? 0.6 : 0.9, 0.1);
         break;
       case 'hurt':
@@ -625,6 +672,10 @@ async function boot(): Promise<void> {
         if (b.type !== BT.Brazier) continue;
         if (Math.abs(b.x - rig.target.x) + Math.abs(b.z - rig.target.z) > 40 + rig.dist) continue;
         effects.glow.emit(b.x + 0.5 + (Math.random() - 0.5) * 0.16, b.y + 0.95, b.z + 0.5 + (Math.random() - 0.5) * 0.16, (Math.random() - 0.5) * 0.3, 0.8 + Math.random() * 0.7, (Math.random() - 0.5) * 0.3, 1, 0.56, 0.18, 0.85, 0.34, 0.5, -0.5, 0.6, -0.6);
+      }
+      // A spark leaves a thread of light behind it.
+      for (const pr of g.projs) {
+        if (pr.kind === PK_SPARK) effects.glow.emit(pr.x, pr.y, pr.z, 0, 0.1, 0, 1.0, 0.95, 0.72, 0.6, 0.14, 0.25, 0, 2, 0);
       }
       for (const u of g.units) {
         if (!u.burn || !u.alive) continue;

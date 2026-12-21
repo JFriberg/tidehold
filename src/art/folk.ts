@@ -375,6 +375,16 @@ export const LOAD = {
       ],
       false,
     ),
+  // Brimglass: two pale cast lenses bound in iron, lit from inside. The only load that shines.
+  glass: (): Geo => {
+    const lens = (): Geo[] => [
+      lathe([[0, 0.034], [0.04, 0.026], [0.062, 0.0], [0.04, -0.026], [0, -0.034]], 8, { c: P.wardLight, rough: 0.25, glow: 1.5, smooth: false }, 'none'),
+      torus(0.064, 0.011, 8, 4, { c: P.ironDark, rough: 0.5, metal: 0.6 }),
+    ];
+    const a = lens().map((g) => g.rotateZ(0.5).translate(-0.035, 0.0, 0.01));
+    const b = lens().map((g) => g.rotateX(1.2).rotateY(0.6).translate(0.045, 0.03, -0.01));
+    return model([...a, ...b], false);
+  },
   // Loose earth, heaped.
   earth: (): Geo =>
     model(

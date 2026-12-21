@@ -284,6 +284,22 @@ export class Stage {
     this.sun.shadow.map = null;
   }
 
+  /**
+   * Cut the view open at a level: everything from there up is left out of the picture (the sky,
+   * the sea and the particles excepted). With the ground gone from over them, nothing below would
+   * be lit rightly by a sun that still sees the ground, so the sun casts no shadows while it is cut.
+   */
+  setCut(level: number | null): void {
+    if (level === null) this.renderer.clippingPlanes = [];
+    else {
+      // A hair above the level, so that ground whose top lies exactly on it is kept whole.
+      this.cutPlane.constant = level + 0.01;
+      this.renderer.clippingPlanes = [this.cutPlane];
+    }
+    this.sun.castShadow = level === null;
+  }
+  private readonly cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+
   setQuality(q: Quality): void {
     if (q === this.quality) return;
     this.quality = q;

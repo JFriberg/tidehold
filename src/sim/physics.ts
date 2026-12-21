@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { MAP, SEA, BT, BLOCKS, GRAVITY, MAX_DEBRIS, idx } from './config';
 import type { Block, PhysHooks, World } from './world';
+import type { RNG } from './rng';
 
 const G_STATIC = 1;
 const G_DEBRIS = 2;
@@ -54,7 +55,11 @@ export class Physics implements PhysHooks {
   private readonly tmpV = { x: 0, y: 0, z: 0 };
   private readonly tmpQ = { x: 0, y: 0, z: 0, w: 1 };
 
-  constructor(private readonly w: World) {
+  /**
+   * Rubble is part of the game (it falls on people and lies in the way), so how it flies is drawn from
+   * a seeded stream of its own: the same island then plays out the same way every time.
+   */
+  constructor(private readonly w: World, private readonly rnd: RNG) {
     this.world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
     this.world.numSolverIterations = 4;
     // Sea floor far below, so nothing falls forever.
@@ -77,11 +82,34 @@ export class Physics implements PhysHooks {
     for (const c of row) this.world.removeCollider(c, true);
     row.length = 0;
     const h = this.w.terrain.h;
+    const caveN = this.w.terrain.caveN;
+    const cave = this.w.terrain.cave;
     let x = 0;
     while (x < MAP) {
       const hh = h[z * MAP + x];
+      if (caveN[z * MAP + x]) {
+        // A column with a tunnel through it: one box for every solid stretch, so that things can lie in the tunnel.
+        let y0 = 0;
+        for (let y = 0; y <= hh; y++) {
+          const open = y === hh || cave[(y * MAP + z) * MAP + x] !== 0;
+          if (!open) continue;
+          if (y > y0) {
+            row.push(
+              this.world.createCollider(
+                RAPIER.ColliderDesc.cuboid(0.5, (y - y0) / 2, 0.5)
+                  .setTranslation(x + 0.5, (y + y0) / 2, z + 0.5)
+                  .setFriction(0.9)
+                  .setCollisionGroups(groups(G_STATIC, 0xffff)),
+              ),
+            );
+          }
+          y0 = y + 1;
+        }
+        x++;
+        continue;
+      }
       let x2 = x + 1;
-      while (x2 < MAP && h[z * MAP + x2] === hh) x2++;
+      while (x2 < MAP && h[z * MAP + x2] === hh && !caveN[z * MAP + x2]) x2++;
       if (hh > 0) {
         const half = (x2 - x) / 2;
         row.push(
@@ -147,7 +175,7 @@ export class Physics implements PhysHooks {
   /** A block comes loose at its old place, with an initial velocity. */
   spawnDebris(type: BT, x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
     const def = BLOCKS[type];
-    const r = (): number => Math.random() - 0.5;
+    const r = (): number => this.rnd.next() - 0.5;
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(x, y, z)
@@ -166,24 +194,24 @@ export class Physics implements PhysHooks {
       body,
     );
     this.push({
-      body, kind: DK_BLOCK, type, size: half, age: 0, life: 8 + Math.random() * 3, scale: 1, wet: false, hitCd: 0,
-      landed: false, dead: false, seed: Math.random(), tint: 0,
+      body, kind: DK_BLOCK, type, size: half, age: 0, life: 8 + this.rnd.next() * 3, scale: 1, wet: false, hitCd: 0,
+      landed: false, dead: false, seed: this.rnd.next(), tint: 0,
     });
   }
 
   /** A burst of small rubble. tint: 0 stone, 1 wood, 2 ore, 3 dark (raider), 4 earth, 5 brimstone. */
   spawnChunks(x: number, y: number, z: number, n: number, speed: number, tint: number, size = 0.13): void {
     for (let i = 0; i < n; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const s = speed * (0.4 + Math.random() * 0.8);
+      const a = this.rnd.next() * Math.PI * 2;
+      const s = speed * (0.4 + this.rnd.next() * 0.8);
       const body = this.world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
-          .setTranslation(x + Math.cos(a) * 0.2, y + Math.random() * 0.3, z + Math.sin(a) * 0.2)
-          .setLinvel(Math.cos(a) * s, 2 + Math.random() * speed, Math.sin(a) * s)
-          .setAngvel({ x: (Math.random() - 0.5) * 12, y: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 12 })
+          .setTranslation(x + Math.cos(a) * 0.2, y + this.rnd.next() * 0.3, z + Math.sin(a) * 0.2)
+          .setLinvel(Math.cos(a) * s, 2 + this.rnd.next() * speed, Math.sin(a) * s)
+          .setAngvel({ x: (this.rnd.next() - 0.5) * 12, y: (this.rnd.next() - 0.5) * 12, z: (this.rnd.next() - 0.5) * 12 })
           .setAngularDamping(0.4),
       );
-      const half = size * (0.7 + Math.random() * 0.6);
+      const half = size * (0.7 + this.rnd.next() * 0.6);
       this.world.createCollider(
         RAPIER.ColliderDesc.cuboid(half, half * 0.8, half)
           .setDensity(1.6)
@@ -193,8 +221,8 @@ export class Physics implements PhysHooks {
         body,
       );
       this.push({
-        body, kind: DK_CHUNK, type: BT.None, size: half, age: 0, life: 2.2 + Math.random() * 1.6, scale: 1, wet: false,
-        hitCd: 99, landed: false, dead: false, seed: Math.random(), tint,
+        body, kind: DK_CHUNK, type: BT.None, size: half, age: 0, life: 2.2 + this.rnd.next() * 1.6, scale: 1, wet: false,
+        hitCd: 99, landed: false, dead: false, seed: this.rnd.next(), tint,
       });
     }
   }
@@ -219,7 +247,7 @@ export class Physics implements PhysHooks {
     );
     return this.push({
       body, kind: DK_BOULDER, type: BT.None, size: 0.42, age: 0, life: 7, scale: 1, wet: false, hitCd: 0, landed: false,
-      dead: false, seed: Math.random(), tint: 0,
+      dead: false, seed: this.rnd.next(), tint: 0,
     });
   }
 
@@ -263,7 +291,7 @@ export class Physics implements PhysHooks {
 
   startRagdoll(id: number, x: number, y: number, z: number, vx: number, vy: number, vz: number, radius: number, height: number): void {
     if (this.rag.has(id)) return;
-    const r = (): number => Math.random() - 0.5;
+    const r = (): number => this.rnd.next() - 0.5;
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(x, y + height * 0.5 + 0.05, z)
