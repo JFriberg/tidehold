@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidehold - model gallery</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1218; color: #e9e4d6; font: 13px system-ui, sans-serif; }
+      #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      #bar { position: fixed; left: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 20px); }
+      #bar button { font: inherit; color: inherit; background: rgba(13, 21, 29, 0.84); border: 1px solid rgba(233, 228, 214, 0.22); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+      #bar button.on { border-color: #f2b04a; color: #ffe3b0; }
+      #info { position: fixed; left: 10px; bottom: 10px; background: rgba(13, 21, 29, 0.84); border-radius: 7px; padding: 6px 10px; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <div id="bar"></div>
+    <div id="info"></div>
+    <script type="module" src="/src/gallery.ts"></script>
+  </body>
+</html>

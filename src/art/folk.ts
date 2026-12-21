@@ -1,0 +1,414 @@
+// The crew: small islanders in wool coats. Every trade has its own headgear, colour and tool, so a
+// figure can be told from the others by outline alone (the forager is the one with no hat at all). A figure is drawn from separate parts (body,
+// two arms, two legs, what it holds) so the view can pose them; the RIG says where the joints are.
+// The figure stands on y = 0 and faces +z; its right hand is on the -x side.
+import type { Role } from '../sim/config';
+import { type Geo, type Skin, ball, box, cone, cyl, ico, lathe, model, prism, taper, torus, tube } from './kit';
+import { P, TRADE } from './palette';
+
+export const RIG = {
+  hipY: 0.3,
+  hipX: 0.082,
+  shoulderY: 0.585,
+  shoulderX: 0.2,
+  /** Shoulder to the middle of the hand. */
+  armLen: 0.27,
+  /** The mouth of the basket on a worker's back, where a load shows. */
+  creel: [0, 0.6, -0.235] as const,
+};
+
+const COAT: Skin = { c: [0xcfc3a6, P.cream], rough: 1, smooth: true };
+const SKIN: Skin = { c: P.skin, rough: 0.85, smooth: true };
+const LEATHER: Skin = { c: P.leather, rough: 0.85, vary: 0.06 };
+const LEATHER_D: Skin = { c: P.leatherDark, rough: 0.85, vary: 0.06 };
+const STEEL: Skin = { c: P.steel, rough: 0.5, metal: 0.6, vary: 0.04 };
+const IRON: Skin = { c: P.ironDark, rough: 0.5, metal: 0.55, vary: 0.05 };
+const BRASS: Skin = { c: P.brass, rough: 0.55, metal: 0.5 };
+const HANDLE: Skin = { c: P.woodLight, rough: 0.9, vary: 0.08 };
+const X90 = Math.PI / 2;
+
+const cloth = (hex: number, smooth = true): Skin => ({ c: hex, rough: 1, smooth, vary: smooth ? 0 : 0.06 });
+
+/** Coat, head and face, shared by every trade. `coat` lets a trade wear another colour. */
+function figure(coat: Skin, hair: number): Geo[] {
+  const parts: Geo[] = [];
+  parts.push(lathe([[0.205, 0.245], [0.19, 0.34], [0.172, 0.44], [0.18, 0.53], [0.15, 0.615], [0.08, 0.67]], 10, coat, 'bottom').scale(1, 1, 0.86));
+  // Belt and buckle.
+  parts.push(cyl(0.18, 0.181, 0.04, 10, LEATHER_D, true).scale(1, 1, 0.86).translate(0, 0.42, 0));
+  parts.push(box(0.05, 0.05, 0.02, BRASS).translate(0, 0.42, 0.156));
+  // Head.
+  parts.push(ball(0.15, SKIN, 10, 8).scale(1, 0.95, 0.95).translate(0, 0.8, 0));
+  for (const sx of [-1, 1]) parts.push(ball(0.021, { c: 0x1f1a17, rough: 0.4 }, 6, 4).translate(sx * 0.056, 0.815, 0.128));
+  parts.push(ball(0.027, { c: P.skinDark, rough: 0.85 }, 6, 4).translate(0, 0.776, 0.142));
+  // Hair: a cap set back on the head, so it shows behind and above the face.
+  parts.push(ball(0.148, { c: hair, rough: 0.95 }, 10, 6).translate(0, 0.826, -0.052));
+  return parts;
+}
+
+/** The wicker basket and its straps, on every worker's back. */
+function creel(): Geo[] {
+  const parts: Geo[] = [];
+  const wicker: Skin = { c: [0x8a6a3c, P.wicker], rough: 1, smooth: false, vary: 0.12 };
+  parts.push(lathe([[0.085, 0.33], [0.125, 0.6]], 8, wicker, 'bottom').scale(1, 1, 0.78).translate(0, 0, -0.235));
+  parts.push(torus(0.125, 0.014, 8, 4, LEATHER_D).scale(1, 1, 0.78).translate(0, 0.6, -0.235));
+  // Something dark inside, so an empty basket reads as hollow.
+  parts.push(cyl(0.11, 0.11, 0.01, 8, { c: 0x2a2118, rough: 1 }).scale(1, 1, 0.78).translate(0, 0.565, -0.235));
+  for (const sx of [-1, 1]) parts.push(box(0.03, 0.21, 0.012, LEATHER_D).rotateX(-0.25).translate(sx * 0.1, 0.56, 0.115));
+  return parts;
+}
+
+function scarf(hex: number): Geo[] {
+  return [
+    torus(0.1, 0.042, 10, 6, cloth(hex)).scale(1, 0.8, 0.95).translate(0, 0.655, 0),
+    box(0.07, 0.15, 0.03, cloth(hex, false)).rotateZ(0.12).translate(0.075, 0.565, 0.148),
+  ];
+}
+
+function builder(): Geo[] {
+  const c = TRADE.builder;
+  const parts = [...figure(COAT, P.hair), ...creel(), ...scarf(c)];
+  // Flat cap, pulled forward, with a short peak.
+  const cap = [
+    lathe([[0.15, 0.0], [0.178, 0.02], [0.172, 0.05], [0.1, 0.085], [0, 0.092]], 10, cloth(c)),
+    box(0.2, 0.018, 0.1, cloth(c, false)).translate(0, 0.012, 0.17),
+  ];
+  for (const g of cap) parts.push(g.rotateX(0.16).translate(0, 0.885, 0.012));
+  // Leather apron with a pocket.
+  parts.push(box(0.21, 0.25, 0.022, LEATHER).translate(0, 0.44, 0.156));
+  parts.push(box(0.1, 0.07, 0.012, LEATHER_D).translate(0, 0.39, 0.172));
+  return parts;
+}
+
+function woodcutter(): Geo[] {
+  const c = TRADE.woodcutter;
+  const parts = [...figure(COAT, 0x7b4a26), ...creel(), ...scarf(c)];
+  // Stocking cap that droops to one side, with a knitted cuff and a bobble.
+  parts.push(lathe([[0.166, 0.87], [0.166, 0.93], [0.13, 0.99], [0.085, 1.025]], 10, cloth(c), 'none'));
+  parts.push(tube([[0, 1.0, 0], [0.07, 1.07, -0.03], [0.17, 1.04, -0.06], [0.215, 0.93, -0.07]], (t) => 0.09 - t * 0.055, 7, cloth(c)));
+  parts.push(torus(0.166, 0.03, 10, 5, cloth(P.cream)).translate(0, 0.875, 0));
+  parts.push(ball(0.05, cloth(P.cream), 7, 5).translate(0.22, 0.9, -0.07));
+  // A full red-brown beard.
+  parts.push(ball(0.115, { c: 0x8a4f2a, rough: 1, smooth: true }, 8, 6).scale(1.05, 1.15, 0.7).translate(0, 0.715, 0.085));
+  return parts;
+}
+
+function forager(): Geo[] {
+  const c = TRADE.forager;
+  const hair = 0x8f5a2e;
+  const parts = [...figure(COAT, hair), ...creel(), ...scarf(c)];
+  // Bare-headed, the only one: hair up in a bun, held by a broad band knotted at the side.
+  parts.push(ball(0.082, { c: hair, rough: 0.95 }, 8, 6).translate(0, 0.985, -0.06));
+  parts.push(torus(0.151, 0.03, 10, 5, cloth(c)).rotateX(-0.2).translate(0, 0.89, -0.012));
+  parts.push(ball(0.036, cloth(c), 6, 4).translate(-0.152, 0.868, -0.03));
+  parts.push(box(0.034, 0.13, 0.012, cloth(c, false)).rotateZ(-0.32).translate(-0.19, 0.8, -0.035));
+  parts.push(box(0.03, 0.1, 0.012, cloth(c, false)).rotateZ(-0.08).rotateX(0.25).translate(-0.165, 0.8, -0.07));
+  // A sprig of flax in the band.
+  parts.push(box(0.008, 0.11, 0.008, { c: P.flaxDark, rough: 1 }).rotateZ(0.5).translate(0.13, 0.95, 0.03));
+  parts.push(ico(0.026, 0, { c: P.flaxFlower, rough: 1 }).translate(0.158, 0.998, 0.03));
+  // Short linen apron, and a seed pouch on the hip.
+  parts.push(box(0.2, 0.17, 0.02, cloth(P.linen, false)).translate(0, 0.365, 0.158));
+  parts.push(ball(0.052, { c: P.leather, rough: 0.85 }, 6, 5).scale(1, 1.15, 0.7).translate(0.125, 0.385, 0.14));
+  return parts;
+}
+
+function crafter(): Geo[] {
+  const c = TRADE.crafter;
+  const parts = [...figure(COAT, P.hairGrey), ...creel(), ...scarf(c)];
+  // A tall, flat-topped workshop cap with a pale band.
+  parts.push(lathe([[0.16, 0.872], [0.152, 0.985], [0.168, 1.03], [0.15, 1.05], [0, 1.055]], 10, cloth(c), 'none'));
+  parts.push(torus(0.161, 0.022, 10, 5, cloth(P.cream)).translate(0, 0.88, 0));
+  // A long canvas apron with a bib, and a folding rule in its pocket.
+  parts.push(box(0.235, 0.3, 0.022, cloth(P.canvas, false)).translate(0, 0.41, 0.156));
+  parts.push(box(0.15, 0.13, 0.02, cloth(P.canvas, false)).translate(0, 0.585, 0.138));
+  parts.push(box(0.022, 0.1, 0.014, { c: P.woodLight, rough: 0.9 }).rotateZ(0.12).translate(0.04, 0.635, 0.152));
+  // Spectacles: two brass rings.
+  for (const sx of [-1, 1]) parts.push(torus(0.03, 0.006, 8, 4, BRASS).rotateX(X90).translate(sx * 0.056, 0.815, 0.146));
+  return parts;
+}
+
+function quarrier(): Geo[] {
+  const c = TRADE.quarrier;
+  const parts = [...figure(COAT, P.hairGrey), ...creel(), ...scarf(c)];
+  // Broad slouch hat: the widest thing anyone on the rock wears.
+  const hat = [
+    lathe([[0.285, 0.0], [0.29, 0.016], [0.14, 0.04]], 12, cloth(c, false), 'bottom'),
+    lathe([[0.15, 0.03], [0.14, 0.11], [0.09, 0.145], [0, 0.15]], 10, cloth(c)),
+    cyl(0.152, 0.152, 0.03, 10, LEATHER_D, true).translate(0, 0.05, 0),
+  ];
+  for (const g of hat) parts.push(g.rotateX(-0.1).translate(0, 0.9, -0.01));
+  // Moustache.
+  parts.push(box(0.13, 0.034, 0.03, { c: P.hairGrey, rough: 1 }).translate(0, 0.752, 0.14));
+  return parts;
+}
+
+function miner(): Geo[] {
+  const c = TRADE.miner;
+  const parts = [...figure(COAT, P.hair), ...creel(), ...scarf(c)];
+  // Round hard hat with a rim and a lantern on its brow.
+  const hard: Skin = { c, rough: 0.6, metal: 0.25, smooth: true };
+  parts.push(lathe([[0.17, 0.885], [0.17, 0.93], [0.14, 0.995], [0.08, 1.03], [0, 1.04]], 10, hard, 'none'));
+  parts.push(torus(0.172, 0.022, 10, 5, { c, rough: 0.6, metal: 0.25 }).translate(0, 0.885, 0));
+  parts.push(box(0.085, 0.09, 0.05, IRON).translate(0, 0.965, 0.158));
+  parts.push(box(0.06, 0.065, 0.02, { c: P.lamp, glow: 3.2, rough: 1 }).translate(0, 0.965, 0.186));
+  return parts;
+}
+
+function guard(): Geo[] {
+  const c = TRADE.guard;
+  // A blue surcoat over everything, a steel helm with a nose bar, and a crest from brow to nape.
+  const parts = [...figure({ c: [0x2f5a94, c], rough: 1, smooth: true }, P.hair)];
+  parts.push(torus(0.1, 0.04, 10, 6, cloth(P.cream)).scale(1, 0.8, 0.95).translate(0, 0.655, 0));
+  parts.push(lathe([[0.167, 0.88], [0.163, 0.94], [0.115, 1.02], [0.03, 1.065]], 10, { ...STEEL, smooth: true }));
+  parts.push(torus(0.167, 0.016, 10, 4, STEEL).translate(0, 0.882, 0));
+  parts.push(box(0.03, 0.13, 0.02, STEEL).translate(0, 0.845, 0.156));
+  const crest: [number, number][] = [];
+  for (let i = 0; i <= 6; i++) {
+    const a = (i / 6) * Math.PI;
+    crest.push([Math.cos(a) * 0.17, Math.sin(a) * 0.105]);
+  }
+  parts.push(prism(crest, 0.04, cloth(c, false)).rotateY(X90).translate(0, 0.985, -0.01));
+  // Cream cross-belt.
+  parts.push(box(0.05, 0.3, 0.02, cloth(P.cream, false)).rotateZ(0.6).translate(0, 0.5, 0.156));
+  return parts;
+}
+
+function archer(): Geo[] {
+  const c = TRADE.archer;
+  const parts = [...figure(COAT, P.hair)];
+  // Hood with a long point trailing behind, and a cape over the shoulders.
+  parts.push(ball(0.17, cloth(c), 10, 7).translate(0, 0.815, -0.036));
+  parts.push(tube([[0, 0.95, -0.06], [0, 1.0, -0.15], [0, 0.94, -0.26], [0, 0.83, -0.3]], (t) => 0.085 - t * 0.065, 7, cloth(c)));
+  parts.push(lathe([[0.225, 0.45], [0.205, 0.55], [0.16, 0.63], [0.095, 0.685]], 10, cloth(c), 'none').scale(1, 1, 0.9));
+  // Quiver across the back, fletchings showing.
+  const quiver = [
+    cyl(0.05, 0.042, 0.3, 7, LEATHER),
+    ...[-1, 0, 1].map((i) => box(0.012, 0.09, 0.04, cloth(P.cream, false)).translate(i * 0.025, 0.18, (i & 1) * 0.02 - 0.01)),
+  ];
+  for (const g of quiver) parts.push(g.rotateZ(0.45).translate(-0.045, 0.56, -0.2));
+  return parts;
+}
+
+const BODY: Record<Role, () => Geo[]> = { builder, woodcutter, forager, quarrier, miner, crafter, guard, archer };
+
+export function crewBody(role: Role): Geo {
+  return model(BODY[role](), { dist: 0.22, strength: 0.7, ground: null });
+}
+
+/** An arm hanging from the shoulder (the origin). */
+export function crewArm(): Geo {
+  return model(
+    [
+      ball(0.066, COAT, 7, 5),
+      cyl(0.056, 0.062, 0.2, 7, { ...COAT, smooth: true }).translate(0, -0.1, 0),
+      cyl(0.065, 0.065, 0.035, 7, LEATHER_D).translate(0, -0.205, 0),
+      ball(0.06, SKIN, 7, 5).translate(0, -0.27, 0),
+    ],
+    false,
+  );
+}
+
+/** A leg hanging from the hip (the origin), boot at the bottom. */
+export function crewLeg(): Geo {
+  return model(
+    [
+      cyl(0.07, 0.06, 0.22, 7, { c: 0x4a4038, rough: 1, smooth: true }).translate(0, -0.1, 0),
+      box(0.115, 0.09, 0.175, LEATHER_D, 0.02).translate(0, -0.255, 0.025),
+    ],
+    false,
+  );
+}
+
+// ---- what a hand holds ----------------------------------------------------------------------------
+// Modelled around the grip (the origin) with the working end out along +z; a blow lands on -y.
+
+const shaft = (len: number, r = 0.017): Geo => cyl(r, r, len, 6, HANDLE).rotateX(X90).translate(0, 0, len / 2 - 0.07);
+
+export const TOOL: Record<Role, () => Geo> = {
+  // Wooden mallet for setting blocks.
+  builder: () =>
+    model(
+      [
+        shaft(0.34),
+        cyl(0.062, 0.062, 0.16, 8, { c: P.wood, rough: 0.9, vary: 0.08 }).translate(0, 0, 0.27),
+        ...[-0.055, 0.055].map((y) => cyl(0.066, 0.066, 0.025, 8, IRON).translate(0, y, 0.27)),
+      ],
+      false,
+    ),
+  // Felling axe.
+  woodcutter: () =>
+    model(
+      [
+        shaft(0.44),
+        prism([[0.25, 0.035], [0.33, 0.035], [0.385, -0.15], [0.22, -0.15], [0.27, -0.04]].map(([z, y]) => [-z, y] as [number, number]).reverse(), 0.026, STEEL).rotateY(X90),
+      ],
+      false,
+    ),
+  // Sickle: a short handle and a blade that hooks round and down.
+  forager: () =>
+    model(
+      [
+        cyl(0.019, 0.019, 0.17, 6, HANDLE).rotateX(X90).translate(0, 0, 0.015),
+        tube([[0, 0.0, 0.1], [0, 0.085, 0.2], [0, 0.105, 0.32], [0, 0.04, 0.43], [0, -0.07, 0.45], [0, -0.16, 0.39]], (t) => 0.022 - t * 0.016, 5, STEEL).scale(0.34, 1, 1),
+      ],
+      false,
+    ),
+  // Hand saw: a broad blade tapering to the toe, teeth on the lower edge.
+  crafter: () =>
+    model(
+      [
+        box(0.032, 0.11, 0.075, HANDLE, 0.008).translate(0, -0.005, 0.01),
+        prism([[0.05, 0.05], [0.46, 0.012], [0.46, -0.025], [0.05, -0.085]].map(([z, y]) => [-z, y] as [number, number]).reverse(), 0.01, STEEL).rotateY(X90),
+        prism([[0.05, -0.075], [0.46, -0.018], [0.46, -0.032], [0.05, -0.092]].map(([z, y]) => [-z, y] as [number, number]).reverse(), 0.014, IRON).rotateY(X90),
+      ],
+      false,
+    ),
+  // Long sledgehammer.
+  quarrier: () => model([shaft(0.5, 0.019), box(0.1, 0.19, 0.1, IRON, 0.018).translate(0, 0, 0.4)], false),
+  // Pickaxe with a curved double point.
+  miner: () =>
+    model(
+      [
+        shaft(0.46),
+        tube([[0, 0.2, 0.3], [0, 0.1, 0.36], [0, 0, 0.375], [0, -0.1, 0.36], [0, -0.2, 0.3]], (t) => 0.008 + 0.026 * Math.sin(t * Math.PI), 5, IRON),
+      ],
+      false,
+    ),
+  // Short sword.
+  guard: () =>
+    model(
+      [
+        cyl(0.018, 0.018, 0.1, 6, LEATHER_D).rotateX(X90).translate(0, 0, -0.01),
+        ball(0.026, BRASS, 6, 4).translate(0, 0, -0.07),
+        box(0.028, 0.15, 0.028, BRASS).translate(0, 0, 0.05),
+        taper(box(0.014, 0.4, 0.056, STEEL), 0.4, 0.15).rotateX(X90).translate(0, 0, 0.265),
+      ],
+      false,
+    ),
+  // Bow, held at its middle: tips along z, belly on -y, string on +y.
+  archer: () =>
+    model(
+      [
+        tube([[0, 0.07, -0.3], [0, -0.025, -0.17], [0, -0.06, 0], [0, -0.025, 0.17], [0, 0.07, 0.3]], (t) => 0.009 + 0.011 * Math.sin(t * Math.PI), 5, HANDLE),
+        cyl(0.024, 0.024, 0.09, 6, LEATHER_D).rotateX(X90).translate(0, -0.06, 0),
+        tube([[0, 0.07, -0.3], [0, 0.07, 0.3]], 0.0045, 3, { c: P.cream, rough: 1 }, 1),
+      ],
+      false,
+    ),
+};
+
+/** The guard's round shield. Its back is at the origin and it faces +x. */
+export function shield(): Geo {
+  const c = TRADE.guard;
+  return model(
+    [
+      lathe([[0, 0.05], [0.1, 0.04], [0.19, 0.012], [0.19, -0.012], [0, -0.012]], 12, { c, rough: 0.8, smooth: false, vary: 0.05 }, 'none').rotateZ(-X90),
+      torus(0.19, 0.016, 12, 4, STEEL).rotateZ(-X90).translate(0.012, 0, 0),
+      lathe([[0.115, 0.036], [0.125, 0.04], [0.135, 0.034]], 12, cloth(P.cream, false), 'none').rotateZ(-X90).translate(0.004, 0, 0),
+      ball(0.05, BRASS, 8, 5).scale(0.7, 1, 1).translate(0.045, 0, 0),
+    ],
+    false,
+  );
+}
+
+// ---- what a basket holds --------------------------------------------------------------------------
+// Sitting on the basket's mouth (the origin). The view scales the height by how much is carried.
+
+export const LOAD = {
+  // Logs, as they come from the tree.
+  logs: (): Geo => {
+    const parts: Geo[] = [];
+    const spots: [number, number, number, number][] = [[-0.05, 0.02, 0.24, 0.12], [0.045, 0.03, 0.29, -0.1], [0.0, -0.045, 0.2, 0.04]];
+    for (const [x, z, h, lean] of spots) {
+      parts.push(cyl(0.04, 0.04, h, 6, { c: P.trunk, rough: 1, vary: 0.1 }, true).translate(0, h / 2 - 0.08, 0).rotateZ(lean).translate(x, 0, z));
+      parts.push(cyl(0.039, 0.039, 0.004, 6, { c: P.endGrain, rough: 1 }).translate(0, h - 0.08, 0).rotateZ(lean).translate(x, 0, z));
+    }
+    return model(parts, false);
+  },
+  // Sawn planks, standing on end: pale, flat and square where logs are dark and round.
+  wood: (): Geo => {
+    const parts: Geo[] = [];
+    const boards: [number, number, number, number][] = [[-0.045, -0.03, 0.3, 0.05], [0.0, 0.0, 0.34, -0.03], [0.045, 0.03, 0.27, 0.08], [0.01, 0.055, 0.22, -0.1]];
+    for (const [x, z, h, lean] of boards) {
+      parts.push(box(0.105, h, 0.026, { c: [P.woodLight, P.endGrain], rough: 0.9, vary: 0.1 }).translate(0, h / 2 - 0.08, 0).rotateZ(lean).translate(x, 0, z));
+    }
+    return model(parts, false);
+  },
+  stone: (): Geo =>
+    model(
+      [
+        ico(0.07, 0, { c: P.rock, rough: 1, vary: 0.14 }).scale(1.2, 0.8, 1).translate(-0.035, 0.0, 0.01),
+        ico(0.06, 0, { c: P.rockLight, rough: 1, vary: 0.14 }).translate(0.05, 0.005, -0.015),
+        ico(0.055, 0, { c: P.rock, rough: 1, vary: 0.14 }).translate(0.0, 0.065, 0.005),
+      ],
+      false,
+    ),
+  // Raw ore: rust-red lumps with a glint.
+  ore: (): Geo =>
+    model(
+      [
+        ico(0.068, 0, { c: P.ore, rough: 0.7, metal: 0.3, vary: 0.16 }).scale(1.15, 0.8, 1).translate(-0.03, 0.0, 0.0),
+        ico(0.058, 0, { c: P.ore, rough: 0.7, metal: 0.3, vary: 0.16 }).translate(0.05, 0.01, 0.01),
+        ico(0.03, 0, { c: P.oreGlint, rough: 0.4, metal: 0.6, glow: 0.5 }).translate(0.0, 0.06, 0.0),
+        ico(0.022, 0, { c: P.oreGlint, rough: 0.4, metal: 0.6, glow: 0.5 }).translate(-0.06, 0.045, 0.03),
+      ],
+      false,
+    ),
+  // Smelted iron: three short bars.
+  iron: (): Geo => {
+    const bar = (): Geo => taper(box(0.15, 0.045, 0.062, { c: P.iron, rough: 0.5, metal: 0.6, vary: 0.05 }, 0.006), 0.8);
+    return model([bar().translate(0, -0.02, -0.036), bar().translate(0, -0.02, 0.036), bar().rotateY(0.25).translate(0, 0.028, 0)], false);
+  },
+  // A coil of rope.
+  rope: (): Geo =>
+    model(
+      [0, 1, 2].map((i) => torus(0.082 - i * 0.004, 0.022, 9, 5, { c: i === 1 ? P.linen : P.rope, rough: 1 }).translate(0, -0.03 + i * 0.038, 0)),
+      false,
+    ),
+  // Brimstone: yellow crystals, bright even in a basket.
+  brim: (): Geo =>
+    model(
+      [
+        ico(0.066, 0, { c: P.brim, rough: 0.6, vary: 0.14, glow: 0.25 }).scale(1.1, 0.85, 1).translate(-0.03, 0.0, 0.01),
+        ico(0.056, 0, { c: P.brimLight, rough: 0.6, vary: 0.12, glow: 0.3 }).translate(0.05, 0.005, -0.02),
+        ico(0.05, 0, { c: P.brim, rough: 0.6, vary: 0.14, glow: 0.25 }).scale(0.8, 1.3, 0.8).translate(0.0, 0.07, 0.01),
+        ico(0.03, 0, { c: P.brimDark, rough: 0.7 }).translate(-0.065, 0.05, -0.03),
+      ],
+      false,
+    ),
+  // Loose earth, heaped.
+  earth: (): Geo =>
+    model(
+      [
+        ball(0.115, { c: [P.dirtDark, P.dirt], rough: 1, smooth: false, vary: 0.1 }, 7, 4).scale(1, 0.62, 0.86).translate(0, -0.02, 0),
+        ico(0.03, 0, { c: P.dirtDark, rough: 1 }).translate(0.05, 0.045, 0.02),
+        ico(0.022, 0, { c: P.rock, rough: 1 }).translate(-0.04, 0.05, -0.02),
+      ],
+      false,
+    ),
+  // A sheaf of flax, tied, flowers still on it.
+  flax: (): Geo => {
+    const parts: Geo[] = [];
+    const n = 9;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const r = i % 3 === 0 ? 0.012 : 0.034;
+      const top = 0.3 + ((i * 7) % 5) * 0.012;
+      const lx = Math.cos(a) * 0.035, lz = Math.sin(a) * 0.035;
+      parts.push(tube([[Math.cos(a) * r, -0.08, Math.sin(a) * r], [Math.cos(a) * r + lx, top, Math.sin(a) * r + lz]], 0.007, 3, { c: [P.flaxDark, P.flax], rough: 1 }, 1));
+      if (i % 2 === 0) parts.push(ico(0.02, 0, { c: P.flaxFlower, rough: 1 }).translate(Math.cos(a) * r + lx, top + 0.012, Math.sin(a) * r + lz));
+    }
+    parts.push(cyl(0.05, 0.05, 0.03, 7, { c: P.rope, rough: 1 }, true).translate(0, 0.06, 0));
+    return model(parts, false);
+  },
+  // The parts of a machine, crated up.
+  kit: (): Geo =>
+    model(
+      [
+        box(0.22, 0.2, 0.2, { c: P.woodLight, rough: 0.9, vary: 0.1 }, 0.012).translate(0, 0.05, 0),
+        box(0.228, 0.035, 0.208, { c: P.woodDark, rough: 0.9 }).translate(0, 0.11, 0),
+        box(0.228, 0.035, 0.208, { c: P.woodDark, rough: 0.9 }).translate(0, -0.01, 0),
+        cone(0.03, 0.09, 5, STEEL).rotateZ(0.5).translate(0.04, 0.19, 0),
+      ],
+      false,
+    ),
+};

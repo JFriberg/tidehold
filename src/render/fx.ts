@@ -1,0 +1,334 @@
+import * as THREE from 'three';
+import { UNITS, MAP } from '../sim/config';
+import type { Game } from '../sim/game';
+
+const P_VERT = /* glsl */ `
+attribute vec4 color;
+attribute float size;
+uniform float uScale;
+varying vec4 vColor;
+void main() {
+  vColor = color;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_PointSize = size * uScale / max(0.1, -mv.z);
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const P_FRAG = /* glsl */ `
+precision highp float;
+uniform vec3 uLight;
+varying vec4 vColor;
+void main() {
+  float d = length(gl_PointCoord - 0.5);
+  float a = smoothstep(0.5, 0.18, d) * vColor.a;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(vColor.rgb * uLight, a);
+}`;
+
+/** A pool of soft round sprites simulated on the CPU. */
+export class Particles {
+  readonly points: THREE.Points;
+  private readonly max: number;
+  private readonly pos: Float32Array;
+  private readonly col: Float32Array;
+  private readonly size: Float32Array;
+  private readonly vel: Float32Array;
+  private readonly life: Float32Array;
+  private readonly life0: Float32Array;
+  private readonly size0: Float32Array;
+  private readonly alpha0: Float32Array;
+  private readonly grav: Float32Array;
+  private readonly drag: Float32Array;
+  private readonly grow: Float32Array;
+  private next = 0;
+  private alive = 0;
+  private readonly material: THREE.ShaderMaterial;
+
+  constructor(max: number, additive: boolean) {
+    this.max = max;
+    this.pos = new Float32Array(max * 3);
+    this.col = new Float32Array(max * 4);
+    this.size = new Float32Array(max);
+    this.vel = new Float32Array(max * 3);
+    this.life = new Float32Array(max);
+    this.life0 = new Float32Array(max);
+    this.size0 = new Float32Array(max);
+    this.alpha0 = new Float32Array(max);
+    this.grav = new Float32Array(max);
+    this.drag = new Float32Array(max);
+    this.grow = new Float32Array(max);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('color', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('size', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: P_VERT,
+      fragmentShader: P_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      uniforms: { uScale: { value: 600 }, uLight: { value: new THREE.Vector3(1, 1, 1) } },
+    });
+    this.points = new THREE.Points(geo, this.material);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = additive ? 12 : 11;
+  }
+
+  setScale(viewportHeightPx: number, fovDeg: number): void {
+    this.material.uniforms.uScale.value = viewportHeightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+  }
+
+  setLight(r: number, g: number, b: number): void {
+    (this.material.uniforms.uLight.value as THREE.Vector3).set(r, g, b);
+  }
+
+  emit(
+    x: number, y: number, z: number, vx: number, vy: number, vz: number,
+    r: number, g: number, b: number, a: number, size: number, life: number, grav = 0, drag = 0, grow = 0,
+  ): void {
+    const i = this.next;
+    this.next = (this.next + 1) % this.max;
+    this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
+    this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
+    this.col[i * 4] = r; this.col[i * 4 + 1] = g; this.col[i * 4 + 2] = b; this.col[i * 4 + 3] = a;
+    this.size[i] = size; this.size0[i] = size; this.alpha0[i] = a;
+    this.life[i] = life; this.life0[i] = life;
+    this.grav[i] = grav; this.drag[i] = drag; this.grow[i] = grow;
+    this.alive = Math.max(this.alive, 1);
+  }
+
+  update(dt: number): void {
+    if (this.alive === 0) return;
+    let any = 0;
+    const { pos, vel, life, life0, col, size, size0, alpha0, grav, drag, grow } = this;
+    for (let i = 0; i < this.max; i++) {
+      if (life[i] <= 0) continue;
+      life[i] -= dt;
+      if (life[i] <= 0) {
+        col[i * 4 + 3] = 0;
+        size[i] = 0;
+        continue;
+      }
+      any++;
+      const k = Math.max(0, 1 - drag[i] * dt);
+      vel[i * 3] *= k; vel[i * 3 + 1] = vel[i * 3 + 1] * k - grav[i] * dt; vel[i * 3 + 2] *= k;
+      pos[i * 3] += vel[i * 3] * dt; pos[i * 3 + 1] += vel[i * 3 + 1] * dt; pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
+      const t = life[i] / life0[i];
+      col[i * 4 + 3] = alpha0[i] * Math.min(1, t * 2.2);
+      size[i] = size0[i] * (1 + grow[i] * (1 - t));
+    }
+    this.alive = any;
+    const geo = this.points.geometry;
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.color.needsUpdate = true;
+    geo.attributes.size.needsUpdate = true;
+  }
+}
+
+const rnd = (a: number): number => (Math.random() - 0.5) * 2 * a;
+
+/** Dust, chips, spray and sparks for the things that happen in the world. */
+export class Effects {
+  readonly soft = new Particles(2600, false);
+  readonly glow = new Particles(900, true);
+
+  update(dt: number, darkness: number): void {
+    const l = 1 - 0.72 * darkness;
+    this.soft.setLight(l, l * (1 + 0.08 * darkness), l * (1 + 0.3 * darkness));
+    this.soft.update(dt);
+    this.glow.update(dt);
+  }
+
+  dust(x: number, y: number, z: number, n: number, spread: number, size = 0.9, tone = 0.62): void {
+    for (let i = 0; i < n; i++) {
+      const v = 0.7 + Math.random() * 0.25;
+      this.soft.emit(x + rnd(spread), y + rnd(spread * 0.5), z + rnd(spread), rnd(1.2), 0.3 + Math.random() * 0.9, rnd(1.2), tone * v, tone * v * 0.96, tone * v * 0.88, 0.26, size * (0.6 + Math.random() * 0.6), 0.7 + Math.random() * 0.8, -0.2, 1.8, 1.3);
+    }
+  }
+
+  chips(x: number, y: number, z: number, n: number, r: number, g: number, b: number, speed = 3): void {
+    for (let i = 0; i < n; i++) {
+      this.soft.emit(x + rnd(0.2), y + rnd(0.2), z + rnd(0.2), rnd(speed), 1.5 + Math.random() * speed, rnd(speed), r, g, b, 1, 0.16 + Math.random() * 0.12, 0.5 + Math.random() * 0.4, 14, 0.4, 0);
+    }
+  }
+
+  spray(x: number, y: number, z: number, n: number, power: number): void {
+    for (let i = 0; i < n; i++) {
+      this.soft.emit(x + rnd(0.3), y, z + rnd(0.3), rnd(power * 0.6), 1.5 + Math.random() * power, rnd(power * 0.6), 0.86, 0.93, 1.0, 0.8, 0.22 + Math.random() * 0.2, 0.6 + Math.random() * 0.5, 12, 0.3, 0.6);
+    }
+  }
+
+  sparks(x: number, y: number, z: number, n: number, r: number, g: number, b: number, speed = 4): void {
+    for (let i = 0; i < n; i++) {
+      this.glow.emit(x, y, z, rnd(speed), Math.random() * speed, rnd(speed), r, g, b, 1, 0.14 + Math.random() * 0.1, 0.25 + Math.random() * 0.3, 9, 0.8, 0);
+    }
+  }
+
+  blast(x: number, y: number, z: number, radius: number): void {
+    for (let i = 0; i < 26; i++) {
+      this.glow.emit(x + rnd(0.5), y + rnd(0.4), z + rnd(0.5), rnd(radius * 2.2), Math.random() * radius * 2.4, rnd(radius * 2.2), 1.0, 0.55 + Math.random() * 0.3, 0.15, 0.9, 1.3 + Math.random() * 1.4, 0.3 + Math.random() * 0.35, -1, 3.2, 1.2);
+    }
+    for (let i = 0; i < 34; i++) {
+      const v = 0.18 + Math.random() * 0.2;
+      this.soft.emit(x + rnd(1), y + rnd(0.6), z + rnd(1), rnd(radius * 1.3), 1 + Math.random() * 3.2, rnd(radius * 1.3), v, v, v, 0.62, 1.5 + Math.random() * 1.6, 1.4 + Math.random() * 1.5, -0.9, 1.5, 1.8);
+    }
+    this.sparks(x, y, z, 28, 1.0, 0.75, 0.3, 9);
+  }
+
+  smoke(x: number, y: number, z: number, n: number): void {
+    for (let i = 0; i < n; i++) {
+      const v = 0.1 + Math.random() * 0.1;
+      this.soft.emit(x + rnd(0.2), y, z + rnd(0.2), rnd(0.3), 0.8 + Math.random() * 0.8, rnd(0.3), v, v, v * 1.2, 0.5, 0.5 + Math.random() * 0.4, 0.8 + Math.random() * 0.6, -0.4, 0.8, 1.5);
+    }
+  }
+}
+
+interface FloatText {
+  x: number; y: number; z: number;
+  s: string;
+  color: string;
+  t: number;
+}
+
+/** 2D drawing on top of the 3D view: health bars, floating numbers, the selection box, raid pointers. */
+export class Overlay {
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly texts: FloatText[] = [];
+  private readonly v = new THREE.Vector3();
+  private w = 1;
+  private h = 1;
+  private dpr = 1;
+  box: { x0: number; y0: number; x1: number; y1: number } | null = null;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext('2d')!;
+  }
+
+  resize(w: number, h: number): void {
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.w = w;
+    this.h = h;
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
+  }
+
+  text(x: number, y: number, z: number, s: string, color: string): void {
+    if (this.texts.length > 40) this.texts.shift();
+    this.texts.push({ x, y, z, s, color, t: 0 });
+  }
+
+  /** Project a world point to CSS pixels. Returns false when it is behind the camera. */
+  project(cam: THREE.Camera, x: number, y: number, z: number, out: { x: number; y: number }): boolean {
+    const v = this.v.set(x, y, z).project(cam);
+    out.x = (v.x * 0.5 + 0.5) * this.w;
+    out.y = (-v.y * 0.5 + 0.5) * this.h;
+    return v.z < 1 && v.z > -1;
+  }
+
+  draw(game: Game, cam: THREE.PerspectiveCamera, selected: ReadonlySet<number>, dt: number, time: number): void {
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.w, this.h);
+    const o = { x: 0, y: 0 };
+    const camPos = cam.position;
+
+    // Health bars over anyone who is hurt or selected.
+    for (const u of game.units) {
+      if (!u.alive || u.spawnT > 0.2) continue;
+      const hurt = u.hp < u.maxHp - 0.5;
+      const sel = selected.has(u.id);
+      if (!hurt && !sel) continue;
+      const def = UNITS[u.kind];
+      if (!this.project(cam, u.x, u.y + def.height + 0.38, u.z, o)) continue;
+      if (o.x < -40 || o.y < -40 || o.x > this.w + 40 || o.y > this.h + 40) continue;
+      const dist = Math.hypot(u.x - camPos.x, u.y - camPos.y, u.z - camPos.z);
+      const bw = Math.max(16, Math.min(46, (780 / dist) * (0.6 + def.radius)));
+      const bh = bw > 30 ? 4 : 3;
+      const f = Math.max(0, u.hp / u.maxHp);
+      ctx.fillStyle = 'rgba(8,12,16,0.72)';
+      ctx.fillRect(o.x - bw / 2 - 1, o.y - 1, bw + 2, bh + 2);
+      ctx.fillStyle = u.team === 0 ? (f > 0.5 ? '#7fc68a' : f > 0.25 ? '#f2b04a' : '#e2604a') : '#d0584a';
+      ctx.fillRect(o.x - bw / 2, o.y, bw * f, bh);
+    }
+
+    // Floating texts.
+    ctx.font = '600 13px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    for (let i = this.texts.length - 1; i >= 0; i--) {
+      const t = this.texts[i];
+      t.t += dt;
+      if (t.t > 1.3) {
+        this.texts.splice(i, 1);
+        continue;
+      }
+      if (!this.project(cam, t.x, t.y + t.t * 0.9, t.z, o)) continue;
+      ctx.globalAlpha = Math.min(1, (1.3 - t.t) * 2.5);
+      ctx.fillStyle = 'rgba(8,12,16,0.8)';
+      ctx.fillText(t.s, o.x + 1, o.y + 1);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.s, o.x, o.y);
+    }
+    ctx.globalAlpha = 1;
+
+    // Pointers to where the raid lands.
+    if (game.landing.length) {
+      const pulse = 0.6 + 0.4 * Math.sin(time * 4);
+      for (const col of game.landing) {
+        const wx = (col % MAP) + 0.5;
+        const wz = ((col / MAP) | 0) + 0.5;
+        const front = this.project(cam, wx, 5, wz, o);
+        const m = 46;
+        let px = o.x;
+        let py = o.y;
+        const on = front && px > m && py > m + 60 && px < this.w - m && py < this.h - m;
+        if (!on) {
+          // Clamp to the screen edge along the line from the centre.
+          let dx = px - this.w / 2;
+          let dy = py - this.h / 2;
+          if (!front) {
+            dx = -dx;
+            dy = -dy;
+          }
+          const k = Math.min((this.w / 2 - m) / Math.max(1, Math.abs(dx)), (this.h / 2 - m - 40) / Math.max(1, Math.abs(dy)));
+          px = this.w / 2 + dx * k;
+          py = this.h / 2 + dy * k;
+          const ang = Math.atan2(dy, dx);
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(ang);
+          ctx.globalAlpha = 0.55 + 0.45 * pulse;
+          ctx.fillStyle = '#e2604a';
+          ctx.beginPath();
+          ctx.moveTo(15, 0);
+          ctx.lineTo(-7, -10);
+          ctx.lineTo(-2, 0);
+          ctx.lineTo(-7, 10);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.globalAlpha = 0.6 + 0.4 * pulse;
+          ctx.fillStyle = '#e2604a';
+          ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+          ctx.fillText('LANDING', px, py - 8);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    // The selection box.
+    const b = this.box;
+    if (b) {
+      const x = Math.min(b.x0, b.x1);
+      const y = Math.min(b.y0, b.y1);
+      const w = Math.abs(b.x1 - b.x0);
+      const h = Math.abs(b.y1 - b.y0);
+      ctx.fillStyle = 'rgba(242,176,74,0.12)';
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = 'rgba(242,176,74,0.9)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+    }
+  }
+}

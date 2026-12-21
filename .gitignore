@@ -1,0 +1,7 @@
+node_modules
+dist
+.stable
+.DS_Store
+*.log
+.vite
+.claude/settings.local.json

@@ -1,0 +1,608 @@
+import {
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, BLOCKS, BT, idx, cellX, cellY, cellZ,
+} from './config';
+import { World } from './world';
+
+const LAYER = MAP * MAP;
+const DIRS8: ReadonlyArray<readonly [number, number]> = [
+  [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
+];
+
+class MinHeap {
+  private keys: number[] = [];
+  private vals: number[] = [];
+  get size(): number {
+    return this.keys.length;
+  }
+  clear(): void {
+    this.keys.length = 0;
+    this.vals.length = 0;
+  }
+  push(key: number, val: number): void {
+    const keys = this.keys;
+    const vals = this.vals;
+    let i = keys.length;
+    keys.push(key);
+    vals.push(val);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (keys[p] <= key) break;
+      keys[i] = keys[p];
+      vals[i] = vals[p];
+      i = p;
+    }
+    keys[i] = key;
+    vals[i] = val;
+  }
+  /** Pops the smallest entry; its key is left in `lastKey`. */
+  lastKey = 0;
+  pop(): number {
+    const keys = this.keys;
+    const vals = this.vals;
+    const top = vals[0];
+    this.lastKey = keys[0];
+    const key = keys.pop()!;
+    const val = vals.pop()!;
+    const n = keys.length;
+    if (n > 0) {
+      let i = 0;
+      for (;;) {
+        let c = i * 2 + 1;
+        if (c >= n) break;
+        if (c + 1 < n && keys[c + 1] < keys[c]) c++;
+        if (keys[c] >= key) break;
+        keys[i] = keys[c];
+        vals[i] = vals[c];
+        i = c;
+      }
+      keys[i] = key;
+      vals[i] = val;
+    }
+    return top;
+  }
+}
+
+export interface EnemyMove {
+  to: number;
+  /** 0 walk, 1 climb, 2 drop. */
+  kind: number;
+  /** Path cost of what has to be broken to get into `to` (0 = free). */
+  enter: number;
+}
+
+/**
+ * Where units can stand and how they get about.
+ *
+ * A unit "stands in" a cell (x, y, z): its feet are at height y, the cell below is solid ground
+ * or a block, and the cell itself and the one above are free.
+ *
+ * The crew gets up one cell at a time. On a flight of stairs that is a walk; anywhere else it is a
+ * jump, which costs time (more with a load). Down is easier: a hop for one cell, a drop for two.
+ * Raiders can also scale bare rock faces (slowly) and jump down any height, but never climb
+ * masonry - so walls have to be broken, while cliffs and ditches only slow them down.
+ */
+export class Nav {
+  private readonly g = new Float32Array(GRID_N);
+  private readonly parent = new Int32Array(GRID_N);
+  private readonly openStamp = new Uint32Array(GRID_N);
+  private readonly closedStamp = new Uint32Array(GRID_N);
+  private readonly goalStamp = new Uint32Array(GRID_N);
+  private gen = 0;
+  private readonly heap = new MinHeap();
+
+  /** Raiders' cost-to-beacon for every cell they could stand in (Infinity elsewhere). */
+  readonly eDist = new Float32Array(GRID_N).fill(Infinity);
+  eVersion = -1;
+
+  private dropCache: number[] = [];
+  private dropVersion = -1;
+
+  constructor(private readonly w: World) {}
+
+  // ---- standing -----------------------------------------------------------------------------
+
+  standable(x: number, y: number, z: number, enemy = false): boolean {
+    if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || y < 1 || y >= MAXY - 2) return false;
+    const w = this.w;
+    const c = z * MAP + x;
+    const H = w.terrain.h[c];
+    if (y < H) return false;
+    const i = idx(x, y, z);
+    if (y === H) {
+      if (H < (enemy ? SEA - 1 : SEA)) return false;
+      if (w.colBlocked[c]) return false;
+    } else if (!(w.flags[i - LAYER] & F_SUPPORT)) return false;
+    const mask = enemy ? F_SOLID_E : F_SOLID_P;
+    if (w.flags[i] & mask) return false;
+    if (w.flags[i + LAYER] & mask) return false;
+    return true;
+  }
+
+  standableCell(i: number, enemy = false): boolean {
+    return this.standable(cellX(i), cellY(i), cellZ(i), enemy);
+  }
+
+  // ---- stairs -------------------------------------------------------------------------------
+
+  /** Which way the stairs in a cell climb (index into DIR4X / DIR4Z), or -1 if there are none. */
+  stairAt(i: number): number {
+    const f = this.w.flags[i];
+    return f & F_STAIR ? f >> STAIR_SHIFT : -1;
+  }
+
+  /**
+   * Seen from a cell S with stairs: is going to or from the cell O a move along the flight?
+   * There are three: on at the foot, off at the top, and to the step below in the same flight.
+   */
+  private stairOK(sx: number, sy: number, sz: number, dir: number, ox: number, oy: number, oz: number, otherDir: number): boolean {
+    const fx = DIR4X[dir], fz = DIR4Z[dir];
+    const dx = ox - sx, dz = oz - sz, dy = oy - sy;
+    if (dx === -fx && dz === -fz) return dy === 0 || (dy === -1 && otherDir === dir);
+    return dx === fx && dz === fz && dy === 1;
+  }
+
+  /** Does the move between two neighbouring cells run along a flight of stairs? */
+  flightMove(a: number, b: number): boolean {
+    const sa = this.stairAt(a), sb = this.stairAt(b);
+    if (sa < 0 && sb < 0) return false;
+    const ax = cellX(a), ay = cellY(a), az = cellZ(a);
+    const bx = cellX(b), by = cellY(b), bz = cellZ(b);
+    return (sa < 0 || this.stairOK(ax, ay, az, sa, bx, by, bz, sb)) && (sb < 0 || this.stairOK(bx, by, bz, sb, ax, ay, az, sa));
+  }
+
+  /** Is the lower cell a step that leads up into the upper one? (For raiders, who use stairs but are not bound to them.) */
+  private stepsUp(lx: number, ly: number, lz: number, ux: number, uz: number): boolean {
+    const d = this.stairAt(idx(lx, ly, lz));
+    return d >= 0 && ux - lx === DIR4X[d] && uz - lz === DIR4Z[d];
+  }
+
+  /** Height of the feet of a unit standing at (x, z) in a cell: half-way up if it is on stairs. */
+  footY(cell: number, x: number, z: number): number {
+    const d = this.stairAt(cell);
+    const y = cellY(cell);
+    if (d < 0) return y;
+    const t = 0.5 + (x - cellX(cell) - 0.5) * DIR4X[d] + (z - cellZ(cell) - 0.5) * DIR4Z[d];
+    return y + (t < 0 ? 0 : t > 1 ? 1 : t);
+  }
+
+  // ---- how the crew gets from one cell to the next ---------------------------------------------
+
+  /** Can one of the crew go straight from cell a to the neighbouring cell b? */
+  canStep(a: number, b: number): boolean {
+    return this.stepCost(cellX(a), cellY(a), cellZ(a), cellX(b), cellY(b), cellZ(b)) >= 0;
+  }
+
+  /**
+   * What it costs one of the crew to go from cell A to the neighbouring cell B, in cells walked;
+   * -1 if it cannot be done. Level ground 1, stairs a little more, a jump up or a drop of two
+   * more than twice that - so paths go round by the stairs where there are any.
+   */
+  private stepCost(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const dy = by - ay;
+    if (dx > 1 || dx < -1 || dz > 1 || dz < -1 || (dx === 0 && dz === 0)) return -1;
+    if (!this.standable(bx, by, bz)) return -1;
+    const w = this.w;
+    const sa = this.stairAt(idx(ax, ay, az));
+    const sb = this.stairAt(idx(bx, by, bz));
+    if (sa >= 0 || sb >= 0) {
+      // Stairs are walked from end to end, never across.
+      if (sa >= 0 && !this.stairOK(ax, ay, az, sa, bx, by, bz, sb)) return -1;
+      if (sb >= 0 && !this.stairOK(bx, by, bz, sb, ax, ay, az, sa)) return -1;
+      if (dy === 1 && w.solid(ax, ay + 2, az, F_SOLID_P)) return -1;
+      if (dy === -1 && w.solid(bx, by + 2, bz, F_SOLID_P)) return -1;
+      return dy === 0 ? 1 : 1.08;
+    }
+    if (dx !== 0 && dz !== 0) {
+      if (dy !== 0) return -1;
+      return this.standable(ax + dx, ay, az) && this.standable(ax, ay, az + dz) ? 1.4142 : -1;
+    }
+    if (dy === 0) return 1;
+    if (dy === 1) return w.solid(ax, ay + 2, az, F_SOLID_P) ? -1 : 2.2;
+    if (dy === -1) return w.solid(bx, by + 2, bz, F_SOLID_P) ? -1 : 1.35;
+    if (dy === -2) return w.solid(bx, by + 2, bz, F_SOLID_P) || w.solid(bx, by + 3, bz, F_SOLID_P) ? -1 : 2.4;
+    return -1;
+  }
+
+  /**
+   * If the top cell of column (x, z) were dug away, could someone standing on what is left still
+   * walk home? Digging that would leave a hole with no way out is put off until there is one.
+   */
+  wayOutAfterDig(x: number, z: number): boolean {
+    const w = this.w;
+    const c = z * MAP + x;
+    const h = w.terrain.h;
+    const goals = this.dropCells();
+    if (goals.length === 0) return true;
+    const H = h[c] - 1;
+    if (H < 1) return false;
+    h[c] = H;
+    let ok = true;
+    if (this.standable(x, H, z)) {
+      const bc = w.beacon;
+      ok = this.findPath(idx(x, H, z), goals, 7000, bc.x + 1, bc.z + 1) !== null;
+    }
+    h[c] = H + 1;
+    return ok;
+  }
+
+  /** Nearest cell a unit could stand in, searching outward from (x, y, z). -1 if none within r. */
+  nearestStandable(x: number, y: number, z: number, r: number, enemy = false): number {
+    for (let d = 0; d <= r; d++) {
+      let best = -1;
+      let bestScore = 1e9;
+      for (let dz = -d; dz <= d; dz++) {
+        for (let dx = -d; dx <= d; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== d) continue;
+          for (let k = 0; k < 9; k++) {
+            const dy = k === 0 ? 0 : k & 1 ? -((k + 1) >> 1) : k >> 1;
+            const yy = y + dy;
+            if (!this.standable(x + dx, yy, z + dz, enemy)) continue;
+            const score = dx * dx + dz * dz + Math.abs(dy) * 0.6;
+            if (score < bestScore) {
+              bestScore = score;
+              best = idx(x + dx, yy, z + dz);
+            }
+            break;
+          }
+        }
+      }
+      if (best >= 0) return best;
+    }
+    return -1;
+  }
+
+  /** Cells from which a builder can work on block cell (bx, by, bz): next to it, feet within reach. */
+  reachCells(bx: number, by: number, bz: number): number[] {
+    const out: number[] = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dz === 0) continue;
+        for (let fy = by + 1; fy >= by - 2; fy--) {
+          if (this.standable(bx + dx, fy, bz + dz)) out.push(idx(bx + dx, fy, bz + dz));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Cells beside a column, about level with y (for working on a tree, a rock, a dig site). */
+  besideColumn(x: number, z: number, y: number, includeSelf = false): number[] {
+    const out: number[] = [];
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dz === 0 && !includeSelf) continue;
+        for (let fy = y + 1; fy >= y - 1; fy--) {
+          if (this.standable(x + dx, fy, z + dz)) out.push(idx(x + dx, fy, z + dz));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Cells around the beacon's foot (within `ring` columns of it). */
+  beaconCells(ring: number, enemy: boolean): number[] {
+    const b = this.w.beacon;
+    const out: number[] = [];
+    for (let z = b.z - ring; z <= b.z + 1 + ring; z++) {
+      for (let x = b.x - ring; x <= b.x + 1 + ring; x++) {
+        if (x >= b.x && x <= b.x + 1 && z >= b.z && z <= b.z + 1) continue;
+        for (let y = b.y + 2; y >= b.y - 2; y--) {
+          if (enemy ? this.potential(x, y, z) : this.standable(x, y, z)) out.push(idx(x, y, z));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Everywhere the crew can hand in or pick up materials: around the beacon and around depots. */
+  dropCells(): number[] {
+    const w = this.w;
+    if (this.dropVersion === w.navVersion) return this.dropCache;
+    this.dropVersion = w.navVersion;
+    const out = this.beaconCells(2, false);
+    for (const id of w.depots) {
+      const d = w.blocks[id]!;
+      for (const c of this.besideColumn(d.x, d.z, d.y)) out.push(c);
+    }
+    this.dropCache = out;
+    return out;
+  }
+
+  /** Is the straight line between two points free of terrain and masonry? */
+  los(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const dist = Math.hypot(dx, dy, dz);
+    const steps = Math.ceil(dist / 0.28);
+    const w = this.w;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (w.opaque(Math.floor(x0 + dx * t), Math.floor(y0 + dy * t), Math.floor(z0 + dz * t))) return false;
+    }
+    return true;
+  }
+
+  // ---- crew pathfinding (A*) ---------------------------------------------------------------
+
+  /**
+   * Shortest walk from `start` to the nearest of `goals`. Returns the cells to step through
+   * (without `start`), [] if already there, or null if there is no way within the search budget.
+   * With (aimX, aimZ) the search leans towards that point: quicker when the goals lie around it,
+   * and the walk it finds may then be a little longer than the shortest.
+   */
+  findPath(start: number, goals: readonly number[], maxExpand = 9000, aimX = -1, aimZ = -1): number[] | null {
+    if (goals.length === 0) return null;
+    const gen = ++this.gen;
+    const { g, parent, openStamp, closedStamp, goalStamp, heap } = this;
+    for (let i = 0; i < goals.length; i++) goalStamp[goals[i]] = gen;
+    if (goalStamp[start] === gen) return [];
+    const useH = goals.length <= 10;
+    const gx: number[] = [];
+    const gz: number[] = [];
+    if (useH) {
+      for (const c of goals) {
+        gx.push(cellX(c));
+        gz.push(cellZ(c));
+      }
+    }
+    const hfun = (x: number, z: number): number => {
+      if (aimX >= 0) {
+        const ddx = Math.abs(aimX - x);
+        const ddz = Math.abs(aimZ - z);
+        const v = (ddx > ddz ? ddx + ddz * 0.4142 : ddz + ddx * 0.4142) - 4;
+        return v > 0 ? v : 0;
+      }
+      if (!useH) return 0;
+      let best = 1e9;
+      for (let i = 0; i < gx.length; i++) {
+        const ddx = Math.abs(gx[i] - x);
+        const ddz = Math.abs(gz[i] - z);
+        const v = ddx > ddz ? ddx + ddz * 0.4142 : ddz + ddx * 0.4142;
+        if (v < best) best = v;
+      }
+      return best;
+    };
+    heap.clear();
+    g[start] = 0;
+    openStamp[start] = gen;
+    parent[start] = -1;
+    heap.push(hfun(cellX(start), cellZ(start)), start);
+    let expanded = 0;
+    while (heap.size > 0) {
+      const cur = heap.pop();
+      if (closedStamp[cur] === gen) continue;
+      closedStamp[cur] = gen;
+      if (goalStamp[cur] === gen) {
+        const path: number[] = [];
+        for (let c = cur; c !== start; c = parent[c]) path.push(c);
+        path.reverse();
+        return path;
+      }
+      if (++expanded > maxExpand) return null;
+      const cx = cellX(cur), cy = cellY(cur), cz = cellZ(cur);
+      const cg = g[cur];
+      for (let d = 0; d < 8; d++) {
+        const dx = DIRS8[d][0];
+        const dz = DIRS8[d][1];
+        const nx = cx + dx;
+        const nz = cz + dz;
+        const diag = d >= 4;
+        for (let k = 0; k < (diag ? 1 : 4); k++) {
+          const ny = k === 0 ? cy : k === 1 ? cy + 1 : k === 2 ? cy - 1 : cy - 2;
+          if (ny < 1) continue;
+          const cost = this.stepCost(cx, cy, cz, nx, ny, nz);
+          if (cost < 0) continue;
+          const n = idx(nx, ny, nz);
+          if (closedStamp[n] === gen) continue;
+          const ng = Math.fround(cg + cost);
+          if (openStamp[n] !== gen || ng < g[n]) {
+            g[n] = ng;
+            parent[n] = cur;
+            openStamp[n] = gen;
+            heap.push(ng + hfun(nx, nz), n);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  // ---- raiders: one shared cost field ------------------------------------------------------
+
+  /** Could a raider stand here if it first broke whatever blocks are in the way? */
+  potential(x: number, y: number, z: number): boolean {
+    if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || y < 1 || y >= MAXY - 2) return false;
+    const w = this.w;
+    const c = z * MAP + x;
+    const H = w.terrain.h[c];
+    if (y < H) return false;
+    if (y === H) {
+      if (H < SEA - 1) return false;
+      if (w.colBlocked[c]) return false;
+      return true;
+    }
+    return (w.flags[idx(x, y - 1, z)] & F_SUPPORT) !== 0;
+  }
+
+  /** Cost of breaking into a cell: the blocks standing where the raider's body would be. */
+  enterCost(x: number, y: number, z: number): number {
+    const w = this.w;
+    let cost = 0;
+    const i = idx(x, y, z);
+    if (w.flags[i] & F_SOLID_E) cost += BLOCKS[w.blocks[w.cellBlock[i]]!.type].breakCost;
+    if (w.flags[i + LAYER] & F_SOLID_E) cost += BLOCKS[w.blocks[w.cellBlock[i + LAYER]]!.type].breakCost;
+    return cost;
+  }
+
+  /** Cost for a raider to go from standing cell A to neighbouring standing cell B; -1 = cannot. */
+  private eMove(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
+    const w = this.w;
+    const dx = bx - ax;
+    const dz = bz - az;
+    const dy = by - ay;
+    if (dx !== 0 && dz !== 0) {
+      if (dy !== 0) return -1;
+      if (this.enterCost(bx, by, bz) > 0) return -1;
+      if (!this.standable(ax + dx, ay, az, true) || !this.standable(ax, ay, az + dz, true)) return -1;
+      return 1.4142;
+    }
+    if (dy === 0) return 1;
+    // A flight of stairs is as good a way up for a raider as for anyone.
+    if (dy === 1) return w.flags[idx(ax, ay + 2, az)] & F_SOLID_E ? -1 : this.stepsUp(ax, ay, az, bx, bz) ? 1.05 : 1.25;
+    if (dy === -1) return w.flags[idx(bx, by + 2, bz)] & F_SOLID_E ? -1 : this.stepsUp(bx, by, bz, ax, az) ? 1.05 : 1.25;
+    if (dy >= 2) {
+      if (dy > 9) return -1;
+      if (by !== w.terrain.h[bz * MAP + bx]) return -1; // only bare ground can be climbed
+      for (let y = ay + 2; y <= by + 1; y++) if (w.flags[idx(ax, y, az)] & F_SOLID_E) return -1;
+      return 1 + 2.4 * dy;
+    }
+    if (dy < -14) return -1;
+    for (let y = by + 2; y <= ay + 1; y++) if (w.flags[idx(bx, y, bz)] & F_SOLID_E) return -1;
+    return 1.6;
+  }
+
+  private eNodes: number[] = [];
+  /** Every height a raider could (potentially) stand at in one column. */
+  private columnNodes(x: number, z: number): number[] {
+    const out = this.eNodes;
+    out.length = 0;
+    if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) return out;
+    const w = this.w;
+    const c = z * MAP + x;
+    const H = w.terrain.h[c];
+    if (H >= SEA - 1 && !w.colBlocked[c] && H >= 1) out.push(H);
+    const top = w.colTop[c];
+    for (let y = H + 1; y <= top && y < MAXY - 2; y++) {
+      if (w.flags[idx(x, y - 1, z)] & F_SUPPORT) out.push(y);
+    }
+    return out;
+  }
+
+  /** Recompute the raiders' cost field from the beacon outward (reverse Dijkstra). */
+  buildEnemyField(): void {
+    const w = this.w;
+    const dist = this.eDist;
+    const heap = this.heap;
+    dist.fill(Infinity);
+    heap.clear();
+    this.eVersion = w.navVersion;
+    for (const gcell of this.beaconCells(1, true)) {
+      dist[gcell] = 0;
+      heap.push(0, gcell);
+    }
+    while (heap.size > 0) {
+      const b = heap.pop();
+      const d = heap.lastKey;
+      if (d > dist[b]) continue;
+      const bx = cellX(b), by = cellY(b), bz = cellZ(b);
+      const eb = this.enterCost(bx, by, bz);
+      for (let k = 0; k < 8; k++) {
+        const ax = bx - DIRS8[k][0];
+        const az = bz - DIRS8[k][1];
+        if (k >= 4) {
+          if (!this.potential(ax, by, az)) continue;
+          const c = this.eMove(ax, by, az, bx, by, bz);
+          if (c < 0) continue;
+          const a = idx(ax, by, az);
+          const nd = Math.fround(d + c + eb);
+          if (nd < dist[a]) {
+            dist[a] = nd;
+            heap.push(nd, a);
+          }
+          continue;
+        }
+        const ys = this.columnNodes(ax, az);
+        for (let n = 0; n < ys.length; n++) {
+          const ay = ys[n];
+          const c = this.eMove(ax, ay, az, bx, by, bz);
+          if (c < 0) continue;
+          const a = idx(ax, ay, az);
+          const nd = Math.fround(d + c + eb);
+          if (nd < dist[a]) {
+            dist[a] = nd;
+            heap.push(nd, a);
+          }
+        }
+      }
+    }
+  }
+
+  /** The best next step for a raider standing in cell a, following the cost field. */
+  enemyStep(a: number): EnemyMove | null {
+    const ax = cellX(a), ay = cellY(a), az = cellZ(a);
+    const dist = this.eDist;
+    let best = Infinity;
+    let out: EnemyMove | null = null;
+    for (let k = 0; k < 8; k++) {
+      const bx = ax + DIRS8[k][0];
+      const bz = az + DIRS8[k][1];
+      if (k >= 4) {
+        if (!this.potential(bx, ay, bz)) continue;
+        const c = this.eMove(ax, ay, az, bx, ay, bz);
+        if (c < 0) continue;
+        const b = idx(bx, ay, bz);
+        const total = dist[b] + c;
+        if (total < best) {
+          best = total;
+          out = { to: b, kind: 0, enter: 0 };
+        }
+        continue;
+      }
+      const ys = this.columnNodes(bx, bz);
+      for (let n = 0; n < ys.length; n++) {
+        const by = ys[n];
+        const c = this.eMove(ax, ay, az, bx, by, bz);
+        if (c < 0) continue;
+        const b = idx(bx, by, bz);
+        const enter = this.enterCost(bx, by, bz);
+        const total = dist[b] + c + enter;
+        if (total < best) {
+          best = total;
+          const dy = by - ay;
+          out = { to: b, kind: dy >= 2 ? 1 : dy <= -2 ? 2 : 0, enter };
+        }
+      }
+    }
+    return best < Infinity ? out : null;
+  }
+
+  /**
+   * A raider chasing a unit: the free neighbouring cell that brings it closest to (tx, ty, tz).
+   * Returns -1 when no step gets it any closer.
+   */
+  chaseStep(a: number, tx: number, ty: number, tz: number): number {
+    const ax = cellX(a), ay = cellY(a), az = cellZ(a);
+    const cur = Math.hypot(ax + 0.5 - tx, az + 0.5 - tz) + Math.abs(ay - ty) * 0.5;
+    let best = cur - 0.05;
+    let out = -1;
+    for (let k = 0; k < 8; k++) {
+      const bx = ax + DIRS8[k][0];
+      const bz = az + DIRS8[k][1];
+      for (let dy = -1; dy <= 1; dy++) {
+        const by = ay + dy;
+        if (k >= 4 && dy !== 0) continue;
+        if (!this.standable(bx, by, bz, true)) continue;
+        if (this.eMove(ax, ay, az, bx, by, bz) < 0) continue;
+        const dd = Math.hypot(bx + 0.5 - tx, bz + 0.5 - tz) + Math.abs(by - ty) * 0.5;
+        if (dd < best) {
+          best = dd;
+          out = idx(bx, by, bz);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The block a raider has to break next to get into cell b (lowest first), if any. */
+  blockerOf(b: number): number {
+    const w = this.w;
+    if (w.flags[b] & F_SOLID_E) return w.cellBlock[b];
+    if (w.flags[b + LAYER] & F_SOLID_E) return w.cellBlock[b + LAYER];
+    return 0;
+  }
+}
+
+export { BT };

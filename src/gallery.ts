@@ -1,0 +1,390 @@
+// Model gallery: every model under the game's own sky, light and post-processing, so it can be
+// looked at close, from the distance it is played at, from far away, and at night.
+// A development page (gallery.html); the game does not load it.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { MAP } from './sim/config';
+import type { Game } from './sim/game';
+import { Stage } from './render/stage';
+import { type Geo, modelMaterial, setArtFrame } from './art/kit';
+import { P } from './art/palette';
+import * as build from './art/build';
+import { BT } from './sim/config';
+import { beaconObject, deviceObject } from './art/machines';
+import * as nature from './art/nature';
+import { LOAD } from './art/folk';
+import { ROLES, UNITS, type ResKind, type Role, type UnitKind } from './sim/config';
+import { type Unit, makeUnit } from './sim/units';
+import { UnitsView } from './render/unitsView';
+
+const canvas = document.getElementById('scene') as HTMLCanvasElement;
+const stage = new Stage(canvas);
+stage.resize(true);
+window.addEventListener('resize', () => stage.resize());
+
+// The stage wants a game for its clock and its water; this is the little it reads.
+const GROUND = 10;
+const clock = { phase: 0.35, darkness: 0 };
+const fake = {
+  get phase() { return clock.phase; },
+  get darkness() { return clock.darkness; },
+  waterLevel: 2.55,
+  terrain: { version: 1, h: new Uint8Array(MAP * MAP).fill(GROUND) },
+} as unknown as Game;
+
+const root = new THREE.Group();
+root.position.set(MAP / 2, GROUND, MAP / 2);
+stage.scene.add(root);
+
+const groundMat = new THREE.MeshStandardMaterial({ color: P.grass, roughness: 0.96 });
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), groundMat);
+ground.receiveShadow = true;
+root.add(ground);
+
+const mat = modelMaterial();
+const show = new THREE.Group();
+root.add(show);
+
+function put(g: Geo, x: number, y: number, z: number, ry = 0, s = 1): THREE.Mesh {
+  const m = new THREE.Mesh(g, mat);
+  m.position.set(x, y, z);
+  m.rotation.y = ry;
+  m.scale.setScalar(s);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  show.add(m);
+  return m;
+}
+
+interface Scene {
+  build(): void;
+  /** Camera: target x, y, z, then distance. */
+  view: [number, number, number, number];
+}
+
+const scenes: Record<string, Scene> = {
+  blocks: {
+    view: [0, 1, 0, 9],
+    build() {
+      const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+      const broken = [1, 2].map((l) => build.stoneBroken(l));
+      const timber = [0, 1].map((l) => build.timberBlock(l));
+      // One of each, in a row.
+      [...stone, ...broken, ...timber].forEach((g, i) => put(g, -6 + i * 1.6, 0.5, 3));
+      // A stone wall, four high.
+      let k = 7;
+      for (let x = -5; x < 0; x++) {
+        for (let y = 0; y < 4; y++) {
+          k = (k * 73 + 11) % 101;
+          const g = y === 1 && x === -3 ? broken[0] : y === 0 && x === -1 ? broken[1] : stone[k % 3];
+          const m = put(g, x + 0.5, y + 0.5, -1.5, (k % 4) * (Math.PI / 2));
+          m.userData.tone = 0.93 + (k % 15) / 100;
+        }
+      }
+      // A timber platform on posts.
+      for (let x = 1; x < 5; x++) {
+        for (let z = -3; z < -1; z++) put(timber[0], x + 0.5, 2.5, z + 0.5, ((x + z) & 1) * (Math.PI / 2));
+        put(timber[(x & 1) === 0 ? 0 : 1], x + 0.5, 0.5, -2.5);
+        put(timber[0], x + 0.5, 1.5, -2.5, Math.PI / 2);
+      }
+      // A gate in a short wall.
+      for (const x of [6, 8]) for (let y = 0; y < 3; y++) put(stone[(x + y) % 3], x + 0.5, y + 0.5, -1.5);
+      put(stone[1], 7.5, 2.5, -1.5);
+      put(build.gateFrame(false), 7.5, 0.5, -1.5);
+      put(build.gateFrame(true), 7.5, 1.5, -1.5);
+      for (const [upper, y] of [[false, 0.5], [true, 1.5]] as const) {
+        const leaf = build.gateLeaf(upper);
+        put(leaf, 7.5 - 0.33, y, -1.5, -0.5);
+        put(leaf, 7.5 + 0.33, y, -1.5, Math.PI + 0.5);
+      }
+    },
+  },
+  stairs: {
+    view: [0, 1.4, 0, 9],
+    build() {
+      const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+      const flight = [build.stairsBlock(0), build.stairsBlock(1)];
+      // One of each, alone.
+      put(flight[0], -5, 0.5, 3);
+      put(flight[1], -3.4, 0.5, 3);
+      // A staircase of four flights up to a wall walk, stone under every flight.
+      for (let i = 0; i < 4; i++) {
+        put(flight[i === 2 ? 1 : 0], -3.5 + i, i + 0.5, 0.5);
+        for (let y = 0; y < i; y++) put(stone[(i + y) % 3], -3.5 + i, y + 0.5, 0.5, ((i + y) & 3) * (Math.PI / 2));
+      }
+      for (let x = 0; x < 5; x++) for (let y = 0; y < 4; y++) put(stone[(x + y) % 3], 0.5 + x, y + 0.5, 0.5, ((x * 3 + y) & 3) * (Math.PI / 2));
+      // The same thing without stairs: a block to jump onto, and another.
+      put(stone[0], -3.5, 0.5, -3.5);
+      put(stone[1], -2.5, 0.5, -3.5);
+      put(stone[2], -2.5, 1.5, -3.5);
+      // A flight turned each of the four ways, as the placing tool can set it.
+      for (let d = 0; d < 4; d++) put(flight[0], 3 + d * 1.4, 0.5, 3.5, -d * (Math.PI / 2));
+      unit('worker', 'builder', -4.6, 0.5, Math.PI / 2);
+      unit('worker', 'archer', 2.5, 0.5, 0).y = GROUND + 4;
+    },
+  },
+};
+
+function add(o: THREE.Object3D, x: number, y: number, z: number, ry = 0): THREE.Object3D {
+  o.position.set(x, y, z);
+  o.rotation.y = ry;
+  show.add(o);
+  return o;
+}
+
+scenes.machines = {
+  view: [0, 0.6, 0, 7],
+  build() {
+    const types = [BT.Depot, BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier];
+    types.forEach((t, i) => add(deviceObject(t), -3.75 + i * 1.5, 0, 0));
+    // Each again on a stone block, where most of them will stand.
+    const stone = build.stoneBlock(0);
+    types.forEach((t, i) => {
+      put(stone, -3.75 + i * 1.5, 0.5, -2.5);
+      add(deviceObject(t), -3.75 + i * 1.5, 1, -2.5, 0.6);
+    });
+  },
+};
+
+scenes.workshops = {
+  view: [0, 0.6, 0, 6.5],
+  build() {
+    const types = [BT.Sawhorse, BT.Loom, BT.Furnace, BT.Ward, BT.Brazier];
+    types.forEach((t, i) => add(deviceObject(t), -3.2 + i * 1.6, 0, 0));
+    // Seen from behind and from the side, and someone for scale.
+    types.forEach((t, i) => add(deviceObject(t), -3.2 + i * 1.6, 0, -2.4, Math.PI));
+    types.forEach((t, i) => add(deviceObject(t), -3.2 + i * 1.6, 0, -4.8, Math.PI / 2));
+    unit('worker', 'crafter', -3.2, 1.0, Math.PI);
+    unit('worker', 'crafter', -1.6, 1.0, Math.PI);
+    unit('worker', 'crafter', 0, 1.0, Math.PI);
+  },
+};
+
+scenes.ground = {
+  view: [0, 0.5, 0, 6.5],
+  build() {
+    // What grows, and what shows where a lode lies.
+    [0, 1, 2].forEach((v) => put(nature.flaxPlant(v), -3.6 + v * 1.1, 0, 0, v));
+    put(nature.vent(), 0.4, 0, 0);
+    put(nature.oreRock(), 2.2, 0, 0);
+    put(nature.rock(0), 3.9, 0, 0);
+    // A lode laid open: lumps lying flat.
+    put(nature.oreLumps(), 2.2, 0, 1.8);
+    put(nature.brimCrystals(), 0.4, 0, 1.8);
+    put(nature.tuft(0), -3.4, 0, 1.6);
+    put(nature.tuft(1), -2.4, 0, 1.8);
+    put(nature.pine(0), -5.6, 0, -2.2);
+    // Every basket load, enlarged three times and set on a block each.
+    const stone = build.stoneBlock(0);
+    (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'stone', 'earth'] as ResKind[]).forEach((k, i) => {
+      put(stone, -4.4 + i * 1.1, 0.5, -2.6);
+      put(LOAD[k](), -4.4 + i * 1.1, 1.24, -2.6, 0, 3);
+    });
+    unit('worker', 'forager', -1.4, 0.6, Math.PI);
+    unit('worker', 'miner', 1.3, 0.8, Math.PI);
+  },
+};
+
+scenes.beacon = {
+  view: [0, 3, 0, 14],
+  build() {
+    add(beaconObject(), 0, 0, 0);
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    for (let i = -4; i <= 4; i++) for (let y = 0; y < 3; y++) put(stone[(i + y + 9) % 3], i + 0.5, y + 0.5, -4.5);
+  },
+};
+
+// Figures are drawn by the game's own unit view, from stand-in units that this page moves about.
+const folk: Unit[] = [];
+// The craft pose asks which workshop a figure stands at: three stand-in blocks, one of each.
+const shops: Record<number, { type: BT }> = { [-1]: { type: BT.Sawhorse }, [-2]: { type: BT.Loom }, [-3]: { type: BT.Furnace } };
+const cast = { units: folk, byId: new Map<number, Unit>(), world: { blocks: shops } };
+const unitsView = new UnitsView(cast as unknown as Game);
+stage.scene.add(unitsView.group);
+let pose = 'idle';
+
+function unit(kind: UnitKind, role: Role, x: number, z: number, yaw = 0): Unit {
+  const u = makeUnit(kind, kind === 'worker' ? 0 : 1, 0, Math.random);
+  u.role = role;
+  u.x = root.position.x + x;
+  u.y = GROUND;
+  u.z = root.position.z + z;
+  u.yaw = yaw;
+  folk.push(u);
+  cast.byId.set(u.id, u);
+  return u;
+}
+
+const TRADES: readonly Role[] = ROLES;
+
+scenes.crew = {
+  view: [0, 0.55, 0, 5],
+  build() {
+    TRADES.forEach((r, i) => unit('worker', r, -3.15 + i * 0.9, 0));
+    // The same eight seen from behind and from the side, and a block for scale.
+    TRADES.forEach((r, i) => unit('worker', r, -3.15 + i * 0.9, -1.6, Math.PI));
+    TRADES.forEach((r, i) => unit('worker', r, -3.15 + i * 0.9, -3.2, Math.PI / 2));
+    put(build.stoneBlock(0), 4.4, 0.5, 0);
+    put(build.timberBlock(0), -4.4, 0.5, 0);
+  },
+};
+
+scenes.raiders = {
+  view: [0, 1, 0, 8],
+  build() {
+    unit('scuttler', 'builder', -3.2, 0.4);
+    unit('scuttler', 'builder', -2.4, -0.5, 0.7);
+    unit('lobber', 'builder', -1.2, 0);
+    unit('breaker', 'builder', 0.4, 0);
+    unit('maw', 'builder', 3, 0);
+    unit('worker', 'guard', 1.5, 1.2, Math.PI);
+    unit('worker', 'builder', -2, 1.4, Math.PI);
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    for (let i = -5; i <= 5; i++) for (let y = 0; y < 3; y++) put(stone[(i + y + 9) % 3], i + 0.5, y + 0.5, -2.5);
+  },
+};
+
+function act(dt: number): void {
+  folk.forEach((u, i) => {
+    u.seg = null;
+    u.rag = false;
+    u.work = pose === 'work' ? u.work + dt : 0;
+    u.target = 0;
+    u.carryN = 0;
+    u.kit = 0;
+    u.swing = Math.max(0, u.swing - dt);
+    u.hurt = Math.max(0, u.hurt - dt);
+    u.task = null;
+    if (pose === 'walk') u.seg = { kind: 0 } as never;
+    else if (pose === 'climb') u.seg = { kind: 1 } as never;
+    else if (pose === 'jump') {
+      // The jump over and over, slowed to a third so it can be looked at.
+      const k = ((stage.time * 0.33 + i * 0.07) % 1.4) / 1.0;
+      if (k < 1) u.seg = { kind: 3, t: k, dur: 1 } as never;
+    } else if (pose === 'craft') {
+      u.work += dt;
+      u.task = { t: 'craft', block: -1 - (i % 3), phase: 1, timer: 0 };
+    } else if (pose === 'cut') {
+      u.work += dt;
+      u.task = { t: 'gather', node: 0, phase: 1, timer: 0 };
+    }
+    else if (pose === 'fight' || (pose === 'work' && u.team === 1)) {
+      u.target = 1;
+      u.cd -= dt;
+      if (u.cd <= 0) {
+        u.swing = 0.3;
+        u.cd = UNITS[u.kind].cd;
+      }
+    } else if (pose === 'rag') {
+      u.rag = true;
+      u.qx = Math.SQRT1_2;
+      u.qy = 0;
+      u.qz = 0;
+      u.qw = Math.SQRT1_2;
+    } else if (pose === 'carry') {
+      u.carry = (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'stone', 'earth'] as const)[i % 9];
+      u.carryN = 1 + (i % 3);
+      if (i % 12 === 11) u.kit = BT.Ballista;
+    }
+  });
+}
+
+const orbit = new OrbitControls(stage.camera, canvas);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI * 0.49;
+
+const info = document.getElementById('info')!;
+let current = '';
+
+function open(name: string): void {
+  const sc = scenes[name];
+  if (!sc) return;
+  current = name;
+  show.clear();
+  folk.length = 0;
+  cast.byId.clear();
+  const t0 = performance.now();
+  sc.build();
+  const ms = performance.now() - t0;
+  let tris = 0;
+  show.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh) tris += m.geometry.getAttribute('position').count / 3;
+  });
+  info.textContent = `${name}: ${show.children.length} pieces, ${tris} triangles, built in ${ms.toFixed(0)} ms`;
+  cam(35, 32, sc.view[3], sc.view[0], sc.view[1], sc.view[2]);
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#bar button[data-scene]')) b.classList.toggle('on', b.dataset.scene === name);
+}
+
+/** Point the camera: yaw and pitch in degrees, distance, and what to look at. */
+function cam(yaw: number, pitch: number, dist: number, x = orbit.target.x - root.position.x, y = orbit.target.y - root.position.y, z = orbit.target.z - root.position.z): void {
+  const ya = (yaw * Math.PI) / 180, pa = (pitch * Math.PI) / 180;
+  orbit.target.set(root.position.x + x, root.position.y + y, root.position.z + z);
+  stage.camera.position.set(
+    orbit.target.x + Math.sin(ya) * Math.cos(pa) * dist,
+    orbit.target.y + Math.sin(pa) * dist,
+    orbit.target.z + Math.cos(ya) * Math.cos(pa) * dist,
+  );
+  orbit.update();
+}
+
+/** Time of day: 0..1 is dawn to dusk, 1..2 the night. */
+function tod(phase: number): void {
+  clock.phase = phase;
+  clock.darkness = THREE.MathUtils.smoothstep(phase, 0.93, 1.06) * (1 - THREE.MathUtils.smoothstep(phase, 1.9, 2));
+}
+
+const bar = document.getElementById('bar')!;
+for (const name of Object.keys(scenes)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.dataset.scene = name;
+  b.addEventListener('click', () => open(name));
+  bar.appendChild(b);
+}
+for (const name of ['idle', 'walk', 'jump', 'work', 'craft', 'cut', 'fight', 'climb', 'carry', 'rag']) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.addEventListener('click', () => (pose = name));
+  bar.appendChild(b);
+}
+for (const [label, phase] of [['day', 0.35], ['dusk', 0.93], ['night', 1.4]] as const) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.addEventListener('click', () => tod(phase));
+  bar.appendChild(b);
+}
+
+let last = performance.now();
+function frame(now: number): void {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  orbit.update();
+  stage.setFocus(orbit.target, stage.camera.position.distanceTo(orbit.target));
+  stage.updateEnvironment(fake, dt);
+  setArtFrame(stage.time, 1 + 0.8 * clock.darkness);
+  const tt = stage.time;
+  act(dt);
+  unitsView.update(tt, new Set<number>(), 0);
+  show.traverse((o) => {
+    if (o.name === 'turret') o.rotation.y = Math.sin(tt * 0.5) * 0.9;
+    else if (o.name === 'arm') o.rotation.x = -0.3 + 2.05 * Math.max(0, Math.sin(tt * 0.8)) ** 6;
+    else if (o.name === 'flame') {
+      const f = 0.9 + 0.2 * Math.sin(tt * 11) + 0.1 * Math.sin(tt * 23);
+      o.scale.set(f, 0.85 + 0.3 * Math.sin(tt * 9) ** 2, f);
+      o.rotation.y = tt * 2;
+    } else if (o.name === 'beams') {
+      o.rotation.y = tt * 0.5;
+      ((o as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.1 * clock.darkness;
+    } else if (o.name === 'saw') o.position.x = Math.sin(tt * 9.5) * 0.15;
+    else if (o.name === 'beater') o.position.y = 0.56 + Math.abs(Math.sin(tt * 5.2)) * 0.22;
+    else if (o.name === 'bellows') o.position.y = 0.27 + 0.035 * (1 + Math.sin(tt * 6.5));
+    else if (o.name === 'light') o.scale.setScalar(0.92 + 0.08 * Math.sin(tt * 2.4));
+  });
+  stage.render(dt);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+(window as unknown as Record<string, unknown>).gallery = { open, cam, tod, stage, folk, setPose: (p: string) => (pose = p), scenes: Object.keys(scenes), get current() { return current; } };
+open(new URLSearchParams(location.search).get('scene') ?? 'blocks');

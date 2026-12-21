@@ -1,0 +1,190 @@
+import { BEACON_DMG, BT, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
+import type { Game } from './game';
+import { PK_TAR } from './game';
+import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, type Unit } from './units';
+
+const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+
+/** A lobber throws a ball of tar in a high arc. */
+function lob(g: Game, e: Unit, tx: number, ty: number, tz: number): void {
+  const def = UNITS.lobber;
+  const dist = Math.hypot(tx - e.x, tz - e.z);
+  const T = clamp(dist / 6.5, 1.0, 2.3);
+  e.cd = def.cd * (0.85 + g.rand() * 0.3);
+  e.swing = 0.45;
+  g.shoot(PK_TAR, 1, e.x, e.y + 1.1, e.z, tx, ty, tz, T, def.dmg, 0, 1.8);
+  g.world.ev({ t: 'fire', x: e.x, y: e.y + 1, z: e.z, kind: 'lob' });
+}
+
+/** Things that happen when a raider steps into a new cell: traps. */
+function onArrive(g: Game, e: Unit): void {
+  const w = g.world;
+  const x = cellX(e.cell), y = cellY(e.cell), z = cellZ(e.cell);
+  const here = w.blockAt(x, y, z);
+  if (here && here.built && here.type === BT.Spikes) {
+    g.hurt(e, SPIKES.dmg);
+    here.uses++;
+    w.ev({ t: 'spikes', x: x + 0.5, y: y + 0.2, z: z + 0.5 });
+    if (here.uses >= SPIKES.uses) w.removeBlock(here, 'debris', 0, 2, 0);
+  }
+  if (w.devices.size === 0) return;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const b = w.blockAt(x + dx, y + dy, z + dz);
+        if (b && b.built && b.type === BT.Keg) g.damageBlock(b, 999);
+      }
+    }
+  }
+}
+
+export function tickRaider(g: Game, e: Unit, dt: number): void {
+  const def = UNITS[e.kind];
+  const w = g.world;
+  const nav = g.nav;
+  e.cd -= dt;
+
+  if (e.burn) {
+    // Daylight: what is left of the raid withers away.
+    e.hp -= e.maxHp * 0.3 * dt;
+    if (e.hp <= 0) {
+      g.kill(e);
+      return;
+    }
+  }
+
+  if (e.seg) {
+    if (advanceSeg(e, dt)) onArrive(g, e);
+    return;
+  }
+  e.vx = 0;
+  e.vz = 0;
+  // A ward's light makes everything but the maw drag its feet.
+  const pace = e.slow > 0 ? WARD.slow : 1;
+
+  // Breaking through something.
+  if (e.breakId) {
+    const b = w.blocks[e.breakId];
+    if (!b || !b.built) e.breakId = 0;
+    else {
+      faceTo(e, b.x + 0.5, b.z + 0.5, dt);
+      if (e.cd <= 0) {
+        if (e.kind === 'lobber') lob(g, e, b.x + 0.5, b.y + 0.5, b.z + 0.5);
+        else {
+          e.cd = def.cd;
+          e.swing = 0.3;
+          const dx = b.x + 0.5 - e.x;
+          const dz = b.z + 0.5 - e.z;
+          const inv = 1 / Math.max(0.3, Math.hypot(dx, dz));
+          const k = e.kind === 'breaker' ? 5.5 : e.kind === 'maw' ? 9 : 1.5;
+          w.ev({ t: 'melee', x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5, a: 1, n: 1 });
+          g.damageBlock(b, def.blockDmg, dx * inv * k, 1, dz * inv * k, true);
+        }
+      }
+      return;
+    }
+  }
+
+  // Crew nearby?
+  e.think -= dt;
+  if (e.think <= 0) {
+    e.think = 0.33 + g.rand() * 0.15;
+    const lobber = e.kind === 'lobber';
+    const t = g.nearest(0, e.x, e.y, e.z, lobber ? LOBBER.crew : e.kind === 'maw' ? 3.2 : 4.8, lobber ? 9 : 1.7);
+    e.target = t && !t.rag ? t.id : 0;
+    if (lobber) {
+      // Lobbers go for war machines and wards first.
+      e.station = 0;
+      let bd = LOBBER.machine * LOBBER.machine;
+      for (const id of w.devices) {
+        const b = w.blocks[id]!;
+        if (b.type !== BT.Ballista && b.type !== BT.Catapult && b.type !== BT.Ward) continue;
+        const d2 = (b.x + 0.5 - e.x) ** 2 + (b.z + 0.5 - e.z) ** 2;
+        if (d2 < bd && d2 > 4) {
+          bd = d2;
+          e.station = id;
+        }
+      }
+    }
+  }
+
+  if (e.kind === 'lobber') {
+    const machine = e.station > 0 ? w.blocks[e.station] : undefined;
+    if (machine && machine.built) {
+      faceTo(e, machine.x + 0.5, machine.z + 0.5, dt);
+      if (e.cd <= 0) lob(g, e, machine.x + 0.5, machine.y + 0.5, machine.z + 0.5);
+      return;
+    }
+    const tgt = e.target ? g.byId.get(e.target) : undefined;
+    if (tgt && tgt.alive) {
+      const d = Math.hypot(tgt.x - e.x, tgt.z - e.z);
+      if (d > 2.2) {
+        faceTo(e, tgt.x, tgt.z, dt);
+        if (e.cd <= 0) lob(g, e, tgt.x + tgt.vx, tgt.y + 0.3, tgt.z + tgt.vz);
+        return;
+      }
+    }
+    const bc = w.beacon;
+    const bd = Math.hypot(bc.x + 1 - e.x, bc.z + 1 - e.z);
+    if (bd <= LOBBER.beacon) {
+      faceTo(e, bc.x + 1, bc.z + 1, dt);
+      if (e.cd <= 0) lob(g, e, bc.x + 1, bc.y + 1.5, bc.z + 1);
+      return;
+    }
+  } else {
+    const tgt = e.target ? g.byId.get(e.target) : undefined;
+    if (tgt && tgt.alive && !tgt.rag) {
+      const dx = tgt.x - e.x;
+      const dz = tgt.z - e.z;
+      const flat = Math.hypot(dx, dz);
+      const dy = tgt.y - e.y;
+      const reach = 0.95 + def.radius + UNITS[tgt.kind].radius;
+      if (flat <= reach && Math.abs(dy) <= 1.4) {
+        faceTo(e, tgt.x, tgt.z, dt);
+        if (e.cd <= 0) {
+          e.cd = def.cd;
+          e.swing = 0.3;
+          const inv = 1 / Math.max(flat, 0.2);
+          const k = e.kind === 'breaker' ? 6.5 : e.kind === 'maw' ? 11 : 1.5;
+          w.ev({ t: 'melee', x: tgt.x, y: tgt.y + 0.6, z: tgt.z, a: 1, n: 0 });
+          g.hurt(tgt, def.dmg, dx * inv * k, k > 3 ? 4 : 1, dz * inv * k);
+        }
+        return;
+      }
+      const c = nav.chaseStep(e.cell, tgt.x, tgt.y, tgt.z);
+      if (c >= 0) {
+        stepInto(nav, e, c, SEG_WALK, pace);
+        return;
+      }
+      e.target = 0;
+      e.think = 1.2;
+    }
+  }
+
+  // The beacon itself.
+  if (nav.eDist[e.cell] === 0) {
+    const bc = w.beacon;
+    faceTo(e, bc.x + 1, bc.z + 1, dt);
+    if (e.cd <= 0) {
+      e.cd = def.cd;
+      e.swing = 0.3;
+      g.damageBeacon(def.blockDmg * BEACON_DMG);
+    }
+    return;
+  }
+
+  // Otherwise: follow the tide in.
+  const m = nav.enemyStep(e.cell);
+  if (!m) {
+    const bc = w.beacon;
+    const c = nav.chaseStep(e.cell, bc.x + 1, bc.y, bc.z + 1);
+    if (c >= 0) stepInto(nav, e, c, SEG_WALK, pace);
+    return;
+  }
+  if (m.enter > 0) {
+    e.breakId = nav.blockerOf(m.to);
+    if (e.breakId) return;
+  }
+  stepInto(nav, e, m.to, m.kind, (m.kind === SEG_CLIMB ? 0.9 : 1) * pace);
+}
+

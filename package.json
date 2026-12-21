@@ -1,0 +1,25 @@
+{
+  "name": "tidehold",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Tidehold - an original castle-building strategy game with physics, for the browser.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "simtest": "tsx scripts/simtest.ts",
+    "balance": "tsx scripts/balance.ts"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.0"
+  }
+}
