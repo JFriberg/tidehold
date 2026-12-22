@@ -54,8 +54,8 @@ function seat(name: string): Seat {
   const s: Seat = { name, net: null as unknown as NetSession, game: null, ticks: 0, paces: [], applied: [], chats: [], marks: 0, desyncs: 0, closed: [] };
   const host: NetHost = {
     lobby: () => {},
-    begin: (seed) => {
-      s.game = new Game(seed);
+    begin: (seed, opts) => {
+      s.game = new Game(seed, opts);
       s.ticks = 0;
       prep?.(s.game);
       return s.game;
@@ -302,9 +302,13 @@ async function main(): Promise<void> {
     pageAt(st.port);
     // A ward stands in every one of these games from the first morning, so that there is a lamp to move.
     let ward = 0;
+    // And one of the crew has fallen, with the light nearly gathered, so that there is someone to call back.
     prep = (game) => {
       const [at] = lampSpots(game);
       if (at) ward = game.world.addBuilt(BT.Ward, at[0], at[1], at[2])?.id ?? 0;
+      const u = game.units.find((x) => x.alive && x.team === 0 && x.role === 'builder');
+      if (u) game.kill(u);
+      game.charge = 0.9;
     };
     const p = seat('Pim'), q = seat('Quin');
     p.net.connect('hold-2', 'Pim');
@@ -317,6 +321,12 @@ async function main(): Promise<void> {
     const bx = g.world.beacon.x, bz = g.world.beacon.z;
     // Where the ward is to be carried: the second place found, now that the first is taken.
     const to = lampSpots(g).find(([x, , z]) => !g.world.blockAt(x, g.terrain.h[colOf(x, z)], z)) ?? [0, 0, 0];
+    // A tree to be pointed at - not one of the nearest, which the crew fells unasked in the first half minute -
+    // and a patch of ground to be levelled one down.
+    const trees = g.world.nodes.filter((n): n is NonNullable<typeof n> => !!n && n.alive && n.kind === 'tree');
+    const tree = trees.sort((m, n) => Math.hypot(m.x - bx, m.z - bz) - Math.hypot(n.x - bx, n.z - bz))[Math.min(14, trees.length - 1)]!;
+    const flat = [{ x: bx + 9, z: bz + 7 }, { x: bx + 10, z: bz + 7 }, { x: bx + 9, z: bz + 8 }, { x: bx + 10, z: bz + 8 }];
+    const crew0 = g.crew;
     const mouth = openRun(g, 8) ?? [bx - 9, bz - 1];
     const way = drift(g, mouth[0], mouth[1], -1, 4, 3);
 
@@ -329,12 +339,18 @@ async function main(): Promise<void> {
       [20, q, { k: 'role', role: 'quarrier', delta: 1 }],
       [35, q, { k: 'dig', cols: [{ x: bx + 7, z: bz + 3 }, { x: bx + 8, z: bz + 3 }], depth: 2 }],
       [50, p, { k: 'plan', cells: [{ x: bx + 5, y: g.terrain.h[colOf(bx + 5, bz + 4)], z: bz + 4, type: BT.Depot, want: 'stone' }] }],
+      [40, p, { k: 'limit', kind: 'wood', n: 60 }],
+      [6, q, { k: 'want', node: tree.id, on: true }],
       [70, q, { k: 'opt', shelter: false }],
+      [80, p, { k: 'level', cols: flat, y: g.terrain.h[colOf(flat[0].x, flat[0].z)] - 1 }],
+      [100, q, { k: 'fetch', piece: 1, on: true }],
+      [140, p, { k: 'revive' }],
       [90, p, { k: 'bell' }],
       [120, q, { k: 'role', role: 'woodcutter', delta: 1 }],
       [150, p, { k: 'bell' }],
       [200, q, { k: 'plan', cells: wall(g, bx - 6, bz - 6, 5, 1) }],
     ];
+    script.sort((m, n) => m[0] - n[0]);
     let next = 0;
     const t0 = performance.now();
     const heard = new Map<string, number>(); // what each order's giver was told of it
@@ -368,6 +384,17 @@ async function main(): Promise<void> {
         `${mined[0]} cells marked, ${open(p)} of ${way.length} along the way open`);
       check('a lamp one player orders moved is carried over in both games', ward > 0 && moved[0] === 1 && moved[1] === 1 && stands(p) && stands(q),
         `ward ${ward} to ${to.join(',')}: ${stands(p) ? 'stands there' : 'not there yet'}`);
+    }
+    {
+      // This round's orders: how much is enough, a tree pointed at, ground levelled, one of the fallen called back.
+      const both = (f: (game: Game) => boolean): boolean => f(p.game!) && f(q.game!);
+      check('a cap one player sets on gathering holds in both games', heard.get('limit') === 1 && both((x) => x.limits.wood === 60), `planks: at most ${p.game!.limits.wood} and ${q.game!.limits.wood}`);
+      const felled = (x: Game): boolean => !x.world.nodes[tree.id] || !x.world.nodes[tree.id]!.alive || x.world.nodes[tree.id]!.kind !== 'tree';
+      check('a tree one player points at is the crew\'s work in both games', heard.get('want') === 1 && (both(felled) || both((x) => x.world.wantedNodes.has(tree.id))), `tree ${tree.id}: ${felled(p.game!) ? 'felled' : 'still asked for'}`);
+      const levelled = heard.get('level') ?? -1;
+      check('ground one player has levelled is marked in both games', levelled > 0 && q.applied.some(([by, k, n]) => by === 1 && k === 'level' && n === levelled), `${levelled} of ${flat.length} cells`);
+      check('one of the fallen is called back in both games', heard.get('revive') === 1 && both((x) => x.stats.revived === 1 && x.spirits === 0) && p.game!.crew >= crew0, `crew ${crew0} at first (one fallen), ${p.game!.crew} now; called back ${p.game!.stats.revived}`);
+      check('an order to fetch a piece is heard by everyone alike', heard.has('fetch') && q.applied.every(([, k]) => k !== 'fetch') && p.applied.some(([by, k, n]) => by === 2 && k === 'fetch' && n === heard.get('fetch')), `answer ${heard.get('fetch')}`);
     }
     check('no drift is reported between games that agree', p.desyncs === 0 && q.desyncs === 0 && !p.net.desynced && !q.net.desynced);
 
@@ -413,6 +440,34 @@ async function main(): Promise<void> {
 
     st.relay.close();
     await until(() => p.closed.length === 1 && r.closed.length === 1);
+    st.http.closeAllConnections();
+    await new Promise<void>((done) => st.http.close(() => done()));
+  }
+
+  // ---- 3. a build-only game: what the host chose holds for everyone, a late joiner too ---------------
+  {
+    const st = await stand(10);
+    pageAt(st.port);
+    prep = null;
+    const h = seat('Hal'), i = seat('Ida');
+    h.net.connect('hold-3', 'Hal');
+    await until(() => h.net.state === 'lobby');
+    i.net.connect('hold-3', 'Ida');
+    await until(() => h.net.players.length === 2 && i.net.players.length === 2);
+    h.net.begin(seed, { peaceful: true });
+    const going = await until(() => h.net.active && i.net.active);
+    if (!going) throw new Error('the build-only game did not begin');
+    const quiet = (x: Seat): boolean => !!x.game && x.game.peaceful && x.game.world.cairns.every((c) => !c.foe) && x.game.enemies === 0;
+    check('a build-only game is build-only for everyone', quiet(h) && quiet(i) && h.game!.seed === seed, `${h.game!.world.cairns.filter((c) => c.foe).length} drowned lights, ${h.game!.enemies} of the sea's own`);
+    await drainUntil([h, i], () => h.net.turn >= 60 && i.net.turn >= 60, 10000);
+    const j = seat('Jo');
+    j.net.connect('hold-3', 'Jo');
+    const joined = await until(() => j.net.active && j.game !== null);
+    h.net.send({ k: 'pause', on: true });
+    await settle([h, i, j]);
+    check('and for whoever joins it later', joined && quiet(j) && same([h, i, j]), sums([h, i, j]));
+    st.relay.close();
+    await until(() => h.closed.length === 1 && i.closed.length === 1 && j.closed.length === 1);
     st.http.closeAllConnections();
     await new Promise<void>((done) => st.http.close(() => done()));
   }

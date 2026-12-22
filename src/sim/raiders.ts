@@ -102,8 +102,16 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
   if (e.think <= 0) {
     e.think = 0.33 + g.rand() * 0.15;
     const lobber = e.kind === 'lobber';
-    const t = g.nearest(0, e.x, e.y, e.z, lobber ? LOBBER.crew : e.kind === 'maw' ? 3.2 : 4.8, lobber ? 9 : 1.7);
-    e.target = t && !t.rag ? t.id : 0;
+    if (light) {
+      // A drowned light's own: it goes for whoever comes into the gloom, and no further than that by day,
+      // when the daylight outside would wither it. By night it follows a little way out.
+      const t = g.nearest(0, e.x, e.y, e.z, DROWNED.gloom + DROWNED.leash, 2.5);
+      const leash = DROWNED.gloom - 0.75 + (g.night ? DROWNED.leash : 0);
+      e.target = t && !t.rag && Math.max(Math.abs(light.x + 0.5 - t.x), Math.abs(light.z + 0.5 - t.z)) <= leash ? t.id : 0;
+    } else {
+      const t = g.nearest(0, e.x, e.y, e.z, lobber ? LOBBER.crew : e.kind === 'maw' ? 3.2 : 4.8, lobber ? 9 : 1.7);
+      e.target = t && !t.rag ? t.id : 0;
+    }
     if (lobber) {
       // Lobbers go for war machines and wards first.
       e.station = 0;
@@ -164,10 +172,13 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
         return;
       }
       const c = nav.chaseStep(e.cell, tgt.x, tgt.y, tgt.z);
-      if (c >= 0) {
+      // (One of a drowned light's own does not take the step that would carry it out of the gloom by day.)
+      const out = light && !g.night && c >= 0 && Math.max(Math.abs(light.x - cellX(c)), Math.abs(light.z - cellZ(c))) > DROWNED.gloom - 1;
+      if (c >= 0 && !out) {
         stepInto(nav, e, c, SEG_WALK, pace);
         return;
       }
+      if (out) return;
       e.target = 0;
       e.think = 1.2;
     }

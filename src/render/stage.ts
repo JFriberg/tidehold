@@ -416,6 +416,41 @@ export class Stage {
     this.bloom.strength = 0.2 + 0.2 * dark;
   }
 
+  private readonly sightMat = new THREE.Matrix4();
+  private readonly sightLast = new THREE.Matrix4();
+  private readonly sightView = new THREE.Frustum();
+  private readonly sightShadow = new THREE.Frustum();
+  private readonly sightOut: { view: THREE.Frustum; shadow: THREE.Frustum | null; eye: THREE.Vector3; moved: boolean } = { view: this.sightView, shadow: null, eye: new THREE.Vector3(), moved: true };
+
+  /**
+   * What the camera sees, and what the sun's shadow map covers, as they will be when this frame is drawn:
+   * for views that draw only what is in sight. The shadow box is null while shadows are off; `moved` says
+   * the camera is not where it was at the last call. Call it once a frame.
+   */
+  sight(): { view: THREE.Frustum; shadow: THREE.Frustum | null; eye: THREE.Vector3; moved: boolean } {
+    this.fitShadow();
+    const cam = this.camera;
+    const out = this.sightOut;
+    cam.updateMatrixWorld();
+    this.sightMat.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    out.moved = !this.sightMat.equals(this.sightLast);
+    this.sightLast.copy(this.sightMat);
+    this.sightView.setFromProjectionMatrix(this.sightMat);
+    out.eye.setFromMatrixPosition(cam.matrixWorld);
+    out.shadow = null;
+    if (this.sun.castShadow && this.renderer.shadowMap.enabled) {
+      // The shadow camera is placed as the renderer will place it: at the light, looking at its target.
+      const sc = this.sun.shadow.camera;
+      this.sun.updateMatrixWorld();
+      sc.position.setFromMatrixPosition(this.sun.matrixWorld);
+      sc.lookAt(this.sun.target.position);
+      sc.updateMatrixWorld();
+      this.sightShadow.setFromProjectionMatrix(this.sightMat.multiplyMatrices(sc.projectionMatrix, sc.matrixWorldInverse));
+      out.shadow = this.sightShadow;
+    }
+    return out;
+  }
+
   private fitShadow(): void {
     const s = this.sun;
     const span = THREE.MathUtils.clamp(this.focusDist * 0.85 + 12, 26, 96);

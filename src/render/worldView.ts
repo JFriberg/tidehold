@@ -1,16 +1,17 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, CAMP_CAP, F_STRUCT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
+import { BT, BLOCKS, F_STRUCT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
 import { PK_ARROW, PK_BOLT, PK_SPARK } from '../sim/game';
-import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG } from '../sim/physics';
+import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG, DK_ROCK } from '../sim/physics';
 import { hash2 } from '../sim/rng';
 import type { Cairn, Ev } from '../sim/world';
-import { cornerBlock, gateFrame, gateLeaf, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
-import { GOODS, fillLevel, goods, logPiece, looseGoods, looseLevel, pileGoods, pileKerb, pileLevel } from '../art/goods';
+import { GATE_HINGE, cornerBlock, gateFrame, gateLeaf, longStone, planGate, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { isMat, keptGoods, keptLevel, lyingGoods, lyingLevel, rackFlag } from '../art/arms';
+import { type Mat, fillLevel, goods, logPiece, pileKerb } from '../art/goods';
 import { artMaterial, modelMaterial } from '../art/kit';
 import { beaconObject, cairnObject, deviceObject } from '../art/machines';
-import { arrow, brimCrystals, flaxPlant, oreLumps, oreRock, pebbles, pine, rock, rowan, shotStone, sparkMote, tarBall, tuft, vent } from '../art/nature';
-import { PAL } from '../art/palette';
+import { arrow, brimCrystals, fallenRock, flaxPlant, orderMark, oreLumps, oreRock, pebbles, pine, pineFar, pineShade, rock, rowan, rowanFar, rowanShade, shotStone, sparkMote, spiritWisp, tarBall, tuft, vent } from '../art/nature';
+import { PAL, TRADE } from '../art/palette';
 
 /** A growable instanced mesh that is refilled from scratch whenever its contents change. */
 export class Pool {
@@ -24,6 +25,8 @@ export class Pool {
     cap: number,
     private readonly parent: THREE.Object3D,
     private readonly shadows = true,
+    /** Shadows fall on it (kept when the pool grows). By default only on what casts them. */
+    private readonly shaded = shadows,
   ) {
     this.cap = cap;
     this.mesh = this.make(cap);
@@ -35,7 +38,7 @@ export class Pool {
     m.count = 0;
     m.frustumCulled = false;
     m.castShadow = this.shadows;
-    m.receiveShadow = this.shadows;
+    m.receiveShadow = this.shaded;
     m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     // Always carry per-instance colour, so growing never loses it.
     m.setColorAt(0, WHITE);
@@ -50,6 +53,20 @@ export class Pool {
     if (this.n >= this.cap) this.grow();
     this.mesh.setMatrixAt(this.n, matrix);
     this.mesh.setColorAt(this.n, color);
+    this.n++;
+  }
+
+  /** Instance `i` of a list kept as plain numbers: sixteen to a matrix, three to a colour. */
+  pushFrom(mats: Float32Array, cols: Float32Array, i: number): void {
+    if (this.n >= this.cap) this.grow();
+    const ma = this.mesh.instanceMatrix.array;
+    const ca = this.mesh.instanceColor!.array;
+    const mo = this.n * 16, so = i * 16;
+    for (let k = 0; k < 16; k++) ma[mo + k] = mats[so + k];
+    const co = this.n * 3, sc = i * 3;
+    ca[co] = cols[sc];
+    ca[co + 1] = cols[sc + 1];
+    ca[co + 2] = cols[sc + 2];
     this.n++;
   }
 
@@ -75,20 +92,173 @@ export class Pool {
   }
 }
 
+/** For deciding what is in view the island is cut into squares of this many cells. */
+const PATCH = 8;
+const PATCH_N = Math.ceil(MAP / PATCH);
+/** A patch of ground is in view (1), and inside the box the sun's shadow map covers (2). */
+const SEEN = 1, SHADOWED = 2;
+
+/** Draws nothing where it is seen, and still throws its shadow: for the bare stand-ins of the trees. */
+const SHADE_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+/** A tree farther than this from the camera is drawn in its coarse cut: it is a few pixels tall by then. */
+const FAR_CUT = 78;
+
+/** How a field is drawn: what it throws shadows with, and what stands in for it a long way off. */
+interface FieldOpts {
+  /** It throws a shadow (and shadows fall on it either way). */
+  shadows?: boolean;
+  /** A bare shape that throws the shadow in its place: the thing itself is then drawn only where it is seen. */
+  shade?: THREE.BufferGeometry | null;
+  /** A coarse cut of it, drawn in its place far from the camera. Only with `shade`. */
+  distant?: THREE.BufferGeometry | null;
+  /** The largest it is ever drawn at, against the model's own size. */
+  grown?: number;
+}
+
+/**
+ * Things that stand still all over the island: trees, boulders, tufts, pebbles. All of them are kept here, and
+ * only those in sight are handed to the graphics card (see WorldView.cull).
+ *
+ * Small things go by the patch of ground they stand on. What throws a shadow is in two pools: `caster` holds
+ * what stands inside the sun's shadow box, in view or not, and `shown` what the camera sees beyond it.
+ *
+ * A tree is dear, and there are hundreds, so it is handled closer. A bare stand-in throws its shadow (a fifth
+ * of the tree's triangles, see Cut in art/nature); the tree itself is tested against the view one by one and
+ * drawn only where it is on screen, in its coarse cut when it is a long way from the camera. On an island
+ * this size that is the difference between drawing every tree twice a frame and drawing the few dozen that
+ * are on screen.
+ */
+export class Field {
+  private readonly shown: Pool;
+  private readonly caster: Pool | null;
+  private readonly distant: Pool | null;
+  /** Tested one by one against the view, not by the patch (the trees). */
+  private readonly exact: boolean;
+  private mats = new Float32Array(16 * 64);
+  private cols = new Float32Array(3 * 64);
+  private patches = new Uint16Array(64);
+  private n = 0;
+  private dirty = true;
+  private seen = -1;
+  private readonly ball = new THREE.Sphere();
+  /** How far the largest of these reaches from where it stands: sideways, and upwards. */
+  readonly reach: number;
+  readonly top: number;
+
+  constructor(geo: THREE.BufferGeometry, mat: THREE.Material, cap: number, parent: THREE.Object3D, o: FieldOpts = {}) {
+    const shadows = o.shadows ?? true;
+    const shade = o.shade ?? null;
+    const grown = o.grown ?? 1.45;
+    this.shown = new Pool(geo, mat, cap, parent, false, true);
+    this.exact = shade !== null;
+    this.caster = !shadows ? null : shade ? new Pool(shade, SHADE_ONLY, cap, parent, true, false) : new Pool(geo, mat, cap, parent, true, true);
+    this.distant = shade && o.distant ? new Pool(o.distant, mat, cap, parent, false, true) : null;
+    geo.computeBoundingBox();
+    const b = geo.boundingBox!;
+    this.reach = Math.max(-b.min.x, b.max.x, -b.min.z, b.max.z) * grown;
+    this.top = b.max.y * grown;
+    this.ball.radius = Math.hypot(this.reach, this.top / 2);
+  }
+
+  begin(): void {
+    this.n = 0;
+  }
+
+  push(matrix: THREE.Matrix4, color: THREE.Color = WHITE): void {
+    if (this.n >= this.patches.length) {
+      const mats = new Float32Array(this.mats.length * 2);
+      mats.set(this.mats);
+      this.mats = mats;
+      const cols = new Float32Array(this.cols.length * 2);
+      cols.set(this.cols);
+      this.cols = cols;
+      const patches = new Uint16Array(this.patches.length * 2);
+      patches.set(this.patches);
+      this.patches = patches;
+    }
+    const e = matrix.elements;
+    this.mats.set(e, this.n * 16);
+    color.toArray(this.cols, this.n * 3);
+    const px = Math.min(PATCH_N - 1, Math.max(0, Math.floor(e[12] / PATCH)));
+    const pz = Math.min(PATCH_N - 1, Math.max(0, Math.floor(e[14] / PATCH)));
+    this.patches[this.n] = pz * PATCH_N + px;
+    this.n++;
+  }
+
+  end(): void {
+    this.dirty = true;
+  }
+
+  /**
+   * Hand over what is now in sight - only when that, or the contents, have changed. `version` counts the
+   * changes to which patches are in sight; `moved` says the camera is not where it was a frame ago.
+   */
+  show(bits: Uint8Array, version: number, view: THREE.Frustum, eye: THREE.Vector3, moved: boolean): void {
+    const fresh = this.dirty;
+    const patched = fresh || version !== this.seen;
+    this.dirty = false;
+    this.seen = version;
+    const caster = this.caster;
+    if (this.exact) {
+      if (patched && caster) {
+        caster.begin();
+        for (let i = 0; i < this.n; i++) if (bits[this.patches[i]] & SHADOWED) caster.pushFrom(this.mats, this.cols, i);
+        caster.end();
+      }
+      if (!fresh && !moved) return;
+      const shown = this.shown;
+      const distant = this.distant;
+      const ball = this.ball;
+      const half = this.top / 2;
+      const m = this.mats;
+      shown.begin();
+      if (distant) distant.begin();
+      for (let i = 0; i < this.n; i++) {
+        const o = i * 16;
+        ball.center.set(m[o + 12], m[o + 13] + half, m[o + 14]);
+        if (!view.intersectsSphere(ball)) continue;
+        (distant && ball.center.distanceToSquared(eye) > FAR_CUT * FAR_CUT ? distant : shown).pushFrom(m, this.cols, i);
+      }
+      shown.end();
+      if (distant) distant.end();
+      return;
+    }
+    if (!patched) return;
+    const shown = this.shown;
+    shown.begin();
+    if (caster) caster.begin();
+    for (let i = 0; i < this.n; i++) {
+      const b = bits[this.patches[i]];
+      if (b === 0) continue;
+      // What throws its own shadow from inside the shadow box is seen there too.
+      if (caster && b & SHADOWED) caster.pushFrom(this.mats, this.cols, i);
+      else if (b & SEEN) shown.pushFrom(this.mats, this.cols, i);
+    }
+    shown.end();
+    if (caster) caster.end();
+  }
+}
+
 const WHITE = new THREE.Color(1, 1, 1);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
+/** What a fallen rock is tinted by, on its own pale stone: grey for a boulder, rust for ore, yellow for brimstone (indexed like CHUNK_TINT). */
+const ROCK_TINT: Record<number, THREE.Color> = { 0: new THREE.Color(0.86, 0.86, 0.85), 2: new THREE.Color(0.95, 0.62, 0.5), 5: new THREE.Color(1.0, 0.86, 0.38) };
 /** What a loose block is drawn as once it has come down: built of stone, or of timber. */
-const STONE_BUILT = new Set<number>([BT.Stone, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
 /** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
 const KERB: Record<ResKind, number> = {
   logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, gravel: 0x8d857a,
+  // The lamps share the light's own pale blue-green, one shade each; a rack shows the colour of the trade it arms.
+  relay: 0x9fe3d2, sear: 0x6fcfc0, spark: 0x58b4d8, mend: 0xf0a9b8, kindle: 0xc9a2ee, blade: TRADE.guard, bow: TRADE.archer,
 };
+/** The cloth on a rack that is kept for nothing in particular. */
+const FLAG_PLAIN = 0xd8d2c0;
 /** Lamps with no front: each is turned a little, so a row of them is not a row of copies. */
 const TURNED = new Set<number>([BT.Keg, BT.Spikes, BT.Brazier, BT.Ward, BT.Relay, BT.Spark, BT.Mend, BT.Kindler]);
 /** Workshops and pallets: turned by quarters, so they still sit square in their cell. */
-const SQUARED = new Set<number>([BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Depot]);
+const SQUARED = new Set<number>([BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Depot, BT.Rack]);
 const DX4 = [1, 0, -1, 0];
 const DZ4 = [0, 1, 0, -1];
 const PLAN_BLUE = new THREE.Color(0.5, 0.78, 1.0);
@@ -125,6 +295,8 @@ export interface GhostCell {
   corner?: number;
   /** Set when the cell is a pillar. */
   thin?: boolean;
+  /** Set when the piece fills more than this one cell: how many cells along x, up and along z, from this corner. */
+  box?: readonly [number, number, number];
 }
 
 /** A lamp the night shows: a brazier, a ward, a furnace at work. */
@@ -149,13 +321,15 @@ const treeTurn = (seed: number): number => 0.6 + (((seed * 13.7) % 1) - 0.5) * 0
 
 interface GateCell {
   id: number;
+  /** The middle of the gate's four cells. */
   x: number;
   y: number;
   z: number;
-  upper: boolean;
-  /** The wall runs along z, so the gate is turned a quarter. */
+  /** It lies along z (else along x). */
   turned: boolean;
   tone: number;
+  /** Hard hit: one of its doors hangs broken. */
+  hurt: boolean;
 }
 
 /** Everything in the world that is not terrain and not a unit. */
@@ -167,10 +341,11 @@ export class WorldView {
 
   private readonly stone: Pool[];
   private readonly timber: Pool[];
-  private readonly gateLow: Pool;
-  private readonly gateHigh: Pool;
-  private readonly leafLow: Pool;
-  private readonly leafHigh: Pool;
+  private readonly longs: Pool[];
+  private readonly gateFrames: Pool;
+  private readonly gateLeaves: Pool[];
+  private readonly bpLong: Pool;
+  private readonly bpGate: Pool;
   private readonly stairs: Pool[];
   /** Rounded stone: whole, broken. */
   private readonly corners: Pool[];
@@ -187,27 +362,33 @@ export class WorldView {
   private readonly ghostPillar: Pool;
   private readonly ghostWinder: Pool[];
   private readonly kerbs: Pool;
+  private readonly flags: Pool;
   private readonly looseHeaps = new Map<string, Pool>();
   private looseDirty = true;
   private readonly devices = new Map<number, THREE.Group>();
-  private readonly trees: Pool[];
+  private readonly trees: Field[];
   /** Logs lying about: each one a body of its own. */
   private readonly logs: Pool;
-  private readonly rocks: Pool[];
-  private readonly ores: Pool;
-  private readonly vents: Pool;
-  private readonly flax: Pool[];
-  private readonly oreLumps: Pool;
-  private readonly brimLumps: Pool;
-  private readonly tufts: Pool[];
-  private readonly pebbles: Pool;
+  private readonly rocks: Field[];
+  private readonly ores: Field;
+  private readonly vents: Field;
+  private readonly flax: Field[];
+  private readonly oreLumps: Field;
+  private readonly brimLumps: Field;
+  private readonly tufts: Field[];
+  private readonly pebbles: Field;
   private readonly debrisStone: Pool;
   private readonly debrisWood: Pool;
   private readonly shards: Pool;
   private readonly boulders: Pool;
+  /** Boulders that lost their footing, and the pieces they broke into. */
+  private readonly fallen: Pool;
   private readonly shafts: Pool;
   private readonly tars: Pool;
   private readonly motes: Pool;
+  /** The fallen who wait by the lamp, and the marks over what the keeper pointed at. */
+  private readonly wisps: Pool;
+  private readonly marks: Pool;
   private readonly digs: Pool;
   private readonly bores: Pool;
   private readonly spans: Pool[];
@@ -249,6 +430,18 @@ export class WorldView {
   private readonly gateOpen = new Map<number, number>();
   private bpRefresh = 0;
   private turfVersion = -1;
+  /** Everything that stands still all over the island, and which patches of ground are in sight (see cull). */
+  private readonly fields: Field[] = [];
+  private readonly patchBits = new Uint8Array(PATCH_N * PATCH_N);
+  private readonly patchLo = new Float32Array(PATCH_N * PATCH_N);
+  private readonly patchHi = new Float32Array(PATCH_N * PATCH_N);
+  private readonly patchBox = new THREE.Box3();
+  private sightVersion = 0;
+  private cullTick = 0;
+  private patchesStale = true;
+  private unshadowed = false;
+  private fieldReach = 1;
+  private fieldTop = 1;
 
   private readonly m = new THREE.Matrix4();
   private readonly m2 = new THREE.Matrix4();
@@ -277,12 +470,12 @@ export class WorldView {
     this.pillars = [0, 1, 2, 3, 0, 1, 2, 3].map((piece, i) => new Pool(pillarBlock(piece, i < 4 ? 0 : 1), art, i < 4 ? 32 : 8, g));
     this.winders = [winderBlock(1, 0), winderBlock(-1, 0), winderBlock(1, 1), winderBlock(-1, 1)].map((geo) => new Pool(geo, art, 16, g));
     this.kerbs = new Pool(pileKerb(), art, 32, g);
+    this.flags = new Pool(rackFlag(), art, 16, g);
     this.spans = [spanBlock(0), spanBlock(1)].map((geo, i) => new Pool(geo, art, i ? 8 : 32, g));
     this.rails = new Pool(spanRail(), art, 64, g);
-    this.gateLow = new Pool(gateFrame(false), art, 8, g);
-    this.gateHigh = new Pool(gateFrame(true), art, 8, g);
-    this.leafLow = new Pool(gateLeaf(false), art, 16, g);
-    this.leafHigh = new Pool(gateLeaf(true), art, 16, g);
+    this.longs = [longStone(0), longStone(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
+    this.gateFrames = new Pool(gateFrame(), art, 8, g);
+    this.gateLeaves = [gateLeaf(0), gateLeaf(1)].map((geo) => new Pool(geo, art, 16, g));
     const plan = planBlock();
     const bpMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 1 });
     this.bpPool = new Pool(plan, bpMat, 512, g, false);
@@ -293,30 +486,35 @@ export class WorldView {
     const planRound = planCorner(), planPost = planPillar(), planTurn = [planWinder(1), planWinder(-1)];
     this.bpCorner = new Pool(planRound, bpMat, 16, g, false);
     this.bpPillar = new Pool(planPost, bpMat, 16, g, false);
+    this.bpLong = new Pool(planLong(), bpMat, 64, g, false);
+    this.bpGate = new Pool(planGate(), bpMat, 8, g, false);
+    for (const pool of [this.bpLong, this.bpGate]) pool.mesh.renderOrder = 6;
     this.bpWinder = planTurn.map((geo) => new Pool(geo, bpMat, 8, g, false));
     for (const pool of [this.bpCorner, this.bpPillar, ...this.bpWinder]) pool.mesh.renderOrder = 6;
     const treeGeo = [pine(0), pine(1), rowan()];
-    this.trees = treeGeo.map((geo) => new Pool(geo, windy, 256, g));
+    // (A tree is drawn at up to 1.1 of its size, and a fifth taller again.)
+    const treeShade = [pineShade(0), pineShade(1), rowanShade()];
+    const treeFar = [pineFar(0), pineFar(1), rowanFar()];
+    this.trees = treeGeo.map((geo, i) => this.field(geo, windy, 128, { shade: treeShade[i], distant: treeFar[i], grown: 1.25 }));
     this.logs = new Pool(logPiece(), art, 64, g);
-    this.rocks = [rock(0), rock(1), rock(2)].map((geo) => new Pool(geo, art, 64, g));
-    this.ores = new Pool(oreRock(), art, 64, g);
-    this.vents = new Pool(vent(), art, 16, g);
-    this.flax = [flaxPlant(0), flaxPlant(1), flaxPlant(2)].map((geo) => new Pool(geo, reedy, 32, g));
-    this.oreLumps = new Pool(oreLumps(), art, 64, g, false);
-    this.brimLumps = new Pool(brimCrystals(), art, 32, g, false);
-    this.oreLumps.mesh.receiveShadow = true;
-    this.brimLumps.mesh.receiveShadow = true;
-    this.tufts = [tuft(0), tuft(1), tuft(2)].map((geo) => new Pool(geo, grassy, 1024, g, false));
-    for (const t of this.tufts) t.mesh.receiveShadow = true;
-    this.pebbles = new Pool(pebbles(), art, 256, g, false);
-    this.pebbles.mesh.receiveShadow = true;
+    this.rocks = [rock(0), rock(1), rock(2)].map((geo) => this.field(geo, art, 32));
+    this.ores = this.field(oreRock(), art, 32);
+    this.vents = this.field(vent(), art, 16);
+    this.flax = [flaxPlant(0), flaxPlant(1), flaxPlant(2)].map((geo) => this.field(geo, reedy, 32));
+    this.oreLumps = this.field(oreLumps(), art, 64, { shadows: false });
+    this.brimLumps = this.field(brimCrystals(), art, 32, { shadows: false });
+    this.tufts = [tuft(0), tuft(1), tuft(2)].map((geo) => this.field(geo, grassy, 256, { shadows: false }));
+    this.pebbles = this.field(pebbles(), art, 128, { shadows: false });
     this.debrisStone = new Pool(stoneBroken(1), art, 256, g);
     this.debrisWood = new Pool(timberBlock(1), art, 128, g);
     this.shards = new Pool(shard(5), art, 512, g);
     this.boulders = new Pool(shotStone(), art, 32, g);
+    this.fallen = new Pool(fallenRock(), art, 48, g);
     this.shafts = new Pool(arrow(), art, 128, g, false);
     this.tars = new Pool(tarBall(), art, 32, g, false);
     this.motes = new Pool(sparkMote(), art, 32, g, false);
+    this.wisps = new Pool(spiritWisp(), art, 12, g, false);
+    this.marks = new Pool(orderMark(), art, 16, g, false);
     // (Dimmer than what a spark ward throws: these are many, and seen by day.)
     this.pulses = new Pool(sparkMote(1.25), art, 64, g, false);
     this.threads.frustumCulled = false;
@@ -383,7 +581,7 @@ export class WorldView {
   }
 
   /** The heap for one material at one size; made the first time it is needed. */
-  private heap(kind: ResKind, level: number): Pool {
+  private heap(kind: Mat, level: number): Pool {
     const key = `${kind}${level}`;
     let pool = this.heaps.get(key);
     if (!pool) {
@@ -399,10 +597,10 @@ export class WorldView {
     const m = this.m;
     const used = new Set<Pool>();
     for (const h of w.loose.values()) {
-      const key = `${h.kind}${looseLevel(h.n)}`;
+      const key = `${h.kind}${lyingLevel(h.kind, h.n)}`;
       let pool = this.looseHeaps.get(key);
       if (!pool) {
-        pool = new Pool(looseGoods(h.kind, looseLevel(h.n)), this.heapMat, 8, this.group);
+        pool = new Pool(lyingGoods(h.kind, lyingLevel(h.kind, h.n)), this.heapMat, 8, this.group);
         this.looseHeaps.set(key, pool);
       }
       if (!used.has(pool)) {
@@ -420,97 +618,106 @@ export class WorldView {
     }
   }
 
-  /** What lies in the stores: a heap on every stockpile that holds something, and the camp's heaps round the beacon. */
+  /**
+   * What the stores hold, and what waits where it was carried to: a stack on every stockpile that
+   * holds something, weapons on the racks, and a small heap of each material that has been brought
+   * to a building site or a workshop and not yet used.
+   */
   private rebuildStores(): void {
     const game = this.game;
     const w = game.world;
     const m = this.m;
     const used = new Set<Pool>();
-    const put = (kind: ResKind, level: number, x: number, y: number, z: number, turn: number, size: number): void => {
-      const pool = this.heap(kind, level);
+    const use = (pool: Pool): Pool => {
       if (!used.has(pool)) {
         used.add(pool);
         pool.begin();
       }
-      m.compose(this.p.set(x, y, z), this.q.setFromAxisAngle(Y_AXIS, turn), this.s.set(size, size, size));
-      pool.push(m, WHITE);
+      return pool;
     };
-    let sig = '';
-    // A painted kerb round every stockpile that is kept for one material, built or still planned.
+    // A painted kerb round every stockpile that is kept for one kind of thing, built or still planned;
+    // a strip of cloth on every rack, in the colour of the trade it arms.
     this.kerbs.begin();
+    this.flags.begin();
     for (const b of w.blocks) {
-      if (!b || b.type !== BT.Depot || !b.want) continue;
-      m.compose(this.p.set(b.x + 1, b.y, b.z + 1), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
-      this.c.setHex(KERB[b.want]);
-      if (!b.built) this.c.lerp(PLAN_BLUE, 0.35);
-      this.kerbs.push(m, this.c);
-      sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
+      if (!b) continue;
+      if (b.type === BT.Depot && b.want) {
+        m.compose(this.p.set(b.x + 1, b.y, b.z + 1), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+        this.c.setHex(KERB[b.want]);
+        if (!b.built) this.c.lerp(PLAN_BLUE, 0.35);
+        this.kerbs.push(m, this.c);
+      } else if (b.type === BT.Rack && b.built) {
+        m.compose(this.p.set(b.x + 0.5, b.y, b.z + 0.5), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+        const kind = b.want ?? (b.stock > 0 ? b.store : null);
+        this.flags.push(m, this.c.setHex(kind ? KERB[kind] : FLAG_PLAIN));
+      }
+      // What has been carried here and waits: beside a workshop, or in the place of the block to be.
+      if (b.got) {
+        let i = 0;
+        for (const k in b.got) {
+          const kind = k as ResKind;
+          const n = b.got[kind] ?? 0;
+          if (n <= 0 || !isMat(kind)) continue;
+          const a = b.seed * 6.283 + i * 2.1;
+          const size = b.built ? 0.42 : 0.5;
+          const off = b.built ? 0.3 : i === 0 ? 0 : 0.2;
+          const half = sizeOf(b.type) / 2;
+          m.compose(this.p.set(b.x + half + Math.cos(a) * off, b.y, b.z + half + Math.sin(a) * off), this.q.setFromAxisAngle(Y_AXIS, a), this.s.set(size, size, size));
+          use(this.heap(kind, fillLevel(n, 6))).push(m, WHITE);
+          i++;
+        }
+      }
     }
     this.kerbs.end();
-    // What lies on each stockpile: piece for piece where it can be counted.
+    this.flags.end();
+    // What stands on each stockpile and hangs on each rack: piece for piece where it can be counted.
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
-      const level = pileLevel(b.store, b.stock);
-      sig += `${id}:${b.store}${level};`;
+      const level = keptLevel(b.store, b.stock);
       const key = `${b.store}${level}`;
       let pool = this.piles.get(key);
       if (!pool) {
-        pool = new Pool(pileGoods(b.store, level), this.heapMat, 4, this.group);
+        pool = new Pool(keptGoods(b.store, level), this.heapMat, 4, this.group);
         this.piles.set(key, pool);
       }
-      if (!used.has(pool)) {
-        used.add(pool);
-        pool.begin();
-      }
-      m.compose(this.p.set(b.x + 1, b.y, b.z + 1), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
-      pool.push(m, WHITE);
+      const half = b.type === BT.Rack ? 0.5 : 1;
+      m.compose(this.p.set(b.x + half, b.y, b.z + half), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+      use(pool).push(m, WHITE);
     }
-    // The camp: small heaps in a ring round the beacon's foot, the door side left clear.
-    const bc = w.beacon;
-    const cx = bc.x + 1, cz = bc.z + 1;
-    GOODS.forEach((kind, i) => {
-      const n = game.camp[kind];
-      if (n <= 0) return;
-      const level = fillLevel(n, CAMP_CAP);
-      const a = 0.62 + (i / (GOODS.length - 1)) * (Math.PI * 2 - 1.24) + Math.PI / 2;
-      const x = cx + Math.cos(a) * 1.62, z = cz + Math.sin(a) * 1.62;
-      const col = Math.floor(z) * MAP + Math.floor(x);
-      const h = w.terrain.h[col];
-      if (w.blockAt(Math.floor(x), h, Math.floor(z))) return;
-      sig += `c${kind}${level};`;
-      put(kind, level, x, h, z, a + 1.1, 0.66);
-    });
     for (const pool of [...this.heaps.values(), ...this.piles.values()]) {
       if (!used.has(pool)) pool.begin();
       pool.end();
     }
-    this.storeSig = sig;
+    this.storeSig = this.storeSignature();
   }
 
-  /** Would the heaps look different from what is drawn? Cheap enough to ask a few times a second. */
-  private storesChanged(): boolean {
-    const game = this.game;
-    const w = game.world;
+  /** Everything the picture of the stores depends on, as one string: when it changes, they are drawn again. */
+  private storeSignature(): string {
+    const w = this.game.world;
     let sig = '';
-    for (const b of w.blocks) if (b && b.type === BT.Depot && b.want) sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
+    for (const b of w.blocks) {
+      if (!b) continue;
+      if (b.type === BT.Depot && b.want) sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
+      else if (b.type === BT.Rack && b.built) sig += `r${b.id}${b.want ?? b.store ?? ''};`;
+      if (b.got) {
+        for (const k in b.got) {
+          const n = b.got[k as ResKind] ?? 0;
+          if (n > 0) sig += `g${b.id}${k}${fillLevel(n, 6)}${b.built ? 1 : 0};`;
+        }
+      }
+    }
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
-      sig += `${id}:${b.store}${pileLevel(b.store, b.stock)};`;
+      sig += `${id}:${b.store}${keptLevel(b.store, b.stock)};`;
     }
-    const bc = w.beacon;
-    const cx = bc.x + 1, cz = bc.z + 1;
-    GOODS.forEach((kind, i) => {
-      const n = game.camp[kind];
-      if (n <= 0) return;
-      const a = 0.62 + (i / (GOODS.length - 1)) * (Math.PI * 2 - 1.24) + Math.PI / 2;
-      const x = cx + Math.cos(a) * 1.62, z = cz + Math.sin(a) * 1.62;
-      const h = w.terrain.h[Math.floor(z) * MAP + Math.floor(x)];
-      if (w.blockAt(Math.floor(x), h, Math.floor(z))) return;
-      sig += `c${kind}${fillLevel(n, CAMP_CAP)};`;
-    });
-    return sig !== this.storeSig;
+    return sig;
+  }
+
+  /** Would the stores look different from what is drawn? Cheap enough to ask a few times a second. */
+  private storesChanged(): boolean {
+    return this.storeSignature() !== this.storeSig;
   }
 
   /** Show (or hide) how far the light reaches: a ring round the beacon, every lit relay and every lit cairn. */
@@ -730,6 +937,11 @@ export class WorldView {
         m.compose(this.p.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), this.q.setFromAxisAngle(Y_AXIS, -(turn ?? 0) * QUARTER), this.s.set(1.02, 1.02, 1.02));
         const shape = cell.stair !== undefined ? flights : cell.winder !== undefined ? this.ghostWinder[cell.winder & 4 ? 0 : 1] : cell.corner !== undefined ? this.ghostCorner : this.ghostPillar;
         shape.push(m, c);
+      } else if (cell.box) {
+        const [bx, by, bz] = cell.box;
+        m.makeScale(bx + 0.02, by + 0.02, bz + 0.02);
+        m.setPosition(cell.x + bx * 0.5, cell.y + by * 0.5, cell.z + bz * 0.5);
+        pool.push(m, c);
       } else {
         m.makeScale(1.02, 1.02, 1.02);
         m.setPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
@@ -747,7 +959,7 @@ export class WorldView {
     const q = this.q;
     const p = this.p;
     const s = this.s;
-    const pools = [...this.stone, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateLow, this.gateHigh];
+    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateFrames];
     for (const pool of pools) pool.begin();
     this.gates.length = 0;
     const t = w.terrain;
@@ -798,14 +1010,19 @@ export class WorldView {
             this.rails.push(m, c);
           }
         }
+      } else if (b.type === BT.Long) {
+        // One stone over two cells: the model lies along x, about the middle of them.
+        const turned = (b.dir & 1) === 1;
+        p.set(b.x + (turned ? 0.5 : 1), b.y + 0.5, b.z + (turned ? 1 : 0.5));
+        m.compose(p, q.setFromAxisAngle(Y_AXIS, (turned ? QUARTER : 0) + (turns & 2 ? Math.PI : 0)), s);
+        this.longs[health > 0.5 ? 0 : 1].push(m, c);
       } else if (b.type === BT.Gate) {
-        const upper = w.blockAt(b.x, b.y - 1, b.z)?.type === BT.Gate;
-        const wallX = (w.blockAt(b.x - 1, b.y, b.z) ? 1 : 0) + (w.blockAt(b.x + 1, b.y, b.z) ? 1 : 0);
-        const wallZ = (w.blockAt(b.x, b.y, b.z - 1) ? 1 : 0) + (w.blockAt(b.x, b.y, b.z + 1) ? 1 : 0);
-        const turned = wallZ > wallX;
-        m.compose(p, q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s);
-        (upper ? this.gateHigh : this.gateLow).push(m, c);
-        this.gates.push({ id, x: b.x, y: b.y, z: b.z, upper, turned, tone });
+        // Two cells wide and two high, in one piece: the model is centred on the middle of the four.
+        const turned = (b.dir & 1) === 1;
+        const gx = b.x + (turned ? 0.5 : 1), gy = b.y + 1, gz = b.z + (turned ? 1 : 0.5);
+        m.compose(p.set(gx, gy, gz), q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s);
+        this.gateFrames.push(m, c);
+        this.gates.push({ id, x: gx, y: gy, z: gz, turned, tone, hurt: health <= 0.5 });
       }
     }
     // Flights of stairs: a device as far as the rules go, drawn like a block. The model climbs towards +x.
@@ -822,7 +1039,7 @@ export class WorldView {
       else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
-    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder];
+    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, this.bpGate];
     this.bpPool.begin();
     for (const pool of bpShaped) pool.begin();
     const now = this.game.time;
@@ -836,6 +1053,16 @@ export class WorldView {
         else c.copy(PAL.stone).lerp(PLAN_BLUE, 0.5);
         const pool = b.type === BT.Stairs ? this.bpStairs : b.type === BT.Corner ? this.bpCorner : b.type === BT.Pillar ? this.bpPillar : this.bpWinder[b.dir & 4 ? 0 : 1];
         pool.push(m, c);
+        continue;
+      }
+      if (b.type === BT.Long || b.type === BT.Gate) {
+        // A piece of several cells is shown whole, the way it will lie.
+        const turned = (b.dir & 1) === 1;
+        const gate = b.type === BT.Gate;
+        m.compose(p.set(b.x + (turned ? 0.5 : 1), b.y + (gate ? 1 : 0.5), b.z + (turned ? 1 : 0.5)), q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s.set(0.96, 0.96, 0.96));
+        if (bad) c.setRGB(1.0, 0.42, 0.34);
+        else c.copy(gate ? PAL.wood : PAL.stone).lerp(PLAN_BLUE, 0.5);
+        (gate ? this.bpGate : this.bpLong).push(m, c);
         continue;
       }
       // Earth to be tipped in fills its cell, like a block; a device is smaller than its cell.
@@ -864,35 +1091,94 @@ export class WorldView {
   private updateGates(dt: number): void {
     const game = this.game;
     const m = this.m;
-    this.leafLow.begin();
-    this.leafHigh.begin();
+    for (const pool of this.gateLeaves) pool.begin();
     for (const gate of this.gates) {
       let want = 0;
       for (const u of game.units) {
         if (u.team !== 0 || !u.alive) continue;
-        const dx = u.x - (gate.x + 0.5), dz = u.z - (gate.z + 0.5);
-        if (dx * dx + dz * dz < 2.6 && Math.abs(u.y - gate.y) < 2.2) {
+        const dx = u.x - gate.x, dz = u.z - gate.z;
+        if (dx * dx + dz * dz < 4.4 && Math.abs(u.y - (gate.y - 1)) < 2.2) {
           want = 1;
           break;
         }
       }
       let open = this.gateOpen.get(gate.id) ?? 0;
-      open += (want - open) * Math.min(1, dt * 6);
+      open += (want - open) * Math.min(1, dt * 5);
       this.gateOpen.set(gate.id, open);
       const swing = open * 1.45;
       const c = this.c.setRGB(gate.tone, gate.tone, gate.tone);
       const base = gate.turned ? QUARTER : 0;
       for (const side of [-1, 1]) {
-        // Each leaf hangs on its post and reaches to the middle; both open the same way.
+        // Each door hangs on its post and reaches to the middle; both open the same way.
         this.q.setFromAxisAngle(Y_AXIS, base + (side < 0 ? -swing : Math.PI + swing));
-        this.p.set(side * 0.33, 0, 0).applyAxisAngle(Y_AXIS, base).add(this.v.set(gate.x + 0.5, gate.y + 0.5, gate.z + 0.5));
+        this.p.set(side * GATE_HINGE, 0, 0).applyAxisAngle(Y_AXIS, base).add(this.v.set(gate.x, gate.y, gate.z));
         m.compose(this.p, this.q, this.s.set(1, 1, 1));
-        (gate.upper ? this.leafHigh : this.leafLow).push(m, c);
+        // The damage shows on one door: the other still hangs true.
+        this.gateLeaves[gate.hurt && side > 0 ? 1 : 0].push(m, c);
       }
     }
-    this.leafLow.end();
-    this.leafHigh.end();
+    for (const pool of this.gateLeaves) pool.end();
     if (this.gateOpen.size > this.gates.length + 8) this.gateOpen.clear();
+  }
+
+  /** A pool of things that stand still all over the island: only those in sight are drawn (see cull). */
+  private field(geo: THREE.BufferGeometry, mat: THREE.Material, cap: number, o: FieldOpts = {}): Field {
+    const f = new Field(geo, mat, cap, this.group, o);
+    this.fields.push(f);
+    this.fieldReach = Math.max(this.fieldReach, f.reach + 0.5);
+    this.fieldTop = Math.max(this.fieldTop, f.top + 0.5);
+    return f;
+  }
+
+  /** How high and how low the ground lies on each patch: what stands on it is somewhere between, or a tree's height above. */
+  private measurePatches(): void {
+    const h = this.game.world.terrain.h;
+    for (let pz = 0; pz < PATCH_N; pz++) {
+      for (let px = 0; px < PATCH_N; px++) {
+        let lo = 1e9, hi = -1e9;
+        for (let z = pz * PATCH; z < Math.min(MAP, (pz + 1) * PATCH); z++) {
+          for (let x = px * PATCH; x < Math.min(MAP, (px + 1) * PATCH); x++) {
+            const y = h[z * MAP + x];
+            if (y < lo) lo = y;
+            if (y > hi) hi = y;
+          }
+        }
+        this.patchLo[pz * PATCH_N + px] = lo - 0.5;
+        this.patchHi[pz * PATCH_N + px] = hi + this.fieldTop;
+      }
+    }
+  }
+
+  /**
+   * Hand the graphics card only what stands on ground the camera sees, or near enough to throw a shadow
+   * into view: the trees, boulders and tufts of the whole island are not drawn every frame. Called once a
+   * frame, after update; it is a few hundred box tests, and the pools are refilled only when a patch of
+   * ground comes into sight or leaves it.
+   */
+  cull(view: THREE.Frustum, shadow: THREE.Frustum | null, eye: THREE.Vector3, moved: boolean): void {
+    const bits = this.patchBits;
+    // With the camera at rest only the sun moves what is in sight, and slowly: a look every few frames will do.
+    if (moved || this.patchesStale || (shadow === null) !== this.unshadowed || (this.cullTick++ & 3) === 0) {
+      this.patchesStale = false;
+      this.unshadowed = shadow === null;
+      const box = this.patchBox;
+      const r = this.fieldReach;
+      let changed = false;
+      for (let pz = 0; pz < PATCH_N; pz++) {
+        for (let px = 0; px < PATCH_N; px++) {
+          const i = pz * PATCH_N + px;
+          box.min.set(px * PATCH - r, this.patchLo[i], pz * PATCH - r);
+          box.max.set((px + 1) * PATCH + r, this.patchHi[i], (pz + 1) * PATCH + r);
+          const b = (view.intersectsBox(box) ? SEEN : 0) | (shadow && shadow.intersectsBox(box) ? SHADOWED : 0);
+          if (b !== bits[i]) {
+            bits[i] = b;
+            changed = true;
+          }
+        }
+      }
+      if (changed) this.sightVersion++;
+    }
+    for (const f of this.fields) f.show(bits, this.sightVersion, view, eye, moved);
   }
 
   private rebuildNodes(): void {
@@ -960,7 +1246,7 @@ export class WorldView {
           (mat === M_ORE ? this.oreLumps : this.brimLumps).push(m, c.setRGB(1, 1, 1));
           continue;
         }
-        let pool: Pool | null = null;
+        let pool: Field | null = null;
         if (mat === M_GRASS) pool = r < 0.24 ? this.tufts[0] : r < 0.31 ? this.tufts[1] : r < 0.37 ? this.tufts[2] : r < 0.4 ? this.pebbles : null;
         else if (mat === M_SAND) pool = r < 0.05 ? this.pebbles : r < 0.08 ? this.tufts[2] : null;
         else if (mat === M_ROCK) pool = r < 0.1 ? this.pebbles : null;
@@ -1032,6 +1318,8 @@ export class WorldView {
     }
     if (this.turfVersion !== w.terrain.version) {
       this.turfVersion = w.terrain.version;
+      this.measurePatches();
+      this.patchesStale = true;
       this.rebuildTurf();
     }
     this.updateGates(dt);
@@ -1045,7 +1333,7 @@ export class WorldView {
     const tq = this.tq;
 
     // Loose bodies, straight from the physics world.
-    const loose = [this.debrisStone, this.debrisWood, this.shards, this.boulders, this.logs];
+    const loose = [this.debrisStone, this.debrisWood, this.shards, this.boulders, this.logs, this.fallen];
     for (const pool of loose) pool.begin();
     for (const d of game.phys.debris) {
       game.phys.read(d, tp, tq);
@@ -1065,6 +1353,12 @@ export class WorldView {
       } else if (d.kind === DK_BOULDER) {
         m.compose(p, q, s.setScalar(d.size * k));
         this.boulders.push(m);
+      } else if (d.kind === DK_ROCK) {
+        // It shrinks as it is broken up and carried off, a basketful at a time.
+        const part = Math.cbrt(Math.max(0.15, d.worth / Math.max(1, d.worth0)));
+        m.compose(p, q, s.setScalar(d.size * k * (0.62 + 0.38 * part)));
+        c.copy(ROCK_TINT[d.tint] ?? ROCK_TINT[0]).multiplyScalar(0.92 + (d.seed % 1) * 0.16);
+        this.fallen.push(m, c);
       } else if (d.kind === DK_LOG) {
         // Each is turned about its own length, so no two lie with the same knot up.
         q.multiply(this.q2.setFromAxisAngle(Y_AXIS, d.seed * 6.283));
@@ -1101,6 +1395,42 @@ export class WorldView {
     this.shafts.end();
     this.tars.end();
     this.motes.end();
+
+    // The fallen who wait: pale wisps going round the lamp, each on its own round, rising and sinking a little.
+    this.wisps.begin();
+    const lampAt = w.beacon;
+    for (let i = 0; i < Math.min(game.spirits, 12); i++) {
+      const a = time * (0.62 + (i % 3) * 0.13) * (i % 2 ? 1 : -1) + i * 2.399;
+      const r = 1.2 + 0.2 * Math.sin(time * 0.8 + i * 1.7);
+      const dir = i % 2 ? 1 : -1;
+      p.set(lampAt.x + 1 + Math.cos(a) * r, lampAt.y + 4.72 + 0.32 * Math.sin(time * 1.3 + i * 2.1), lampAt.z + 1 + Math.sin(a) * r);
+      this.v.set(-Math.sin(a) * dir, 0.3 * Math.cos(time * 1.3 + i * 2.1), Math.cos(a) * dir);
+      q.setFromUnitVectors(Z_AXIS, this.v.normalize());
+      m.compose(p, q, s.setScalar(0.92 + 0.08 * Math.sin(time * 3.1 + i)));
+      this.wisps.push(m);
+    }
+    this.wisps.end();
+
+    // What the keeper pointed at: a small pennon over it, bobbing, turning slowly.
+    this.marks.begin();
+    if (w.wantedNodes.size || game.wantedPieces.size) {
+      q.setFromAxisAngle(Y_AXIS, time * 0.9);
+      const bob = 0.07 * Math.sin(time * 3.2);
+      for (const id of w.wantedNodes) {
+        const n = w.nodes[id];
+        if (!n) continue;
+        m.compose(p.set(n.x + 0.5, n.y + (n.kind === 'tree' ? 7.1 : n.kind === 'flax' ? 1.25 : 1.45) + bob, n.z + 0.5), q, s.setScalar(n.kind === 'tree' ? 1.9 : 1.25));
+        this.marks.push(m);
+      }
+      for (const id of game.wantedPieces) {
+        const d = game.phys.piece(id);
+        if (!d || d.dead) continue;
+        game.phys.read(d, tp, tq);
+        m.compose(p.set(tp.x, tp.y + 0.75 + bob, tp.z), q, s.setScalar(1.15));
+        this.marks.push(m);
+      }
+    }
+    this.marks.end();
 
     // War machines turn towards what they shoot at.
     for (const [id, o] of this.devices) {

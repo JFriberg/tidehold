@@ -2,7 +2,7 @@
 // Run with: npm run balance [seed ...]
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
-import { BLOCKS, BT, FINAL_NIGHT, MAP, ROLES, SEA, TICK, colOf, idx, type Role } from '../src/sim/config';
+import { BLOCKS, BT, FINAL_NIGHT, LAMP_ITEM, MAP, ROLES, SEA, TICK, cellX, cellY, cellZ, colOf, idx, recipeFor, type ResKind, type Role } from '../src/sim/config';
 import * as CONFIG from '../src/sim/config';
 import type { PlanCell } from '../src/sim/world';
 
@@ -144,7 +144,10 @@ let extraBrim = 0;
  * Shows what taking those lights is worth: their raiders stay in the sea, and islanders follow them in.
  */
 let douseDay = 0;
+/** `crafts` on the command line: every half minute of daylight, say what the crafters and the workshops are at. */
+let showCrafts = false;
 
+let dumped = false;
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
   const bumped = { day: 0, night: 0, up: 0, who: new Map<string, number>() };
@@ -200,14 +203,27 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
   if (builds) {
     const loom = spot(g, BT.Loom, taken, 2, 3);
     if (loom) g.placeBlueprints([{ ...loom, type: BT.Loom }]);
-    // Pallets for what the camp cannot hold, outside the wall where there is room for them.
+    // More stockpiles beside the yard the game starts with (they cost nothing): most of them kept for
+    // stone, which stands only four blocks to a stack. And how much of each thing is enough.
+    // The quarry is chosen first, and nothing is laid out on it or right beside it: the pit needs its rim to climb out by.
+    quarry = quarryCols(g);
+    for (const q of quarry) for (let dz = -3; dz <= 2; dz++) for (let dx = -3; dx <= 2; dx++) taken.add(colOf(q.x + dx, q.z + dz));
     const yard: PlanCell[] = [];
-    for (let i = 0; i < (policy === 'fighters' ? 3 : 6); i++) {
-      const at = spot(g, BT.Depot, taken, walls ? 6 : 3, walls ? 8 : 5);
-      if (at) yard.push({ ...at, type: BT.Depot });
+    const more = policy === 'fighters' ? 4 : 12;
+    for (let i = 0; i < more; i++) {
+      const at = spot(g, BT.Depot, taken, 6, 14);
+      if (at) yard.push({ ...at, type: BT.Depot, want: i < (walls ? more - 4 : 1) ? 'stone' : undefined });
     }
     g.placeBlueprints(yard);
-    quarry = quarryCols(g);
+    const caps: [ResKind, number][] = walls
+      ? [['stone', 48], ['wood', 60], ['logs', 8], ['ore', 20], ['iron', 20], ['brim', 20], ['rope', 10], ['flax', 10]]
+      : [['stone', 16], ['wood', 48], ['logs', 8], ['rope', 10], ['flax', 10]];
+    for (const [k, n] of caps) g.setLimit(k, n);
+    // A second rack for each weapon, by the beacon: the two the game starts with hold four each.
+    for (const kind of ['blade', 'bow'] as const) {
+      const at = spot(g, BT.Rack, taken, 2, 3);
+      if (at) g.placeBlueprints([{ ...at, type: BT.Rack, want: kind }]);
+    }
     for (let i = 0; i < 2; i++) g.markDig(quarry);
     // A depot on the home side of the quarry, so that the stone has a short way to go.
     if (quarry.length) {
@@ -218,6 +234,8 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       for (let z = Math.round(mz) - 4; z <= Math.round(mz) + 4; z++) {
         for (let x = Math.round(mx) - 4; x <= Math.round(mx) + 4; x++) {
           if (Math.max(Math.abs(x - mx), Math.abs(z - mz)) < 3.4) continue;
+          // One clear cell between the stack and the pit, all the way round.
+          if (quarry.some((q) => q.x >= x - 2 && q.x <= x + 3 && q.z >= z - 2 && q.z <= z + 3)) continue;
           const y = g.terrain.h[colOf(x, z)];
           if (!g.world.canPlace(BT.Depot, x, y, z)) continue;
           const d = Math.hypot(x - b.x, z - b.z) + Math.hypot(x - mx, z - mz) * 2;
@@ -247,12 +265,16 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     // By day all hands work but one, who keeps watch from the second day on. At dusk the fighters arm.
     const f = phase === 'dusk' ? wanted : g.day === 1 ? 0 : 1;
     const archers = Math.ceil(f * 0.7);
+    // The weapons tonight's watch will bear are ordered by day: the workshops make them and hang them on the racks.
+    const bowsTonight = Math.ceil(wanted * 0.7);
+    g.setLimit('bow', Math.max(3, bowsTonight));
+    g.setLimit('blade', Math.max(3, wanted - bowsTonight));
     let rest = n - f;
     const builders = Math.min(rest, policy === 'fighters' ? 1 : Math.max(2, Math.round(rest * 0.28)));
     rest -= builders;
     // The other trades, most needed first: every hand left over takes the next one in the list.
     const order: Role[] = fort
-      ? ['quarrier', 'crafter', 'quarrier', 'woodcutter', 'miner', 'forager', 'miner', 'quarrier', 'woodcutter', 'crafter', 'miner']
+      ? ['quarrier', 'crafter', 'quarrier', 'woodcutter', 'forager', 'miner', 'miner', 'quarrier', 'woodcutter', 'crafter', 'miner']
       : walls
         ? ['quarrier', 'crafter', 'quarrier', 'woodcutter', 'forager', 'woodcutter', 'quarrier']
         : ['crafter', 'woodcutter', 'forager', 'quarrier', 'woodcutter'];
@@ -275,7 +297,10 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     // question is whether the stores hold what the glass and the lamp will take together.
     if (wards < lampPlan.length) {
       const next = lampPlan[wards];
-      const cost = BLOCKS[next.type].cost as Partial<Record<string, number>>;
+      // A lamp is made at the bench once it has been laid out, and so is the brimglass in it: the question
+      // is whether the stores hold what the glass and the lamp will take together.
+      const item = LAMP_ITEM[next.type]!;
+      const cost = (g.res[item] > 0 ? {} : recipeFor(item)!.r.in) as Partial<Record<string, number>>;
       const toCast = Math.max(0, (cost.glass ?? 0) - g.res.glass);
       let benchUp = false;
       let waiting = false;
@@ -285,10 +310,10 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       }
       for (const id of g.world.blueprints) {
         const d = g.world.blocks[id]!;
-        if (BLOCKS[d.type].cost.glass) waiting = true;
+        if (LAMP_ITEM[d.type]) waiting = true;
       }
       const enough =
-        (toCast === 0 || benchUp) &&
+        benchUp &&
         g.res.iron >= (cost.iron ?? 0) + toCast &&
         g.res.brim >= toCast * 3 &&
         g.res.stone >= (cost.stone ?? 0) &&
@@ -326,6 +351,19 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     if (!g.night && !g.warned && g.time - lastLook > 30) {
       lastLook = g.time;
       allocate('day');
+      if (showCrafts) {
+        const r = g.res;
+        const hands = g.units
+          .filter((u) => u.alive && u.team === 0 && (u.role === 'crafter' || u.role === 'builder' || u.role === 'woodcutter'))
+          .map((u) => `${u.role.slice(0, 2)}:${u.task ? u.task.t + ('phase' in u.task ? u.task.phase : '') + (u.task.t === 'craft' ? '>' + u.task.out : '') : '-'}${u.carryN ? '[' + u.carry + u.carryN + ']' : ''}`)
+          .join(' ');
+        const shops = [...g.world.workshops].map((id) => g.world.blocks[id]!).map((b) => `${BLOCKS[b.type].key}${b.got ? JSON.stringify(b.got) : ''}>${g.craftable(b)?.out ?? '-'}`).join(' ');
+        console.log(`    d${g.day} t${Math.round(g.clock)} logs ${r.logs} wood ${r.wood} flax ${r.flax} rope ${r.rope} ore ${r.ore} iron ${r.iron} brim ${r.brim} glass ${r.glass} blade ${r.blade} bow ${r.bow} | room wood ${g.roomFor('wood')} logs ${g.roomFor('logs')} | ${hands} | ${shops}`);
+      }
+    }
+    if (showCrafts && g.night && Math.floor(g.time / 25) !== Math.floor((g.time - TICK) / 25)) {
+      const w = (role: 'guard' | 'archer'): string => `${g.countRole(role) - g.unarmed(role)}/${g.countRole(role)}`;
+      console.log(`    night ${g.day} t${Math.round(g.clock)}: archers armed ${w('archer')}, guards armed ${w('guard')}, on racks: bows ${g.res.bow} blades ${g.res.blade}, enemies ${g.enemies}, crew ${g.crew}`);
     }
     if (g.warned && !armed) {
       armed = true;
@@ -344,8 +382,59 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       );
       console.log(
         `         raiders at ${en.map((e) => `${e.kind[0]}(${(e.x - b.x - 1).toFixed(0)},${(e.y - b.y).toFixed(0)},${(e.z - b.z - 1).toFixed(0)})${e.breakId ? '*' : ''}${e.target ? '!' : ''}`).join(' ')}` +
-          ` | archers at ${ar.map((u) => `(${(u.x - b.x - 1).toFixed(0)},${(u.y - b.y).toFixed(0)},${(u.z - b.z - 1).toFixed(0)})${u.target ? '!' : ''}`).join(' ')}`,
+          ` | archers at ${ar.map((u) => `(${(u.x - b.x - 1).toFixed(0)},${(u.y - b.y).toFixed(0)},${(u.z - b.z - 1).toFixed(0)})${u.target ? '!' : ''}${u.armed ? '' : '~'}${u.task ? ':' + u.task.t : ''}${u.station >= 0 ? '@' + ((u.station % MAP) - b.x - 1) + ',' + ((((u.station / MAP) | 0) % MAP) - b.z - 1) : ''}${u.path ? 'p' + u.path.length : ''}`).join(' ')}`,
       );
+    }
+    if (trace && g.night && g.day === trace && !dumped && g.clock - g.dayLen > 20) {
+      dumped = true;
+      const w = g.world;
+      for (const u of g.units.filter((x) => x.alive && x.team === 0 && x.role === 'archer')) {
+        const goals = g.fetchGoals(['bow']);
+        const path = g.nav.findPath(u.cell, goals);
+        console.log(`    archer ${u.id} cell ${cellX(u.cell) - b.x},${cellY(u.cell) - b.y},${cellZ(u.cell) - b.z} goals ${goals.length} path ${path ? path.length : 'none'} res.bow ${g.res.bow}`);
+      }
+      {
+        const goals = g.fetchGoals(['bow']);
+        console.log(`    goals at ${goals.map((c) => `${cellX(c) - b.x},${cellY(c) - b.y},${cellZ(c) - b.z}`).join(' ')}`);
+        const home = idx(b.x - 1, b.y, b.z + 1);
+        console.log(`    from the beacon's side (${g.nav.standable(b.x - 1, b.y, b.z + 1) ? 'standable' : 'not standable'}) to the racks: ${g.nav.findPath(home, goals)?.length ?? 'none'}`);
+        for (const u of g.units.filter((x) => x.alive && x.team === 0)) {
+          const toHome = g.nav.findPath(u.cell, [home]);
+          console.log(`    ${u.role} ${u.id} at ${cellX(u.cell) - b.x},${cellY(u.cell) - b.y},${cellZ(u.cell) - b.z} (ground ${w.terrain.h[colOf(cellX(u.cell), cellZ(u.cell))] - b.y}) task ${u.task?.t ?? '-'} to the beacon: ${toHome ? toHome.length : 'none'} standable ${g.nav.standable(cellX(u.cell), cellY(u.cell), cellZ(u.cell))}`);
+        }
+      }
+      {
+        const gx = b.x, gz = b.z + 5;
+        for (let x = gx - 2; x <= gx + 3; x++) {
+          const ground = w.terrain.h[colOf(x, gz)];
+          let col = `    gateway x${x - b.x}: ground ${ground - b.y}`;
+          for (let y = Math.min(ground, b.y); y < b.y + 4; y++) {
+            const id = w.cellBlock[idx(x, y, gz)];
+            const bl = id ? w.blocks[id]! : null;
+            col += ` y${y - b.y}:${bl ? BLOCKS[bl.type].key + (bl.built ? '' : '?') : '.'}${g.nav.standable(x, y, gz) ? 's' : ''}`;
+          }
+          console.log(col);
+        }
+        const out = idx(gx, w.terrain.h[colOf(gx, gz + 1)], gz + 1);
+        const inn = idx(gx, w.terrain.h[colOf(gx, gz - 1)], gz - 1);
+        console.log(`    outside the gate to inside it: ${g.nav.findPath(out, [inn])?.length ?? 'none'}; refused so far ${JSON.stringify((g as unknown as { stats: Record<string, number> }).stats)}`);
+      }
+      const u0 = g.units.find((x) => x.alive && x.team === 0 && x.role === 'archer');
+      if (u0) {
+        const cx = cellX(u0.cell), cz = cellZ(u0.cell);
+        for (let z = cz - 9; z <= cz + 9; z++) {
+          let row = '';
+          for (let x = cx - 12; x <= cx + 12; x++) {
+            const c = colOf(x, z);
+            const h = w.terrain.h[c] - b.y;
+            let top = 0;
+            for (let y = w.terrain.h[c]; y < w.terrain.h[c] + 4; y++) if (w.cellBlock[idx(x, y, z)]) top = w.blocks[w.cellBlock[idx(x, y, z)]]!.type;
+            const who = g.units.some((x2) => x2.alive && x2.team === 0 && cellX(x2.cell) === x && cellZ(x2.cell) === z);
+            row += who ? ' @ ' : top ? (' ' + BLOCKS[top].key.slice(0, 2)) : w.colBlocked[c] ? ' ^^' : w.digMark[c] ? (' d' + (h < 0 ? -h : h)) : (h < 0 ? ' -' + -h : '  ' + h).slice(-3);
+          }
+          console.log('    ' + row);
+        }
+      }
     }
     if (g.day !== lastDay) {
       const fighters = g.countRole('archer') + g.countRole('guard');
@@ -389,6 +478,7 @@ async function main(): Promise<void> {
     return;
   }
   const only = raw.find((a) => ['nothing', 'fighters', 'walls', 'fortress'].includes(a)) as Policy | undefined;
+  showCrafts = raw.includes('crafts');
   const brim = raw.find((a) => a.startsWith('brim='));
   if (brim) extraBrim = Number(brim.slice(5)) || 0;
   const douseArg = raw.find((a) => a.startsWith('douse='));

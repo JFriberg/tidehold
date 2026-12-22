@@ -1,16 +1,16 @@
 import {
   MAP, MAXY, SEA, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
-  UNITS, GUARD, ARCHER, MAX_WORKERS, ARRIVALS_PER_DAWN, KIT_COST, START_RES, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD,
-  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAPS, GRAVEL, LOOSE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, MINE,
-  DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, sizeOf, idx, colOf, cellX, cellY, cellZ, costText,
-  type Cost, type NodeKind, type ResKind, type Role, type UnitKind,
+  UNITS, GUARD, ARCHER, MAX_WORKERS, ARRIVALS_PER_DAWN, START_YARD, START_RACKS, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD, WEAPONS, WEAPON_OF, LAMP_ITEMS, RES_ONE,
+  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, PILE_CAPS, GRAVEL, LOOSE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, MINE, isStore, sizeOf, resText, recipeFor,
+  DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, LIMITED, LIMIT_MAX, START_LIMITS, extent, idx, colOf, cellX, cellY, cellZ, costText,
+  loadPace, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, REVIVE, type Cost, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind,
 } from './config';
 import { RNG, clamp, smoothstep } from './rng';
 import { Terrain } from './terrain';
 import { World, type Block, type Cairn, type ResNode, type PlanCell } from './world';
 import { Nav } from './nav';
-import { Physics, DK_BOULDER, DK_CHUNK, DK_LOG, DK_BLOCK, type Debris, type RagState } from './physics';
-import { makeUnit, SEG_WALK, type Unit } from './units';
+import { Physics, DK_BOULDER, DK_CHUNK, DK_LOG, DK_BLOCK, DK_ROCK, type Debris, type RagState } from './physics';
+import { makeUnit, fights, SEG_WALK, type Unit } from './units';
 import { tickCrew, releaseTask } from './crew';
 import { tickRaider } from './raiders';
 
@@ -79,6 +79,15 @@ function waysApart(ax: number, az: number, bx: number, bz: number, cx: number, c
   return Math.hypot(wx + ux * s - vx * t, wz + uz * s - vz * t);
 }
 
+/** The levels someone asked out of a cell tries to step to, in this order. */
+const NUDGE_DY = [0, 1, -1];
+
+/** How a game is set up (the same for everyone in a shared hold). */
+export interface GameOpts {
+  /** Build only: no raids, no drowned lights, no seventh night. */
+  peaceful?: boolean;
+}
+
 export class Game {
   readonly rng: RNG;
   readonly terrain: Terrain;
@@ -87,15 +96,13 @@ export class Game {
   readonly phys: Physics;
   readonly units: Unit[] = [];
   readonly byId = new Map<number, Unit>();
-  /** What all the stores hold together. Read it freely; change it only through the store methods below. */
-  readonly res: Record<ResKind, number> = { ...START_RES };
-  /** What lies at the camp by the beacon (the rest is on the stockpiles). */
-  readonly camp: Record<ResKind, number> = { ...START_RES };
-  /** Weapons the hold owns; one is needed per guard / archer. */
-  readonly kits = { guard: 0, archer: 0 };
+  /** What all the stores hold together: the stockpiles and the weapon racks. Read it freely; change it only through the store methods below. */
+  readonly res: Record<ResKind, number> = Object.fromEntries(ALL_RES.map((k) => [k, 0])) as Record<ResKind, number>;
+  /** The most of each thing the player wants gathered or made (set in the stores panel); absent = no limit. */
+  readonly limits: Partial<Record<ResKind, number>> = { ...START_LIMITS };
   readonly projs: Proj[] = [];
   readonly turrets = new Map<number, Turret>();
-  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0 };
+  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0, revived: 0 };
 
   time = 0;
   day = 1;
@@ -113,8 +120,14 @@ export class Game {
   /** Shore columns where tonight's raid comes ashore. */
   landing: number[] = [];
   enemies = 0;
-  /** How many of the enemies are wardens of a drowned light (they are no part of the night's raid). */
+  /** How many of the enemies are wardens of a drowned light - its standing guard, and those it calls (they are no part of the night's raid). */
   wardens = 0;
+  /** Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. */
+  readonly peaceful: boolean;
+  /** The fallen who wait by the lamp to be called back. */
+  spirits = 0;
+  /** How much light the beacon has gathered for calling one of them back, 0..1. It gathers only while someone waits. */
+  charge = 0;
   crew = 0;
   idleCrew = 0;
   /** Blueprints the crew recently could not get to. */
@@ -128,6 +141,7 @@ export class Game {
   private wardT = 0;
   private lampT = 0;
   private lastRoomNote = -100;
+  private lastArmNote = -100;
   private lastSpillNote = -100;
   private hintT = 0;
   private readonly hinted = new Set<string>();
@@ -135,6 +149,8 @@ export class Game {
   private readonly rebuilds: { type: BT; x: number; y: number; z: number; dir: number; at: number }[] = [];
   private readonly hashP: Unit[][] = [];
   private readonly hashE: Unit[][] = [];
+  private readonly hashUsedP: number[] = [];
+  private readonly hashUsedE: number[] = [];
   private readonly rs: RagState = { x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1, speed: 0 };
   private readonly tp = { x: 0, y: 0, z: 0 };
   private readonly tq = { x: 0, y: 0, z: 0, w: 1 };
@@ -143,7 +159,8 @@ export class Game {
   private nextUnitId = 1;
   private looseNavV = -1;
 
-  constructor(readonly seed: number) {
+  constructor(readonly seed: number, opts: GameOpts = {}) {
+    this.peaceful = !!opts.peaceful;
     this.rng = new RNG(seed);
     this.terrain = new Terrain(seed);
     this.world = new World(this.terrain, this.rng);
@@ -151,18 +168,41 @@ export class Game {
     this.phys = new Physics(this.world, new RNG((seed ^ 0x5bd1e995) >>> 0));
     this.world.phys = this.phys;
     this.world.onPileGone = (b, how) => this.pileGone(b, how);
+    this.world.onGoodsGone = (b) => this.goodsGone(b);
     for (let i = 0; i < HW * HW; i++) {
       this.hashP.push([]);
       this.hashE.push([]);
     }
     this.placeCamp();
+    this.layYard();
     // Two to build, two to break stone, one to fell and one at the sawhorse.
     const roles: Role[] = ['builder', 'builder', 'quarrier', 'quarrier', 'woodcutter', 'crafter', 'builder', 'miner'];
     for (let i = 0; i < START_WORKERS; i++) {
       const u = this.spawnWorker();
       if (u) u.role = roles[i % roles.length];
     }
+    if (this.peaceful) {
+      // No sea-things at all: the lights the sea had taken are only cold.
+      for (const c of this.world.cairns) c.foe = c.foe0 = false;
+    } else for (const c of this.world.cairns) if (c.foe) this.postGuard(c, false);
     this.world.events.length = 0; // nothing is listening yet; the view builds from the lists
+  }
+
+  /**
+   * Bring a drowned light's guard up to strength: on the ground beside it when the island is new, and out
+   * of the water round its skerry after that (at dusk).
+   */
+  private postGuard(c: Cairn, fromSea: boolean): void {
+    let alive = 0;
+    for (const u of this.units) if (u.alive && u.gloom === c.id) alive++;
+    const spots: [number, number][] = [[2, 1], [-2, 0], [0, -2], [1, 2], [-1, -2], [2, -1]];
+    for (let i = alive; i < CAIRN_GUARD.length; i++) {
+      const [dx, dz] = spots[i % spots.length];
+      const cell = fromSea ? this.shoreBy(c) : this.nav.nearestStandable(c.x + dx, c.y, c.z + dz, 4, true);
+      if (cell < 0) continue;
+      this.spawnEnemy(CAIRN_GUARD[i], cell).gloom = c.id;
+      this.wardens++;
+    }
   }
 
   /** What the islanders brought with them: a sawhorse beside the beacon, so the first logs can be sawn. */
@@ -220,10 +260,12 @@ export class Game {
   // ---- spatial hash ---------------------------------------------------------------------------
 
   private rebuildHash(): void {
-    for (let i = 0; i < HW * HW; i++) {
-      this.hashP[i].length = 0;
-      this.hashE[i].length = 0;
-    }
+    // (Only the cells that held somebody are emptied: the island is large and mostly empty.)
+    const usedP = this.hashUsedP, usedE = this.hashUsedE;
+    for (let i = 0; i < usedP.length; i++) this.hashP[usedP[i]].length = 0;
+    for (let i = 0; i < usedE.length; i++) this.hashE[usedE[i]].length = 0;
+    usedP.length = 0;
+    usedE.length = 0;
     let enemies = 0;
     let crew = 0;
     let idle = 0;
@@ -231,12 +273,15 @@ export class Game {
       if (!u.alive) continue;
       const bx = clamp((u.x / HASH) | 0, 0, HW - 1);
       const bz = clamp((u.z / HASH) | 0, 0, HW - 1);
+      const cell = bz * HW + bx;
       if (u.team === 0) {
-        this.hashP[bz * HW + bx].push(u);
+        if (this.hashP[cell].length === 0) usedP.push(cell);
+        this.hashP[cell].push(u);
         crew++;
         if (u.idle) idle++;
       } else {
-        this.hashE[bz * HW + bx].push(u);
+        if (this.hashE[cell].length === 0) usedE.push(cell);
+        this.hashE[cell].push(u);
         enemies++;
       }
     }
@@ -297,7 +342,7 @@ export class Game {
     return busy;
   }
 
-  /** Ask idle crew standing in a cell to step aside (something is about to be built there). */
+  /** Ask idle crew standing in a cell to step aside (something is about to be built there, or earth tipped in). */
   nudgeFrom(cell: number): void {
     const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
     this.forNear(0, x + 0.5, z + 0.5, 1.6, (u) => {
@@ -306,7 +351,8 @@ export class Game {
       for (let k = 0; k < 8; k++) {
         const dx = [1, -1, 0, 0, 1, 1, -1, -1][k];
         const dz = [0, 0, 1, -1, 1, -1, 1, -1][k];
-        for (let dy = 0; dy >= -1; dy--) {
+        // (Level first, then up - out of the hole that is being filled - and then down.)
+        for (const dy of NUDGE_DY) {
           const c = idx(x + dx, y + dy, z + dz);
           if (this.nav.standable(x + dx, y + dy, z + dz) && this.nav.canStep(cell, c)) {
             u.path = [c];
@@ -323,41 +369,65 @@ export class Game {
 
   // ---- resources ------------------------------------------------------------------------------
 
+  /** Do the stores hold all of this? */
   canAfford(c: Cost): boolean {
     for (const k of SPEND) if ((c[k] ?? 0) > this.res[k]) return false;
     return true;
   }
 
-  /** Take what something costs out of the stores, the ones nearest (x, z) first. */
-  pay(c: Cost, x?: number, z?: number): void {
-    for (const k of SPEND) if (c[k]) this.take(k, c[k]!, x, z);
+  /** What a blueprint still wants brought to it: what it is built from, less what lies there already. */
+  lackOf(b: Block): Cost {
+    const cost = BLOCKS[b.type].cost;
+    if (!b.got) return cost;
+    const out: Cost = {};
+    for (const k of SPEND) {
+      const n = (cost[k] ?? 0) - (b.got[k] ?? 0);
+      if (n > 0) out[k] = n;
+    }
+    return out;
   }
 
-  refund(c: Cost, x?: number, z?: number): void {
-    for (const k of SPEND) if (c[k]) this.add(k, c[k]!, x, z);
+  /** Lay materials down at a blueprint, or at a workshop that is to work them. */
+  bring(b: Block, kind: ResKind, n: number): void {
+    if (n <= 0) return;
+    if (!b.got) b.got = {};
+    b.got[kind] = (b.got[kind] ?? 0) + n;
+    this.world.costVersion++;
+    this.world.ev({ t: 'brought', block: b, kind, n });
+  }
+
+  /** Set a mixed lot of goods down loose at a place. */
+  spill(c: Partial<Record<ResKind, number>>, x: number, y: number, z: number): void {
+    for (const k of ALL_RES) if (c[k]) this.dropLoose(x, y, z, k, c[k]!);
   }
 
   // ---- stores ---------------------------------------------------------------------------------
-  // Materials lie in real places: at the camp by the beacon, which holds a little of everything, and
-  // on stockpiles, each of which holds one kind and only as much as fits in its two-by-two-by-two stack.
-  // The crew carries to the nearest store with room and fetches from the nearest that has what is wanted.
-  // Gravel is the one thing that changes where it lies: ten of it in one store are set into four blocks of stone.
+  // Everything the crew builds with lies in a real place: on a stockpile, which holds one kind of thing
+  // and only as much as fits in its two-by-two-by-two stack, or - the weapons - on a weapon rack. Nothing
+  // is built from what lies loose on the ground: that is carried to a stockpile first. The crew carries
+  // to the nearest store with room and fetches from the nearest that has what is wanted. Gravel is the
+  // one thing that changes where it lies: ten of it on one stockpile are set into four blocks of stone.
 
   /** Is this material one a stockpile set aside for `want` takes? A stack for stone is where the gravel goes. */
   private pileWants(want: ResKind | null, kind: ResKind): boolean {
     return !want || want === kind || (want === 'stone' && kind === 'gravel');
   }
 
-  /** May this stockpile take (more of) this material? Not if it is set aside for another, or holds another, or is full. */
+  /**
+   * May this store take (more of) this? A weapon rack takes weapons, a stockpile everything else - and
+   * neither if it is set aside for another kind, holds another, or is full.
+   */
   pileTakes(b: Block, kind: ResKind): boolean {
-    if (b.demolish || !this.pileWants(b.want, kind)) return false;
+    if (!b.built || b.demolish || b.deep) return false;
+    if ((b.type === BT.Rack) !== WEAPONS.includes(kind)) return false;
+    if (!this.pileWants(b.want, kind)) return false;
     return b.stock === 0 || (b.store === kind && b.stock < PILE_CAPS[kind]);
   }
 
-  /** Free room for a material in all the stores together. */
+  /** Free room for a kind of thing in all the stores together. */
   roomFor(kind: ResKind): number {
     const w = this.world;
-    let room = Math.max(0, CAMP_CAP - this.camp[kind]);
+    let room = 0;
     for (const id of w.depots) {
       const b = w.blocks[id]!;
       if (this.pileTakes(b, kind)) room += PILE_CAPS[kind] - b.stock;
@@ -365,53 +435,54 @@ export class Game {
     return room;
   }
 
-  /** How much of a material the stores could hold as they stand (empty stockpiles not set aside for another count for every kind). */
-  capacityFor(kind: ResKind): number {
+  /**
+   * Is there room for this that does not use up the last free stockpiles? Idle hands gather only as long
+   * as there is: a stack that already holds it or is set aside for it, or more than two standing empty.
+   */
+  spareRoom(kind: ResKind): boolean {
     const w = this.world;
-    let cap = CAMP_CAP;
+    let free = 0;
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (!b.demolish && this.pileWants(b.want, kind) && (b.stock === 0 || b.store === kind)) cap += PILE_CAPS[kind];
+      if (!this.pileTakes(b, kind)) continue;
+      if (b.stock > 0 || b.want) return true;
+      free++;
+    }
+    return free > 2;
+  }
+
+  /** How much of a kind the stores could hold as they stand (empty ones not set aside for another count for every kind). */
+  capacityFor(kind: ResKind): number {
+    const w = this.world;
+    let cap = 0;
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.demolish || b.deep || (b.type === BT.Rack) !== WEAPONS.includes(kind)) continue;
+      if (this.pileWants(b.want, kind) && (b.stock === 0 || b.store === kind)) cap += PILE_CAPS[kind];
     }
     return cap;
   }
 
-  /**
-   * Gravel is set into stone wherever enough of it lies together: GRAVEL.per of it in one store become
-   * GRAVEL.makes blocks. On a stockpile that is the whole stack; at the camp it goes on for as long as
-   * there is room for the stone.
-   */
-  private setStone(store: Block | null): void {
-    const w = this.world;
-    if (!store) {
-      const bc = w.beacon;
-      while (this.camp.gravel >= GRAVEL.per && this.camp.stone + GRAVEL.makes <= CAMP_CAP) {
-        this.camp.gravel -= GRAVEL.per;
-        this.camp.stone += GRAVEL.makes;
-        this.res.gravel -= GRAVEL.per;
-        this.res.stone += GRAVEL.makes;
-        this.stats.set += GRAVEL.makes;
-        w.ev({ t: 'stoneSet', x: bc.x + 1, y: bc.y + 0.6, z: bc.z + 1, n: GRAVEL.makes });
-      }
-      return;
-    }
-    if (store.store !== 'gravel' || store.stock < GRAVEL.per) return;
+  /** Gravel is set into stone where enough of it lies together: GRAVEL.per of it on one stockpile become GRAVEL.makes blocks. */
+  private setStone(store: Block): void {
+    if (store.deep || store.store !== 'gravel' || store.stock < GRAVEL.per) return;
     store.store = 'stone';
     store.stock = GRAVEL.makes;
     this.res.gravel -= GRAVEL.per;
     this.res.stone += GRAVEL.makes;
     this.stats.set += GRAVEL.makes;
-    w.ev({ t: 'stoneSet', x: store.x + 1, y: store.y + 1, z: store.z + 1, n: GRAVEL.makes });
+    this.world.ev({ t: 'stoneSet', x: store.x + 1, y: store.y + 1, z: store.z + 1, n: GRAVEL.makes });
   }
 
-  /** Set stockpiles aside for one material (null = whatever is set down first). What lies on them of another kind is carried off. */
+  /** Set stores aside for one kind of thing (null = whatever is set down first). What lies on them of another kind is carried off. */
   setPileKind(ids: readonly number[], kind: ResKind | null): number {
     const w = this.world;
     let n = 0;
     if (kind === 'gravel') kind = 'stone'; // gravel is only on its way to being stone
     for (const id of ids) {
       const b = w.blocks[id];
-      if (!b || b.type !== BT.Depot || b.want === kind) continue;
+      if (!b || !isStore(b.type) || b.deep || b.want === kind) continue;
+      if (kind && (b.type === BT.Rack) !== WEAPONS.includes(kind)) continue;
       b.want = kind;
       n++;
       w.ev({ t: 'pile', block: b });
@@ -420,15 +491,8 @@ export class Game {
     return n;
   }
 
-  /** Put some of a material into one store (null = the camp). Returns how much went in. */
-  putIn(store: Block | null, kind: ResKind, n: number): number {
-    if (!store) {
-      const k = Math.min(n, Math.max(0, CAMP_CAP - this.camp[kind]));
-      this.camp[kind] += k;
-      this.res[kind] += k;
-      if (kind === 'gravel') this.setStone(null);
-      return k;
-    }
+  /** Put some of a thing into one store. Returns how much went in. */
+  putIn(store: Block, kind: ResKind, n: number): number {
     if (!this.pileTakes(store, kind)) return 0;
     const k = Math.min(n, PILE_CAPS[kind] - store.stock);
     if (k <= 0) return 0;
@@ -441,46 +505,346 @@ export class Game {
     return k;
   }
 
-  /** Take some of a material out of one store (null = the camp). Returns how much came out. */
-  takeOut(store: Block | null, kind: ResKind, n: number): number {
-    if (!store) {
-      const k = Math.min(n, this.camp[kind]);
-      this.camp[kind] -= k;
-      this.res[kind] -= k;
-      if (kind === 'stone' && k > 0) this.setStone(null); // room again for the gravel that was waiting
-      return k;
-    }
+  /** Take some of a thing out of one store. Returns how much came out. */
+  takeOut(store: Block, kind: ResKind, n: number): number {
     if (store.store !== kind) return 0;
     const k = Math.min(n, store.stock);
     if (k <= 0) return 0;
     store.stock -= k;
-    if (store.stock === 0) store.store = null;
+    if (store.stock === 0) {
+      store.store = null;
+      if (store.deep) store.want = null;
+    }
     this.res[kind] -= k;
     this.world.storeVersion++;
     this.world.ev({ t: 'pile', block: store });
     return k;
   }
 
-  /** Put a material into the stores, the nearest with room first. What fits nowhere is set down loose on the ground there. */
+  /**
+   * Put a thing into the stores, the nearest with room first, without anyone carrying it (the start
+   * of a game, tests). What fits nowhere is set down loose on the ground there.
+   */
   add(kind: ResKind, n: number, x?: number, z?: number): void {
     if (n <= 0) return;
     const w = this.world;
     const bc = w.beacon;
     const px = x ?? bc.x + 1, pz = z ?? bc.z + 1;
-    const cands: { s: Block | null; d: number }[] = [];
-    if (this.camp[kind] < CAMP_CAP) cands.push({ s: null, d: Math.abs(bc.x + 1 - px) + Math.abs(bc.z + 1 - pz) });
+    const cands: { s: Block; d: number }[] = [];
     for (const id of w.depots) {
       const b = w.blocks[id]!;
       if (!this.pileTakes(b, kind)) continue;
       cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) + (b.stock === 0 && !b.want ? 3 : 0) });
     }
-    cands.sort((a, b) => a.d - b.d);
+    cands.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
     let left = n;
     for (const c of cands) {
       if (left <= 0) break;
       left -= this.putIn(c.s, kind, left);
     }
     if (left > 0) this.dropLoose(Math.floor(px), this.terrain.h[colOf(Math.floor(px), Math.floor(pz))], Math.floor(pz), kind, left);
+  }
+
+  /** Take a thing out of the stores, the nearest that have it first, without anyone carrying it (tests). Returns how much there was to take. */
+  take(kind: ResKind, n: number, x?: number, z?: number): number {
+    if (n <= 0) return 0;
+    const w = this.world;
+    const bc = w.beacon;
+    const px = x ?? bc.x + 1, pz = z ?? bc.z + 1;
+    const cands: { s: Block; d: number }[] = [];
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.store === kind && b.stock > 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
+    }
+    cands.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
+    let left = n;
+    for (const c of cands) {
+      if (left <= 0) break;
+      left -= this.takeOut(c.s, kind, left);
+    }
+    return n - left;
+  }
+
+  /**
+   * Places for stockpiles by the beacon, in the order they are taken: two columns of three either
+   * side of it (east first), then the rows before and behind it, then further out. Each is the corner
+   * cell of two cells by two, with an aisle to the next.
+   */
+  private yardPlaces(): [number, number][] {
+    const out: [number, number][] = [];
+    const first: [number, number][] = [
+      [2, -1], [2, 0], [2, 1], [-2, -1], [-2, 0], [-2, 1], [3, -1], [3, 0], [3, 1], [-3, -1], [-3, 0], [-3, 1],
+      // Behind the beacon, and on round its back corners. The ground in front of its door is left
+      // open: that is the way in, and where a gate will most likely stand.
+      [-1, -2], [0, -2], [1, -2], [2, -2], [-2, -2], [3, -2], [-3, -2], [-1, -3], [0, -3], [1, -3], [2, -3], [-2, -3],
+      [2, 2], [-2, 2], [3, 2], [-3, 2],
+    ];
+    const seen = new Set<number>();
+    const push = (i: number, j: number): void => {
+      const key = (i + 64) * 128 + j + 64;
+      if (seen.has(key) || (Math.abs(i) <= 1 && Math.abs(j) <= 1)) return;
+      seen.add(key);
+      out.push([i, j]);
+    };
+    for (const [i, j] of first) push(i, j);
+    for (let r = 3; r <= 9; r++) for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.max(Math.abs(i), Math.abs(j)) === r) push(i, j);
+    return out;
+  }
+
+  /** The next free place in the yard for a store with a foot of `n` cells by `n`: level ground at the beacon's foot, with nothing on it. */
+  private yardPlace(type: BT): { x: number; y: number; z: number } | null {
+    const w = this.world;
+    const bc = w.beacon;
+    const n = sizeOf(type);
+    for (const [i, j] of this.yardPlaces()) {
+      const x = bc.x + i * 3, z = bc.z + j * 3;
+      if (x < 2 || z < 2 || x + n >= MAP - 2 || z + n >= MAP - 2) continue;
+      let ok = true;
+      for (let dz = 0; dz < n && ok; dz++) for (let dx = 0; dx < n && ok; dx++) {
+        const c = colOf(x + dx, z + dz);
+        if (this.terrain.h[c] !== bc.y || w.colBlocked[c] || w.digMark[c] || this.terrain.reach[c] !== 1) ok = false;
+      }
+      if (ok && w.canPlace(type, x, bc.y, z)) return { x, y: bc.y, z };
+    }
+    return null;
+  }
+
+  /** Set up an empty stockpile (or weapon rack) at the next free place in the yard by the beacon, as a player would lay one out (tests). */
+  addPile(type: BT = BT.Depot): Block | null {
+    const at = this.yardPlace(type);
+    return at ? this.world.addBuilt(type, at.x, at.y, at.z) : null;
+  }
+
+  /** What the islanders brought with them stands on stockpiles either side of the beacon, with a few empty ones for what is gathered first. */
+  private layYard(): void {
+    const w = this.world;
+    const bc = w.beacon;
+    for (const [kind, n] of START_YARD) {
+      const at = this.yardPlace(BT.Depot);
+      const b = at ? w.addBuilt(BT.Depot, at.x, at.y, at.z) : null;
+      if (b && kind) {
+        this.putIn(b, kind, n);
+        b.want = kind; // each stack keeps to its kind, so that what is used up has its place to come back to
+      } else if (kind) this.dropLoose(bc.x + 3, bc.y, bc.z + 3, kind, n);
+    }
+    // The weapon racks stand close in, by the beacon's own corners.
+    const corners: [number, number][] = [[-1, -1], [2, -1], [-1, 2], [2, 2], [-2, 0], [3, 1], [0, -2], [1, 3]];
+    let at = 0;
+    for (const [kind, n] of START_RACKS) {
+      let rack: Block | null = null;
+      for (; at < corners.length && !rack; at++) {
+        const x = bc.x + corners[at][0], z = bc.z + corners[at][1];
+        if (this.terrain.h[colOf(x, z)] === bc.y && w.canPlace(BT.Rack, x, bc.y, z)) rack = w.addBuilt(BT.Rack, x, bc.y, z);
+      }
+      if (rack) {
+        this.putIn(rack, kind, n);
+        rack.want = kind;
+      } else this.dropLoose(bc.x + 3, bc.y, bc.z + 3, kind, n);
+    }
+  }
+
+  /**
+   * Put goods straight into the stores, cap or no cap (tests): on the stores that have room for them,
+   * and what is left over on a stack of its own by the beacon, which holds any amount.
+   */
+  grant(kind: ResKind, n: number): void {
+    if (n <= 0) return;
+    const w = this.world;
+    let left = n;
+    for (const id of [...w.depots].sort((a, b) => a - b)) {
+      if (left <= 0) break;
+      const b = w.blocks[id]!;
+      if (this.pileTakes(b, kind)) left -= this.putIn(b, kind, left);
+    }
+    if (left <= 0) return;
+    let deep: Block | null = null;
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.deep && (b.store === kind || b.stock === 0)) deep = b;
+    }
+    if (!deep) {
+      const type = WEAPONS.includes(kind) ? BT.Rack : BT.Depot;
+      const at = this.yardPlace(type);
+      deep = at ? w.addBuilt(type, at.x, at.y, at.z) : null;
+      if (deep) deep.deep = true;
+    }
+    if (!deep) {
+      this.dropLoose(w.beacon.x + 3, w.beacon.y, w.beacon.z + 3, kind, left);
+      return;
+    }
+    deep.store = kind;
+    deep.want = kind;
+    deep.stock += left;
+    this.res[kind] += left;
+    w.storeVersion++;
+    w.ev({ t: 'pile', block: deep });
+  }
+
+  /** A store with something in it has left the world: what was in it lies on the ground, until it is carried to another. */
+  private pileGone(b: Block, how: 'debris' | 'vanish' | 'cancel'): void {
+    const kind = b.store;
+    const n = b.stock;
+    if (!kind || n <= 0) return;
+    b.stock = 0;
+    b.store = null;
+    this.res[kind] -= n;
+    this.dropLoose(b.x, b.y, b.z, kind, n);
+    if (how === 'debris') this.note(`A ${b.type === BT.Rack ? 'weapon rack' : 'stockpile'} was smashed: its ${resText(kind, n)} lie scattered on the ground.`, 'bad');
+  }
+
+  /** A blueprint or a workshop has gone that had materials lying at it: they lie on the ground there now. */
+  private goodsGone(b: Block): void {
+    if (!b.got) return;
+    this.spill(b.got, b.x, b.y, b.z);
+    b.got = null;
+    this.world.costVersion++;
+  }
+
+  /** Cells beside every store that has room for this. */
+  dropGoals(kind: ResKind): number[] {
+    const w = this.world;
+    const out: number[] = [];
+    // A yard fills one stack at a time: an empty one is only taken when no part-filled one of this kind lies near it.
+    // And stacks set aside for this kind come before any old empty one.
+    const part: Block[] = [];
+    let aside = false;
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (!this.pileTakes(b, kind)) continue;
+      if (b.stock > 0) part.push(b);
+      if (b.want === kind) aside = true;
+    }
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (!this.pileTakes(b, kind)) continue;
+      if (b.stock === 0) {
+        if (aside && !b.want) continue;
+        let near = false;
+        for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 8) near = true;
+        if (near) continue;
+      }
+      for (const c of this.nav.besideBlock(b)) out.push(c);
+    }
+    return out;
+  }
+
+  /** Cells beside every store that holds any of these. */
+  fetchGoals(kinds: readonly ResKind[]): number[] {
+    const w = this.world;
+    const out: number[] = [];
+    for (const id of w.depots) {
+      const b = w.blocks[id]!;
+      if (b.stock <= 0 || !b.store || !kinds.includes(b.store)) continue;
+      for (const c of this.nav.besideBlock(b)) out.push(c);
+    }
+    return out;
+  }
+
+  /** The store right beside a unit that it can put this into (`put`) or take it from, if there is one. */
+  storeBeside(u: Unit, kind: ResKind, put: boolean): Block | undefined {
+    const w = this.world;
+    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+    let best: Block | undefined;
+    let bestScore = 0;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const b = w.blockAt(ux + dx, uy + dy, uz + dz);
+          if (!b || !b.built || !isStore(b.type)) continue;
+          let score = 0;
+          if (put) {
+            if (!this.pileTakes(b, kind)) continue;
+            score = b.stock > 0 ? 2 : b.want === kind ? 1.5 : 1;
+          } else if (b.store === kind && b.stock > 0) score = 2 - Math.min(b.stock, 99) / 100; // empty the smallest heap first
+          if (score > bestScore) {
+            bestScore = score;
+            best = b;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Is this unit standing by the beacon? (Where a load is set down that no store has room for.) */
+  atCamp(u: Unit): boolean {
+    const bc = this.world.beacon;
+    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+    return ux >= bc.x - 2 && ux <= bc.x + 3 && uz >= bc.z - 2 && uz <= bc.z + 3 && Math.abs(uy - bc.y) <= 2;
+  }
+
+  /** Someone is standing with a load and nowhere to put it. */
+  noRoom(kind: ResKind): void {
+    if (this.time - this.lastRoomNote < 30) return;
+    this.lastRoomNote = this.time;
+    if (WEAPONS.includes(kind)) this.note(`No weapon rack has room for ${RES_NAME[kind]}: each holds ${PILE_CAPS[kind]} of one kind. Build another.`, 'warn');
+    else this.note(`The stockpiles are full of ${RES_NAME[kind]}: the gatherers have stopped. Lay out more - each stack holds ${PILE_CAPS[kind]} ${RES_NAME[kind]}.`, 'warn');
+  }
+
+  /** A guard or an archer has no weapon, and no rack has one. Say how one is come by. */
+  noWeapon(role: 'guard' | 'archer'): void {
+    if (this.time - this.lastArmNote < 40) return;
+    this.lastArmNote = this.time;
+    const weapon = WEAPON_OF[role];
+    const made = recipeFor(weapon);
+    const one = RES_ONE[weapon] ?? weapon;
+    const shop = made ? BLOCKS[made.shop].name.toLowerCase() : 'workshop';
+    let why = '';
+    let racks = 0;
+    for (const id of this.world.depots) if (this.world.blocks[id]!.type === BT.Rack) racks++;
+    if (racks === 0) why = ' Build a weapon rack first: weapons hang there until they are fetched.';
+    else if (this.roomFor(weapon) <= 0) why = ' No weapon rack has room for it: build another.';
+    else if (made && ![...this.world.workshops].some((id) => this.world.blocks[id]!.type === made.shop)) why = ` Build a ${shop}.`;
+    else if (made) {
+      for (const k of ALL_RES) if ((made.r.in[k] ?? 0) > this.res[k]) { why = ` There is not enough ${RES_NAME[k]} on the stockpiles for it.`; break; }
+      if (!why && this.countRole('crafter') === 0) why = ' Put a crafter on it in the Crew panel.';
+    }
+    this.note(`${role === 'guard' ? 'A guard' : 'An archer'} is waiting for a ${one}: it is made at a ${shop} from ${made ? costText(made.r.in) : 'what the stores hold'}, and works as a builder until then.${why}`, 'warn');
+  }
+
+  /** Material from a digging was tipped out because no store had room for it. */
+  spilled(kind: ResKind, n: number): void {
+    this.stats.spilled += n;
+    if (this.time - this.lastSpillNote < 45) return;
+    this.lastSpillNote = this.time;
+    this.note(`No stockpile has room for the ${RES_NAME[kind]} from the diggings: it is left lying where it was dug. Lay out stockpiles and it is carried in.`, 'warn');
+  }
+
+  /** The builders are waiting for something. Say what, and where it comes from. */
+  shortage(c?: Cost): void {
+    if (this.time - this.lastShortNote < 25) return;
+    this.lastShortNote = this.time;
+    let kind: ResKind | null = null;
+    if (c) for (const k of SPEND) if ((c[k] ?? 0) > this.res[k]) { kind = k; break; }
+    const what = kind ? RES_NAME[kind] : 'materials';
+    const lying = kind ? this.looseTotal(kind) : 0;
+    let how = '';
+    if (lying > 0) how = ` ${resText(kind!, lying)} lie loose on the ground: only what is on a stockpile is built with. Give it one with room.`;
+    else if (kind === 'wood') how = this.res.logs > 0 ? ' Logs are waiting for the sawhorse: put a crafter on it.' : ' Planks are sawn from logs: send woodcutters out.';
+    else if (kind === 'stone') how = this.res.gravel > 0 ? ' Stone is set from gravel: ten gravel on one stockpile make four blocks. Give the gravel a stockpile of its own.' : ' Stone is set from gravel, ten to four blocks. Quarriers break gravel from boulders; digging grey rock gives it too.';
+    else if (kind === 'iron') how = ' Iron is smelted from ore and brimstone at a furnace.';
+    else if (kind === 'rope') how = ' Rope is made from flax at a loom.';
+    else if (kind === 'glass') how = ' Brimglass is cast from iron and brimstone at a lamp bench.';
+    else if (kind === 'brim') how = ' Brimstone shows yellow in the rock, and lies under the vents: dig it out, or mine for it.';
+    else if (kind && LAMP_ITEMS.includes(kind)) {
+      const made = recipeFor(kind);
+      how = ` A ${RES_ONE[kind]} is put together at a lamp bench from ${made ? costText(made.r.in) : 'stone and brimglass'}, and stands on a stockpile until a builder sets it up: put a crafter on the bench.`;
+    }
+    this.note(`Not enough ${what} on the stockpiles for the blueprints - the builders are waiting.${how}`, 'warn');
+  }
+
+  cannotReach(): void {
+    this.unreachable++;
+    if (this.time - this.lastReachNote < 30) return;
+    this.lastReachNote = this.time;
+    this.note('Some blueprints are out of reach. Builders place two cells above their feet and jump up one block at a time - give them stairs.', 'warn');
+  }
+
+  /** The crew will not dig a hole it cannot get out of. */
+  pitNote(): void {
+    if (this.time - this.lastPitNote < 240) return;
+    this.lastPitNote = this.time;
+    this.note('The diggers are leaving steps so they can get out of the pit. Build stairs down into it and they will dig the rest.', 'info');
   }
 
   // ---- goods lying loose ----------------------------------------------------------------------
@@ -556,195 +920,116 @@ export class Game {
     return n;
   }
 
-  /** Take a material out of the stores, the nearest that have it first. Returns how much there was to take. */
-  take(kind: ResKind, n: number, x?: number, z?: number): number {
-    if (n <= 0) return 0;
-    const w = this.world;
-    const bc = w.beacon;
-    const px = x ?? bc.x + 1, pz = z ?? bc.z + 1;
-    const cands: { s: Block | null; d: number }[] = [];
-    if (this.camp[kind] > 0) cands.push({ s: null, d: Math.abs(bc.x + 1 - px) + Math.abs(bc.z + 1 - pz) });
-    for (const id of w.depots) {
-      const b = w.blocks[id]!;
-      if (b.store === kind && b.stock > 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
-    }
-    cands.sort((a, b) => a.d - b.d);
-    let left = n;
-    for (const c of cands) {
-      if (left <= 0) break;
-      left -= this.takeOut(c.s, kind, left);
-    }
-    return n - left;
+  // ---- made to order --------------------------------------------------------------------------
+
+  /** How much of a thing is on its way: in the crew's hands, or lying loose until it is carried in. */
+  afoot(kind: ResKind): number {
+    let n = this.looseTotal(kind);
+    for (const u of this.units) if (u.alive && u.team === 0 && u.carry === kind) n += u.carryN;
+    // A felled tree's logs and the blocks of a fallen wall lie as bodies of their own until they are fetched.
+    if (this.phys.kept > 0) for (const d of this.phys.debris) if (d.keep && d.res === kind && !d.wet) n += d.worth;
+    return n;
   }
 
-  /** Put a material straight into the camp, cap or no cap (the start of a game, tests). */
-  grant(kind: ResKind, n: number): void {
-    this.camp[kind] += n;
-    this.res[kind] += n;
-  }
-
-  /** A stockpile with something on it has left the world. Taken down by the crew, its load goes to the other stores; smashed, it lies scattered on the ground as loose heaps. */
-  private pileGone(b: Block, how: 'debris' | 'vanish' | 'cancel'): void {
-    const kind = b.store;
-    const n = b.stock;
-    if (!kind || n <= 0) return;
-    b.stock = 0;
-    b.store = null;
-    this.res[kind] -= n;
-    if (how === 'vanish') this.add(kind, n, b.x, b.z);
-    else {
-      this.dropLoose(b.x, b.y, b.z, kind, n);
-      this.note(`A stockpile was smashed: its ${n} ${RES_NAME[kind]} lie scattered on the ground.`, 'bad');
-    }
-  }
-
-  /** Cells beside every store that has room for this material. */
-  dropGoals(kind: ResKind): number[] {
-    const w = this.world;
-    const out: number[] = [];
-    if (this.camp[kind] < CAMP_CAP) for (const c of this.nav.beaconCells(2, false)) out.push(c);
-    // A yard fills one pallet at a time: an empty pallet is only taken when no part-filled one of this kind lies near it.
-    // And pallets set aside for this material come before any old empty one.
-    const part: Block[] = [];
-    let aside = false;
-    for (const id of w.depots) {
-      const b = w.blocks[id]!;
-      if (!this.pileTakes(b, kind)) continue;
-      if (b.stock > 0) part.push(b);
-      if (b.want === kind) aside = true;
-    }
-    for (const id of w.depots) {
-      const b = w.blocks[id]!;
-      if (!this.pileTakes(b, kind)) continue;
-      if (b.stock === 0) {
-        if (aside && !b.want) continue;
-        let near = false;
-        for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 8) near = true;
-        if (near) continue;
+  /** How many more of something made to order are wanted than there are, are on their way, or are being made (by someone other than `but`). */
+  wanted(kind: ResKind, but?: Unit): number {
+    let want = 0;
+    if (WEAPONS.includes(kind)) {
+      // One for every fighter of the trade that has none - or as many as the player has said to keep, if that is more.
+      let bearing = 0;
+      for (const u of this.units) {
+        if (!u.alive || u.team !== 0 || (u.role !== 'guard' && u.role !== 'archer') || WEAPON_OF[u.role] !== kind) continue;
+        if (u.armed) bearing++;
+        else want++;
       }
-      for (const c of this.nav.besideBlock(b)) out.push(c);
-    }
-    return out;
+      want = Math.max(want, (this.limits[kind] ?? 0) - bearing);
+    } else if (kind === 'glass') {
+      // What the blueprints ask for, and what the lamps that are still to be made are made of.
+      const need = this.blueprintNeed();
+      want = need.glass ?? 0;
+    } else if ((SPEND as readonly ResKind[]).includes(kind)) want = this.blueprintNeed()[kind as SpendKind] ?? 0;
+    want -= this.res[kind] + this.afoot(kind);
+    for (const u of this.units) if (u !== but && u.alive && u.team === 0 && u.task && u.task.t === 'craft' && u.task.out === kind) want--;
+    return want;
   }
 
-  /** Cells beside every store that holds any of these materials. */
-  fetchGoals(kinds: readonly ResKind[]): number[] {
-    const w = this.world;
-    const out: number[] = [];
-    let camp = false;
-    for (const k of kinds) if (this.camp[k] > 0) camp = true;
-    if (camp) for (const c of this.nav.beaconCells(2, false)) out.push(c);
-    for (const id of w.depots) {
-      const b = w.blocks[id]!;
-      if (b.stock <= 0 || !b.store || !kinds.includes(b.store)) continue;
-      for (const c of this.nav.besideBlock(b)) out.push(c);
-    }
-    return out;
+  /** Has the player said there is enough of this (the limit set in the stores panel)? */
+  enough(kind: ResKind): boolean {
+    const k = kind === 'gravel' ? 'stone' : kind;
+    const most = this.limits[k];
+    return most !== undefined && this.held(k) >= most;
   }
 
   /**
-   * The store right beside a unit that it can put this material into (`put`) or take it from.
-   * A stockpile, null for the camp, or undefined when there is none.
+   * How much of a kind there is, for the cap on it: in the stores, lying loose and in hands. Stone
+   * counts the gravel that will be set into it.
    */
-  storeBeside(u: Unit, kind: ResKind, put: boolean): Block | null | undefined {
-    const w = this.world;
-    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
-    let best: Block | undefined;
-    let bestScore = 0;
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          const b = w.blockAt(ux + dx, uy + dy, uz + dz);
-          if (!b || !b.built || b.type !== BT.Depot) continue;
-          let score = 0;
-          if (put) {
-            if (!this.pileTakes(b, kind)) continue;
-            score = b.stock > 0 ? 2 : b.want === kind ? 1.5 : 1;
-          } else if (b.store === kind && b.stock > 0) score = 2 - b.stock / 100; // empty the smallest heap first
-          if (score > bestScore) {
-            bestScore = score;
-            best = b;
-          }
+  held(kind: ResKind): number {
+    let n = this.res[kind] + this.afoot(kind);
+    if (kind === 'stone') n += Math.floor(((this.res.gravel + this.afoot('gravel')) * GRAVEL.makes) / GRAVEL.per);
+    // A weapon in a fighter's hand is still one of the weapons there are.
+    else if (WEAPONS.includes(kind)) for (const u of this.units) if (u.alive && u.team === 0 && u.armed && (u.role === 'guard' || u.role === 'archer') && WEAPON_OF[u.role] === kind) n++;
+    return n;
+  }
+
+  /** Say how much of a kind is enough (or, with null, that there is no saying). Returns whether anything changed. */
+  setLimit(kind: ResKind, n: number | null): boolean {
+    if (!LIMITED.includes(kind)) return false;
+    const now = this.limits[kind];
+    if (n === null) {
+      if (now === undefined) return false;
+      delete this.limits[kind];
+    } else {
+      const v = Math.max(0, Math.min(LIMIT_MAX, Math.floor(n)));
+      if (now === v) return false;
+      this.limits[kind] = v;
+    }
+    this.world.storeVersion++;
+    return true;
+  }
+
+  /**
+   * What a workshop should work on now, for this crafter: the first thing it makes that is wanted, that
+   * the stockpiles (with what already lies at the workshop) have the makings of, and that there is
+   * room to store. Things made to order come before the staple. Null when there is nothing to do.
+   */
+  craftable(b: Block, by?: Unit, say = false): Recipe | null {
+    const list = RECIPES[b.type];
+    if (!list) return null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const r = list[i];
+      if (i > 0 || b.type === BT.Bench) {
+        if (this.wanted(r.out, by) <= 0) continue;
+      } else {
+        if (this.enough(r.out)) continue;
+        if (b.type === BT.Furnace) {
+          // No sense in burning brimstone for iron nobody is waiting for.
+          const need = this.blueprintNeed();
+          const asked = need.iron ?? 0;
+          if (this.res.iron >= asked + IRON_AHEAD) continue;
+          if (this.res.iron >= asked && this.res.brim - (need.brim ?? 0) < (r.in.brim ?? 0)) continue;
         }
       }
+      let have = true;
+      for (const k of ALL_RES) if ((r.in[k] ?? 0) > this.res[k] + (b.got?.[k] ?? 0) + (by && by.carry === k ? by.carryN : 0)) have = false;
+      if (!have) continue;
+      if (this.roomFor(r.out) < r.n) {
+        // It is wanted and could be made, but there is nowhere to put it: that is worth saying.
+        if (say) this.noRoom(r.out);
+        continue;
+      }
+      return r;
     }
-    if (best) return best;
-    const bc = w.beacon;
-    if (ux >= bc.x - 2 && ux <= bc.x + 3 && uz >= bc.z - 2 && uz <= bc.z + 3 && Math.abs(uy - bc.y) <= 2) {
-      if (put ? this.camp[kind] < CAMP_CAP : this.camp[kind] > 0) return null;
-    }
-    return undefined;
+    return null;
   }
 
-  /** Is this unit standing at the camp by the beacon? */
-  atCamp(u: Unit): boolean {
-    const bc = this.world.beacon;
-    const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
-    return ux >= bc.x - 2 && ux <= bc.x + 3 && uz >= bc.z - 2 && uz <= bc.z + 3 && Math.abs(uy - bc.y) <= 2;
-  }
-
-  /** Someone is standing with a load and nowhere to put it. */
-  noRoom(kind: ResKind): void {
-    if (this.time - this.lastRoomNote < 30) return;
-    this.lastRoomNote = this.time;
-    this.note(`The stores are full of ${RES_NAME[kind]}: the gatherers have stopped. Lay out stockpiles - each stack holds ${PILE_CAPS[kind]} ${RES_NAME[kind]}.`, 'warn');
-  }
-
-  /** Material from a digging was tipped out because no store had room for it. */
-  spilled(kind: ResKind, n: number): void {
-    this.stats.spilled += n;
-    if (this.time - this.lastSpillNote < 45) return;
-    this.lastSpillNote = this.time;
-    this.note(`No store has room for the ${RES_NAME[kind]} from the diggings: it is left lying where it was dug. Lay out stockpiles and it is carried in.`, 'warn');
-  }
-
-  /** The builders are waiting for something. Say what, and where it comes from. */
-  shortage(c?: Cost): void {
-    if (this.time - this.lastShortNote < 25) return;
-    this.lastShortNote = this.time;
-    let what = 'materials';
-    if (c) for (const k of SPEND) if ((c[k] ?? 0) > this.res[k]) { what = RES_NAME[k]; break; }
-    const how: Record<string, string> = {
-      planks: this.res.logs > 0 ? ' Logs are waiting at the sawhorse: put a crafter on it.' : ' Planks are sawn from logs: send woodcutters out.',
-      stone: this.res.gravel > 0 ? ' Stone is set from gravel: ten gravel in one store make four blocks. Give the gravel a stockpile.' : ' Stone is set from gravel, ten to four blocks. Quarriers break gravel from boulders; digging and mining rock gives far more.',
-      iron: ' Iron is smelted from ore and brimstone at a furnace.',
-      rope: ' Rope is made from flax at a loom.',
-      brimglass: ' Brimglass is cast from iron and brimstone at a lamp bench.',
-      brimstone: ' Brimstone shows yellow in the rock, and lies under the vents: dig it out, or mine for it.',
-    };
-    this.note(`Not enough ${what} for the blueprints - the builders are waiting.${how[what] ?? ''}`, 'warn');
-  }
-
-  cannotReach(): void {
-    this.unreachable++;
-    if (this.time - this.lastReachNote < 30) return;
-    this.lastReachNote = this.time;
-    this.note('Some blueprints are out of reach. Builders place two cells above their feet and jump up one block at a time - give them stairs.', 'warn');
-  }
-
-  /** The crew will not dig a hole it cannot get out of. */
-  pitNote(): void {
-    if (this.time - this.lastPitNote < 240) return;
-    this.lastPitNote = this.time;
-    this.note('The diggers are leaving steps so they can get out of the pit. Build stairs down into it and they will dig the rest.', 'info');
-  }
-
-  /** Is there something for a crafter to do at a workshop of this kind right now? */
+  /** Is there something for a crafter to do at a workshop of this kind right now? (For hints and for tests.) */
   canCraft(type: BT): boolean {
-    const r = RECIPES[type];
-    if (!r) return false;
-    for (const k of Object.keys(r.in) as ResKind[]) if (this.res[k] < (r.in[k] ?? 0)) return false;
-    if (this.roomFor(r.out) < r.n) return false;
-    // Brimglass is only cast when a blueprint is waiting for it.
-    if (type === BT.Bench && (this.blueprintNeed().glass ?? 0) <= this.res.glass) return false;
-    if (type === BT.Furnace) {
-      // No sense in burning brimstone for iron nobody is waiting for.
-      const need = this.blueprintNeed();
-      const wanted = need.iron ?? 0;
-      if (this.res.iron >= wanted + IRON_AHEAD) return false;
-      if (this.res.iron >= wanted && this.res.brim - (need.brim ?? 0) < (r.in.brim ?? 0)) return false;
+    for (const id of this.world.workshops) {
+      const b = this.world.blocks[id]!;
+      if (b.type === type && !b.demolish && this.craftable(b)) return true;
     }
-    return true;
+    return false;
   }
 
   // ---- units ----------------------------------------------------------------------------------
@@ -777,6 +1062,20 @@ export class Game {
     return u;
   }
 
+  /** How many of the crew have a weapon in hand. */
+  armedCount(): number {
+    let n = 0;
+    for (const u of this.units) if (u.alive && u.team === 0 && fights(u)) n++;
+    return n;
+  }
+
+  /** How many of a fighting trade are still without their weapon. */
+  unarmed(role: 'guard' | 'archer'): number {
+    let n = 0;
+    for (const u of this.units) if (u.alive && u.team === 0 && u.role === role && !u.armed) n++;
+    return n;
+  }
+
   countRole(role: Role): number {
     let n = 0;
     for (const u of this.units) if (u.alive && u.team === 0 && u.role === role) n++;
@@ -786,6 +1085,18 @@ export class Game {
   setRole(u: Unit, role: Role): void {
     if (u.role === role) return;
     releaseTask(this, u);
+    if (u.armed && (u.role === 'guard' || u.role === 'archer')) {
+      // The weapon in hand is carried back to a weapon rack - or laid down, if their hands are full.
+      const weapon = WEAPON_OF[u.role];
+      if (u.carryN > 0 || u.kit) this.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), weapon, 1);
+      else {
+        u.carry = weapon;
+        u.carryN = 1;
+        u.spoil = false;
+        u.issued = false;
+      }
+    }
+    u.armed = false;
     const was = u.maxHp;
     u.role = role;
     u.maxHp = role === 'guard' ? GUARD.hp : role === 'archer' ? ARCHER.hp : UNITS.worker.hp;
@@ -812,17 +1123,6 @@ export class Game {
       if (!pick) {
         this.note('No builder left to reassign.', 'warn');
         return false;
-      }
-      if (role === 'guard' || role === 'archer') {
-        if (this.countRole(role) >= this.kits[role]) {
-          const cost = KIT_COST[role];
-          if (!this.canAfford(cost)) {
-            this.note(`${role === 'guard' ? 'A blade' : 'A bow'} takes ${costText(cost).replace(', ', ' and ')}.`, 'warn');
-            return false;
-          }
-          this.pay(cost);
-          this.kits[role]++;
-        }
       }
       this.setRole(pick, role);
       return true;
@@ -946,7 +1246,7 @@ export class Game {
     this.forNear(0, (u.x + bx + 0.5) * 0.5, (u.z + bz + 0.5) * 0.5, 2.4, (o) => {
       if (o !== u && !o.rag && o.spawnT <= 0 && o.y > low && o.y < high) near.push(o);
     });
-    const speed = Math.max(0.2, u.speed * (u.carryN > 0 || u.kit ? 0.88 : 1));
+    const speed = Math.max(0.2, u.speed * loadPace(u.carry, u.carryN, u.kit !== BT.None));
     const R = BUMP.dist + 0.05;
     // A step up or down with no stairs is a jump, a hop or a drop: its pace is not a walk's.
     const leap = by !== cellY(u.cell) && !this.nav.flightMove(u.cell, to);
@@ -1085,7 +1385,7 @@ export class Game {
    * into a free cell beside its own - the one farthest from whoever is coming. Fighters keep their posts.
    */
   private makeWay(o: Unit, u: Unit, to: number): boolean {
-    if (o.task || o.seg || o.path || o.rag || o.stun > 0 || o.role === 'guard' || o.role === 'archer') return false;
+    if (o.task || o.seg || o.path || o.rag || o.stun > 0 || fights(o)) return false;
     const x = cellX(o.cell), y = cellY(o.cell), z = cellZ(o.cell);
     let best = -1, bestD = -1;
     for (let k = 0; k < 8; k++) {
@@ -1134,14 +1434,16 @@ export class Game {
     if (u.team === 0) {
       this.stats.lost++;
       this.crew--;
-      this.note('One of the crew has fallen.', 'bad');
+      this.spirits++;
+      this.note(this.spirits === 1 ? 'One of the crew has fallen. Their spirit waits by the lamp: the beacon gathers light to call them back.' : `One of the crew has fallen. ${this.spirits} spirits wait by the lamp.`, 'bad');
+      this.world.ev({ t: 'spirit', x: u.x, y: u.y + 0.8, z: u.z, n: this.spirits });
       // What was being carried lies where it fell.
       const cx = Math.floor(u.x), cz = Math.floor(u.z), cy = cellY(u.cell);
       if (u.carry && u.carryN > 0) this.dropLoose(cx, cy, cz, u.carry, u.carryN);
-      if (u.kit) {
-        const c = BLOCKS[u.kit].cost;
-        for (const k of SPEND) if (c[k]) this.dropLoose(cx, cy, cz, k, c[k]!);
-      }
+      if (u.kit) this.spill(BLOCKS[u.kit].cost, cx, cy, cz); // a lamp that was being moved lies there whole
+      if (u.armed && (u.role === 'guard' || u.role === 'archer')) this.dropLoose(cx, cy, cz, WEAPON_OF[u.role], 1);
+      u.armed = false;
+      u.issued = false;
       u.carry = null;
       u.carryN = 0;
       if (u.kit) this.world.costVersion++;
@@ -1300,8 +1602,8 @@ export class Game {
           if (!b || !b.built || done.has(b.id)) continue;
           done.add(b.id);
           // The nearest point of the piece: a stack two cells wide is as near as its nearest cell.
-          const n = sizeOf(b.type);
-          const ox = clamp(x, b.x + 0.5, b.x + n - 0.5) - x, oy = clamp(y, b.y + 0.5, b.y + n - 0.5) - y, oz = clamp(z, b.z + 0.5, b.z + n - 0.5) - z;
+          const [ex, ey, ez] = extent(b.type, b.dir);
+          const ox = clamp(x, b.x + 0.5, b.x + ex - 0.5) - x, oy = clamp(y, b.y + 0.5, b.y + ey - 0.5) - y, oz = clamp(z, b.z + 0.5, b.z + ez - 0.5) - z;
           const d = Math.hypot(ox, oy, oz);
           if (d > radius) continue;
           const f = 1 - d / radius;
@@ -1448,8 +1750,8 @@ export class Game {
           const b = w.blockAt(cx + dx, cy + dy, cz + dz);
           if (!b || !b.built || done.has(b.id)) continue;
           done.add(b.id);
-          const n = sizeOf(b.type);
-          const d = Math.hypot(clamp(x, b.x + 0.5, b.x + n - 0.5) - x, clamp(y, b.y + 0.5, b.y + n - 0.5) - y, clamp(z, b.z + 0.5, b.z + n - 0.5) - z);
+          const [ex, ey, ez] = extent(b.type, b.dir);
+          const d = Math.hypot(clamp(x, b.x + 0.5, b.x + ex - 0.5) - x, clamp(y, b.y + 0.5, b.y + ey - 0.5) - y, clamp(z, b.z + 0.5, b.z + ez - 0.5) - z);
           if (d > 1.5) continue;
           this.damageBlock(b, UNITS.lobber.blockDmg * (1.15 - d * 0.55), (p.vx / sp) * 3, 1, (p.vz / sp) * 3, true);
         }
@@ -1649,7 +1951,7 @@ export class Game {
       (was
         ? `The drowned light on the ${where} skerry burns clean. Its raiders stay in the sea from tonight, and it is yours: wards work in its light, and one more islander will find the way here each dawn.`
         : `The cairn light on the ${where} skerry burns again. Wards work in its light, and one more islander will find the way here each dawn.`) +
-        (rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ' All four are lit.'),
+        (rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ' Every light on the water is yours.'),
       'good',
     );
   }
@@ -1689,12 +1991,14 @@ export class Game {
     }
   }
 
-  /** A place at the water's edge near a cairn where something can come out of the sea. */
+  /** A place at the water's edge of a cairn's skerry where something can come out of the sea. */
   private shoreBy(c: Cairn): number {
     const h = this.terrain.h;
     const cells: number[] = [];
-    for (let dz = -9; dz <= 9; dz++) {
-      for (let dx = -9; dx <= 9; dx++) {
+    // (The far skerries are large: the water may be a long way from the light.)
+    const far = Math.ceil((this.terrain.isles[c.isle - 1]?.r ?? 9) + 8);
+    for (let dz = -far; dz <= far; dz++) {
+      for (let dx = -far; dx <= far; dx++) {
         const x = c.x + dx, z = c.z + dz;
         if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || Math.max(Math.abs(dx), Math.abs(dz)) < 3) continue;
         const H = h[colOf(x, z)];
@@ -1716,6 +2020,43 @@ export class Game {
       }
     }
     return best;
+  }
+
+  /** How fast the beacon gathers light for calling the fallen back: the share of a full light per second. */
+  chargeRate(): number {
+    return (1 + REVIVE.perCairn * this.litCairns()) / REVIVE.time;
+  }
+
+  /** While one of the fallen waits, the beacon gathers light. */
+  private tickCharge(dt: number): void {
+    if (this.spirits <= 0 || this.charge >= 1) return;
+    this.charge = Math.min(1, this.charge + dt * this.chargeRate());
+    if (this.charge >= 1) {
+      const bc = this.world.beacon;
+      this.world.ev({ t: 'charged', x: bc.x + 1, y: bc.y + 5, z: bc.z + 1 });
+      this.note('The beacon has gathered light enough to call one of the fallen back. Click the beacon.', 'good');
+    }
+  }
+
+  /** Why nobody can be called back just now, or '' if somebody can. */
+  reviveBar(): string {
+    if (this.spirits <= 0) return 'Nobody waits by the lamp.';
+    if (this.charge < 1) return `The beacon has gathered ${Math.floor(this.charge * 100)}% of the light it takes.`;
+    if (this.crew >= MAX_WORKERS) return `The rock feeds no more than ${MAX_WORKERS} hands.`;
+    return '';
+  }
+
+  /** Call one of the fallen back with the light the beacon has gathered. They come back empty-handed, as a builder. */
+  revive(): boolean {
+    if (this.state !== 'playing' || this.reviveBar() !== '') return false;
+    const u = this.spawnWorker();
+    if (!u) return false;
+    this.spirits--;
+    this.charge = 0;
+    this.stats.revived++;
+    this.world.ev({ t: 'revived', id: u.id, x: u.x, y: u.y, z: u.z, n: this.spirits });
+    this.note(this.spirits > 0 ? `One of the fallen walks out of the light. ${this.spirits === 1 ? 'One still waits' : `${this.spirits} still wait`}, and the beacon starts gathering again.` : 'One of the fallen walks out of the light.', 'good');
+    return true;
   }
 
   /** How many cairn lights are burning. */
@@ -1743,8 +2084,14 @@ export class Game {
       });
     }
     let fell: { n: ResNode; vx: number; vz: number }[] | null = null;
+    let landed: Debris[] | null = null;
     for (const d of this.phys.debris) {
       if (d.kind === DK_CHUNK || d.age < 0.1 || d.wet) continue;
+      if (d.kind === DK_ROCK) {
+        // It was falling, and now it is not: it has struck. (Dealt with after the loop: breaking it changes the list.)
+        if (!d.landed && d.pvy < -2.2 && this.phys.velOf(d).y > d.pvy * 0.4) (landed ??= []).push(d);
+        continue;
+      }
       if (d.kind === DK_LOG) {
         // A log is long: what matters is what its length runs into, not where its middle is.
         const over = d.pvx * d.pvx + d.pvz * d.pvz;
@@ -1823,6 +2170,7 @@ export class Game {
       }
     }
     if (fell) for (const f of fell) if (f.n.alive) this.fellTree(f.n, f.vx, f.vz, false);
+    if (landed) for (const d of landed) if (!d.dead) this.rockLanded(d, -d.pvy);
   }
 
   /**
@@ -1846,18 +2194,117 @@ export class Game {
         // Each is also set turning the way it falls - the lowest most of all, or it would be left standing like a stump.
         const push = 0.9 + i * 0.75;
         const tip = 1.75 - i * 0.25;
-        this.phys.spawnLog(cx, n.y + LOG.half + 0.02 + i * (LOG.half * 2 + 0.02), cz, ux * push, 0, uz * push, true, n.seed + i * 0.31, uz * tip, -ux * tip).power = 1;
+        const log = this.phys.spawnLog(cx, n.y + LOG.half + 0.02 + i * (LOG.half * 2 + 0.02), cz, ux * push, 0, uz * push, true, n.seed + i * 0.31, uz * tip, -ux * tip);
+        log.power = 1;
+        if (n.wanted) this.wantPiece(log, true); // felled to order: the logs are fetched first, too
       } else {
         // Lying across the way it was pushed, in a low stack that rolls apart.
         const push = Math.min(1.4, len * 0.35);
-        this.phys.spawnLog(cx + ux * 0.12 * i, n.y + LOG.r + 0.04 + i * (LOG.r * 2 + 0.04), cz + uz * 0.12 * i, ux * push, 0, uz * push, false, n.seed + i * 0.31);
+        const log = this.phys.spawnLog(cx + ux * 0.12 * i, n.y + LOG.r + 0.04 + i * (LOG.r * 2 + 0.04), cz + uz * 0.12 * i, ux * push, 0, uz * push, false, n.seed + i * 0.31);
+        if (n.wanted) this.wantPiece(log, true);
       }
     }
     w.ev({ t: 'treeFall', x: cx, y: n.y, z: cz, a: ux, b: uz, n: byAxe ? 1 : 0 });
-    // The wood comes back, in time.
-    const wait = 1.2 + this.rand() * 0.8;
-    w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * wait, kind: 'tree' });
+    // The wood comes back, in time - a long time.
+    this.regrowLater(n);
+  }
+
+  /** A sapling, or a new stand of flax, comes up where this one stood (or near it) when its time has come. */
+  private regrowLater(n: ResNode): void {
+    if (n.kind !== 'tree' && n.kind !== 'flax') return;
+    const [least, spread] = REGROW[n.kind];
+    const w = this.world;
+    w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * (least + this.rand() * spread), kind: n.kind });
     w.regrow.sort((a, b) => a.at - b.at);
+  }
+
+  /**
+   * The ground has been dug from under whatever stood on this column: a tree goes over, a boulder or an
+   * outcrop falls into the hole (and may break), flax is left lying as cut flax, and a blueprint that
+   * stood there is given up. (fromX, fromZ) is where the digger stands; things fall away from there.
+   */
+  undermined(x: number, z: number, fromX: number, fromZ: number): void {
+    const w = this.world;
+    const n = w.nodeAtCol(x, z);
+    if (n) {
+      const dx = n.x + 0.5 - fromX, dz = n.z + 0.5 - fromZ;
+      if (n.kind === 'tree') this.fellTree(n, dx, dz, true);
+      else if (n.kind === 'flax') this.uproot(n);
+      else this.rockFall(n, dx, dz);
+    }
+    const y = this.terrain.h[colOf(x, z)] + 1;
+    const b = w.blockAt(x, y, z);
+    if (b && !b.built && b.y === y) {
+      w.removeBlock(b, 'cancel');
+      this.note(`The ground was dug from under a planned ${BLOCKS[b.type].name.toLowerCase()}: the plan is given up.`, 'info');
+    }
+  }
+
+  /** A stand of flax comes out of the ground - dug up, or built over: what it bore lies there as cut flax. */
+  uproot(n: ResNode): void {
+    if (!n.alive || n.kind !== 'flax') return;
+    const w = this.world;
+    const worth = Math.max(1, Math.round(n.amount * NODE_YIELD.flax));
+    w.removeNode(n);
+    this.dropLoose(n.x, this.terrain.h[colOf(n.x, n.z)], n.z, 'flax', worth);
+    this.regrowLater(n);
+  }
+
+  /** A boulder (or an outcrop of ore or brimstone) loses its footing: it drops into the hole as a body of its own. */
+  private rockFall(n: ResNode, dx: number, dz: number): void {
+    const w = this.world;
+    const res = NODE_RES[n.kind];
+    const worth = Math.max(1, Math.round(n.amount * NODE_YIELD[n.kind]));
+    const len = Math.hypot(dx, dz) || 1;
+    w.removeNode(n, dx, dz);
+    const tint = n.kind === 'ore' ? 2 : n.kind === 'brim' ? 5 : 0;
+    // The less there is left of it, the smaller it is.
+    const r = ROCKFALL.r * (0.72 + 0.28 * Math.min(1, n.amount / Math.max(1, n.max)));
+    const rock = this.phys.spawnRock(n.x + 0.5, n.y + r + 0.04, n.z + 0.5, (dx / len) * 0.5, 0, (dz / len) * 0.5, r, res, worth, tint, n.seed);
+    if (n.wanted) this.wantPiece(rock, true);
+    w.ev({ t: 'rockFall', x: n.x + 0.5, y: n.y, z: n.z + 0.5, n: tint });
+  }
+
+  /**
+   * A falling rock has struck the ground. The harder it lands, the likelier it breaks: into two or three
+   * pieces that share what it was worth, and that do not break again.
+   */
+  private rockLanded(d: Debris, speed: number): void {
+    d.landed = true;
+    this.phys.read(d, this.tp, this.tq);
+    const x = this.tp.x, y = this.tp.y, z = this.tp.z;
+    const w = this.world;
+    // What it lands on gets the weight of it.
+    for (let team = 0; team < 2; team++) {
+      this.forNear(team, x, z, d.size + 0.7, (u, d2) => {
+        if (u.rag || !u.alive) return;
+        const def = UNITS[u.kind];
+        if (d2 > (d.size + def.radius) * (d.size + def.radius) || Math.abs(y - (u.y + def.height * 0.5)) > def.height * 0.5 + d.size) return;
+        this.hurt(u, speed * 7, 0, 2, 0, true);
+      });
+    }
+    // A drop of one cell is about 4.4 m/s; every cell more adds some two.
+    const chance = ROCKFALL.split + Math.max(0, (speed - 4.6) / 2) * ROCKFALL.deeper;
+    if (d.worth < ROCKFALL.least * 2 || this.rand() >= chance) {
+      w.ev({ t: 'rockLand', x, y, z, n: 0 });
+      return;
+    }
+    const pieces = d.worth >= ROCKFALL.least * 3 && this.rand() < 0.6 ? ROCKFALL.pieces : 2;
+    const res = d.res!;
+    const r = d.size * (pieces === 2 ? 0.76 : 0.66);
+    let left = d.worth;
+    const turn = this.rand() * Math.PI * 2;
+    for (let i = 0; i < pieces; i++) {
+      const share = i === pieces - 1 ? left : Math.max(1, Math.round((d.worth / pieces) * (0.8 + this.rand() * 0.4)));
+      left -= share;
+      const a = turn + (i / pieces) * Math.PI * 2;
+      const p = this.phys.spawnRock(x + Math.cos(a) * r * 0.55, y + 0.05, z + Math.sin(a) * r * 0.55, Math.cos(a) * 1.5, 1.6 + this.rand() * 0.8, Math.sin(a) * 1.5, r, res, share, d.tint, this.rand());
+      p.landed = true;
+      if (d.wanted) this.wantPiece(p, true);
+    }
+    this.phys.spawnChunks(x, y, z, 6, 2.8, d.tint, 0.11);
+    this.phys.take(d);
+    w.ev({ t: 'rockLand', x, y, z, n: pieces });
   }
 
   /** With more fallen blocks and logs lying about than the island can keep track of, the oldest are swept into heaps. */
@@ -2012,7 +2459,7 @@ export class Game {
     for (let i = 0; i < plan.breaker; i++) list.splice(this.rng.int(Math.min(3, list.length), list.length), 0, 'breaker');
     for (let i = 0; i < plan.lobber; i++) list.splice(this.rng.int(Math.min(5, list.length), list.length), 0, 'lobber');
     for (let i = 0; i < plan.maw; i++) list.push('maw');
-    // Two in every ten come from each drowned light, ashore where the home island faces it - for as long
+    // One in every ten comes from each drowned light, ashore where the home island faces it - for as long
     // as it burns. A light that has been kindled clean keeps its share of the raid in the sea.
     const lights = this.world.cairns.filter((c) => c.foe0);
     const sending = new Map<Cairn, number>();
@@ -2021,8 +2468,8 @@ export class Game {
     for (let i = 0; i < list.length; i++) {
       const kind = list[i];
       let site = sites[i % sites.length];
-      const slot = kind === 'maw' ? 0 : i % 5;
-      const light = slot >= 3 ? lights[slot - 3] : undefined;
+      const slot = kind === 'maw' ? 0 : i % 10;
+      const light = slot >= 6 ? lights[slot - 6] : undefined;
       if (light) {
         if (!light.foe) continue;
         let s = sending.get(light);
@@ -2044,8 +2491,8 @@ export class Game {
     );
     // Two things a new keeper tends to miss.
     const archers = this.countRole('archer');
-    if (archers + this.countRole('guard') === 0) {
-      this.note('Nobody is armed. In the Crew panel, give some hands a bow or a blade before dark.', 'warn');
+    if (this.armedCount() === 0) {
+      this.note('Nobody is armed. In the Crew panel, make some hands guards or archers before dark: each takes a blade or a bow from a weapon rack.', 'warn');
     } else if (!this.tipWalls && archers > 0 && this.world.structs.size >= 12) {
       const bats = new Set(this.battlements());
       let up = false;
@@ -2063,17 +2510,19 @@ export class Game {
     // A minute into the first day: the one thing that loses the first night.
     if (!this.tipArm && this.day === 1 && this.clock >= 70) {
       this.tipArm = true;
-      if (this.countRole('archer') + this.countRole('guard') === 0) {
-        this.note('Before dark, open the Crew panel and give two or three hands a bow or a blade. Unarmed crew can only shelter by the beacon.', 'info');
+      if (!this.peaceful && this.countRole('archer') + this.countRole('guard') === 0) {
+        this.note('Before dark, open the Crew panel and make two or three hands guards or archers: the blades and bows on the weapon racks by the beacon are for them. Unarmed crew can only shelter.', 'info');
       }
     }
     if (!this.warned && this.clock >= d - DUSK_WARN) {
       this.warned = true;
-      this.planRaid();
+      if (!this.peaceful) this.planRaid();
     }
     if (!this.night && this.clock >= d) {
       this.night = true;
       this.quietT = 0;
+      // What a drowned light lost of its guard comes out of the water again.
+      if (!this.peaceful) for (const c of this.world.cairns) if (c.foe) this.postGuard(c, true);
       this.world.ev({ t: 'night', n: this.day });
     }
     if (this.night) {
@@ -2088,6 +2537,11 @@ export class Game {
       } else this.quietT = 0;
       if (this.clock >= d + NIGHT_LEN) this.dawn();
     }
+    this.takeShelter();
+  }
+
+  /** Whether the crew is called in: by the bell, or by itself while raiders are ashore or on their way at night. */
+  takeShelter(): void {
     this.sheltering = this.bell || (this.autoShelter && this.night && (this.enemies - this.wardens > 0 || this.spawnQueue.length > 0));
   }
 
@@ -2121,7 +2575,7 @@ export class Game {
     const due = ARRIVALS_PER_DAWN + this.litCairns() * CAIRN_ARRIVALS;
     for (let i = 0; i < due && this.crew < MAX_WORKERS; i++) if (this.spawnWorker()) arrived++;
     this.world.ev({ t: 'dawn', n: this.day, a: arrived });
-    if (survived === FINAL_NIGHT && !this.endless) {
+    if (survived === FINAL_NIGHT && !this.endless && !this.peaceful) {
       this.state = 'won';
       this.world.ev({ t: 'won' });
     } else {
@@ -2143,7 +2597,10 @@ export class Game {
       return;
     }
     this.time += dt;
-    if (this.state === 'playing') this.tickClock(dt);
+    if (this.state === 'playing') {
+      this.tickClock(dt);
+      this.tickCharge(dt);
+    }
 
     if (w.lightDirty) w.refreshLight();
     if (w.structDirty) this.collapse();
@@ -2153,11 +2610,12 @@ export class Game {
     }
     if (this.rebuilds.length && this.rebuilds[0].at <= this.time) {
       const r = this.rebuilds.shift()!;
-      if (w.canPlace(r.type, r.x, r.y, r.z)) w.addBlueprint(r.type, r.x, r.y, r.z, r.dir);
+      if (w.canPlace(r.type, r.x, r.y, r.z, r.dir)) w.addBlueprint(r.type, r.x, r.y, r.z, r.dir);
     }
 
     this.rebuildHash();
-    if (this.enemies > 0 && this.nav.eVersion !== w.navVersion && this.time - this.lastField > 0.35) {
+    // (The way to the beacon is the raid's business: a drowned light's guard never goes there.)
+    if (this.enemies - this.wardens > 0 && this.nav.eVersion !== w.navVersion && this.time - this.lastField > 0.35) {
       this.nav.buildEnemyField();
       this.lastField = this.time;
     }
@@ -2212,7 +2670,8 @@ export class Game {
         units[i] = units[units.length - 1];
         units.pop();
       }
-      if (this.crew <= 0 && this.state === 'playing') {
+      // (With nobody left alive the hold is not lost while the beacon stands: the fallen wait by it.)
+      if (this.crew <= 0 && this.spirits <= 0 && this.state === 'playing') {
         this.state = 'lost';
         this.world.ev({ t: 'lost' });
       }
@@ -2257,7 +2716,7 @@ export class Game {
     }
     if (this.hinted.size === before) {
       let tight: ResKind | null = null;
-      for (const k of ['stone', 'wood', 'logs', 'ore', 'gravel', 'brim'] as const) if (this.res[k] >= CAMP_CAP - 6 && this.roomFor(k) <= 4) tight = k;
+      for (const k of ['stone', 'wood', 'logs', 'ore', 'gravel', 'brim'] as const) if (this.looseTotal(k) >= 6 && this.roomFor(k) <= 0) tight = k;
       let dark = false;
       for (const id of w.lamps) {
         const b = w.blocks[id]!;
@@ -2266,7 +2725,7 @@ export class Game {
       let spans = false;
       for (const id of w.structs) if (w.blocks[id]!.type === BT.Span) spans = true;
       if (tight) {
-        this.hint('stock', `The camp is nearly full of ${RES_NAME[tight]}, and it only holds ${CAMP_CAP} of each. Lay out stockpiles: each stack takes one material (${PILE_CAPS[tight]} ${RES_NAME[tight]}), and what finds no room is left lying where it was got.`);
+        this.hint('stock', `${RES_NAME[tight][0].toUpperCase()}${RES_NAME[tight].slice(1)} is lying loose with no stockpile to go to, and nothing is built from what lies on the ground. Lay out stockpiles: they cost nothing, and each stack takes one kind of thing (${PILE_CAPS[tight]} ${RES_NAME[tight]}).`);
       } else if (dark) {
         this.hint('dark', 'A ward stands outside the beacon\'s light and is dark. Carry the light to it with relay lamps: each must stand in the light of the beacon, a lit cairn or another lit relay.');
       } else if (this.day >= 2 && !spans && this.clock > 20 && !this.night) {
@@ -2306,11 +2765,8 @@ export class Game {
       return;
     }
     w.removeNode(n, dx, dz);
-    if (n.kind === 'flax') {
-      const wait = 0.9 + this.rand() * 0.5;
-      w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * wait, kind: n.kind });
-      w.regrow.sort((a, b) => a.at - b.at);
-    } else {
+    if (n.kind === 'flax') this.regrowLater(n);
+    else {
       this.phys.spawnChunks(n.x + 0.5, n.y + 0.3, n.z + 0.5, 7, 3.2, n.kind === 'ore' ? 2 : n.kind === 'brim' ? 5 : 0, 0.17);
       if (n.kind !== 'rock') {
         this.hint(
@@ -2332,7 +2788,7 @@ export class Game {
     const ok: PlanCell[] = [];
     for (const c of cells) {
       const key = idx(c.x, c.y, c.z);
-      if (seen.has(key) || !w.canPlace(c.type, c.x, c.y, c.z)) continue;
+      if (seen.has(key) || !w.canPlace(c.type, c.x, c.y, c.z, c.dir ?? 0)) continue;
       if (c.type === BT.Kindler && !w.cairnNear(c.x, c.z)) continue; // it has nothing to wake here
       seen.add(key);
       ok.push(c);
@@ -2449,6 +2905,59 @@ export class Game {
   }
 
   /**
+   * Level ground: every column is brought to the height `y` - dug down where it stands higher, filled
+   * up with spoil where it lies lower, by LEVEL_MAX at most either way. What cannot be dug (under the
+   * beacon, a cairn, a stockpile or a workshop) or filled (where a tree or a boulder stands, or in
+   * deep water) is left as it is. Returns how many columns took an order.
+   */
+  markLevel(cols: { x: number; z: number }[], y: number): number {
+    const w = this.world;
+    const t = this.terrain;
+    const bc = w.beacon;
+    let n = 0;
+    const fill: PlanCell[] = [];
+    for (const c of cols) {
+      if (!t.inBounds(c.x, c.z)) continue;
+      const col = colOf(c.x, c.z);
+      const h = t.h[col];
+      if (h > y) {
+        if (!w.canDig(c.x, c.z)) continue;
+        if (c.x >= bc.x - 2 && c.x <= bc.x + 3 && c.z >= bc.z - 2 && c.z <= bc.z + 3) continue;
+        const want = Math.min(LEVEL_MAX, h - y, h - t.low[col]);
+        if (want <= 0 || want === w.digMark[col]) continue;
+        // Earth that was still to be tipped here is not wanted any more.
+        for (let yy = h; yy < h + LEVEL_MAX; yy++) {
+          const b = w.blockAt(c.x, yy, c.z);
+          if (b && !b.built && b.type === BT.Earth) w.removeBlock(b, 'cancel');
+        }
+        w.setDig(c.x, c.z, want);
+        n++;
+      } else if (h < y) {
+        if (w.digMark[col]) w.setDig(c.x, c.z, 0);
+        const top = Math.min(y, h + LEVEL_MAX);
+        let any = false;
+        for (let yy = h; yy < top; yy++) {
+          const b = w.blockAt(c.x, yy, c.z);
+          if (b && !b.built && b.type === BT.Earth) continue; // already to be tipped
+          fill.push({ x: c.x, y: yy, z: c.z, type: BT.Earth });
+          any = true;
+        }
+        if (any) n++;
+      } else if (w.digMark[col]) {
+        // Level already: an older order to dig here is taken back.
+        w.setDig(c.x, c.z, 0);
+        n++;
+      }
+    }
+    if (fill.length) {
+      // From the bottom up, so that each load of earth has the one before it to lie on.
+      fill.sort((a, b) => a.y - b.y);
+      this.placeBlueprints(fill);
+    }
+    return n;
+  }
+
+  /**
    * Mark a mine: cells in a row, each with the level of its floor - a drift, or row after row of a
    * gallery. It is two cells high, three where the floor steps (so that there is room to jump). Where too
    * little ground lies over it for a roof, it becomes an open cutting instead. Returns how many cells were marked.
@@ -2520,7 +3029,7 @@ export class Game {
       releaseTask(this, u);
       u.forced = false;
       u.target = 0;
-      const fighter = u.role === 'guard' || u.role === 'archer';
+      const fighter = fights(u);
       if (fighter) {
         u.station = dest;
         u.posted = true;
@@ -2534,11 +3043,38 @@ export class Game {
     for (const id of ids) {
       const u = this.byId.get(id);
       if (!u || !u.alive || u.team !== 0) continue;
-      if (u.role !== 'guard' && u.role !== 'archer') continue;
+      if (!fights(u)) continue;
       releaseTask(this, u);
       u.target = targetId;
       u.forced = true;
     }
+  }
+
+  /** The fallen blocks, logs and rocks the keeper has asked for, by their ids (see Debris.wanted). */
+  readonly wantedPieces = new Set<number>();
+
+  /**
+   * Ask for a tree, a boulder, an outcrop or a stand of flax to be worked (or withdraw the order): it is
+   * taken before anything the crew would choose by themselves, by the trade it belongs to - or, if nobody
+   * of that trade comes, by any other hand. A tree's logs and a boulder's pieces are fetched first as well.
+   */
+  wantNode(n: ResNode, on: boolean): void {
+    if (!n.alive || !!n.wanted === on) return;
+    n.wanted = on ? Math.max(this.time, 0.001) : 0;
+    if (on) this.world.wantedNodes.add(n.id);
+    else this.world.wantedNodes.delete(n.id);
+    n.badUntil = 0;
+    this.world.ev({ t: 'nodeMark', node: n });
+  }
+
+  /** Ask for a fallen block, log or rock to be fetched before anything else that lies about (or withdraw that). */
+  wantPiece(d: Debris, on: boolean): void {
+    if (d.dead || !d.keep || !d.res) return;
+    d.wanted = on;
+    if (on) {
+      this.wantedPieces.add(d.id);
+      d.badUntil = 0;
+    } else this.wantedPieces.delete(d.id);
   }
 
   /** Put crew to work on a tree, outcrop or lode (this also changes their trade). */
@@ -2575,16 +3111,22 @@ export class Game {
 
   private needV = -1;
   private needCache: Cost = {};
-  /** Materials all open blueprints still need (for the HUD, and for the furnace to know what to make). */
+  /**
+   * What all open blueprints still need from the stockpiles (for the stores panel, and for the workshops
+   * to know what to make): what they are built from, less what already lies at them or is on its way in
+   * a builder's hands. What is still to be made counts with its makings: a lamp with its stone and
+   * brimglass, brimglass with its iron and brimstone.
+   */
   blueprintNeed(): Cost {
     const w = this.world;
     // Blueprints come and go with events; the count and the newest id together are a cheap fingerprint.
+    // (`costVersion` moves whenever something is laid down at one.)
     const v = w.blueprints.size * 100003 + w.blocks.length + w.costVersion * 7919;
     if (v !== this.needV) {
       this.needV = v;
       const total: Cost = {};
-      // A kit already in someone's hands - paid for, or a lamp taken up to be set down elsewhere - is all that one
-      // blueprint of its kind still needs. (`costVersion` moves whenever a kit is taken up or put down.)
+      // A lamp taken up to be set down elsewhere is all that one blueprint of its kind still needs.
+      // (`costVersion` moves whenever one is taken up or put down.)
       const held = new Map<BT, number>();
       for (const u of this.units) if (u.alive && u.team === 0 && u.kit) held.set(u.kit, (held.get(u.kit) ?? 0) + 1);
       for (const id of w.blueprints) {
@@ -2595,17 +3137,35 @@ export class Game {
           held.set(b.type, inHand - 1);
           continue;
         }
-        const k = BLOCKS[b.type].cost;
+        const k = this.lackOf(b);
         for (const r of SPEND) if (k[r]) total[r] = (total[r] ?? 0) + k[r]!;
       }
       this.needCache = total;
     }
-    // Brimglass that is still to be cast needs its own iron and brimstone.
-    const direct = this.needCache;
-    const cast = Math.max(0, (direct.glass ?? 0) - this.res.glass);
-    if (cast === 0) return direct;
-    const r = RECIPES[BT.Bench]!.in;
-    return { ...direct, iron: (direct.iron ?? 0) + cast * (r.iron ?? 0), brim: (direct.brim ?? 0) + cast * (r.brim ?? 0) };
+    const out: Cost = { ...this.needCache };
+    let any = false;
+    for (const r of SPEND) if (out[r]) any = true;
+    if (!any) return out;
+    // What a builder has taken off a stockpile for a blueprint is as good as there.
+    const making: Partial<Record<ResKind, number>> = {};
+    for (const u of this.units) {
+      if (!u.alive || u.team !== 0 || !u.task) continue;
+      if (u.task.t === 'build' && u.issued && u.carry && u.carryN > 0 && out[u.carry as SpendKind]) {
+        out[u.carry as SpendKind] = Math.max(0, out[u.carry as SpendKind]! - u.carryN);
+      } else if (u.task.t === 'craft' && u.task.out) making[u.task.out] = (making[u.task.out] ?? 0) + 1;
+    }
+    for (const lamp of LAMP_ITEMS) {
+      const n = out[lamp as SpendKind] ?? 0;
+      if (n <= 0) continue;
+      const make = n - this.res[lamp] - this.afoot(lamp) - (making[lamp] ?? 0);
+      const made = recipeFor(lamp);
+      if (make <= 0 || !made) continue;
+      for (const r of SPEND) if (made.r.in[r]) out[r] = (out[r] ?? 0) + made.r.in[r]! * make;
+    }
+    const cast = (out.glass ?? 0) - this.res.glass - this.afoot('glass') - (making.glass ?? 0);
+    const glass = recipeFor('glass');
+    if (cast > 0 && glass) for (const r of SPEND) if (glass.r.in[r]) out[r] = (out[r] ?? 0) + glass.r.in[r]! * cast;
+    return out;
   }
 
   /** A fingerprint of the whole state: two players' games that are still the same game give the same number. */
@@ -2625,7 +3185,8 @@ export class Game {
     mix(this.day * 2 + (this.night ? 1 : 0));
     mix(this.rng.state);
     mix(this.enemies * 64 + this.crew);
-    for (const k of ALL_RES) mix(this.res[k] * 1024 + this.camp[k]);
+    for (const k of ALL_RES) mix(this.res[k]);
+    for (const k of LIMITED) mix(this.limits[k] ?? -1);
     for (const u of this.units) {
       mix(u.id);
       mix(u.cell);
@@ -2633,7 +3194,7 @@ export class Game {
       mixF(u.y);
       mixF(u.z);
       mixF(u.hp);
-      mix((u.alive ? 1 : 0) + u.carryN * 2);
+      mix((u.alive ? 1 : 0) + u.carryN * 4 + (u.armed ? 2 : 0));
     }
     let acc = 0;
     for (const b of w.blocks) if (b) acc = (acc + Math.imul(b.id, 31) + b.type * 7 + (b.built ? 3 : 1) + Math.round(b.hp) + b.stock * 13) | 0;
@@ -2651,6 +3212,8 @@ export class Game {
     mix(this.phys.bodyCount);
     mix(this.phys.kept);
     mix(this.projs.length);
+    mix(this.spirits);
+    mixF(this.charge);
     return h >>> 0;
   }
 

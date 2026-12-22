@@ -1,6 +1,6 @@
 import {
   MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, STAIR_SHIFT, winderCode, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, sizeOf, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, sizeOf, extent, isStore, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -41,6 +41,13 @@ export interface Block {
   stock: number;
   /** A stockpile: the one material it is set aside for (null = whatever is set down on it first). */
   want: ResKind | null;
+  /** A stockpile that was filled by hand (tests): it holds any amount, and nothing is carried to it. */
+  deep: boolean;
+  /**
+   * What has been carried here and lies waiting: on a blueprint, the materials brought for it so far;
+   * at a workshop, what is to be worked next. Null when there is nothing.
+   */
+  got: Partial<Record<ResKind, number>> | null;
   /** A spark ward: sparks thrown since it last cooled, and the game time until which it is cooling. */
   heat: number;
   coolUntil: number;
@@ -125,6 +132,11 @@ export interface ResNode {
   alive: boolean;
   seed: number;
   badUntil: number;
+  /**
+   * The keeper asked for it: the game time of the order (0 = no order). It is worked before anything the
+   * crew would choose by themselves, and whatever the stores hold.
+   */
+  wanted: number;
 }
 
 /** A loosely typed event for everything outside the simulation (view, sound, HUD). */
@@ -209,6 +221,8 @@ export class World {
   costVersion = 0;
   /** Called when a stockpile with something on it leaves the world. */
   onPileGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
+  /** Called when a block goes that had materials lying at it (`got`): a blueprint with part of what it needs, a workshop with a charge waiting. */
+  onGoodsGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
   /** Cells inside the ground the player has asked to be dug out (tunnels). */
   readonly boreSet = new Set<number>();
   /** Who is at work on a marked cell (unit id), and until when the crew leaves it alone because nobody could get to it. */
@@ -248,7 +262,7 @@ export class World {
       if (isle.cairnX < 0) continue;
       const c = colOf(isle.cairnX, isle.cairnZ);
       this.colBlocked[c] = 3;
-      // The two skerries across the widest water are the sea's already: their lights are drowned.
+      // The skerries across the widest water - four of the far ones - are the sea's already: their lights are drowned.
       const foe = (isle.strait?.gap ?? 0) >= 6;
       this.cairns.push({
         id: this.cairns.length + 1, isle: isle.id, x: isle.cairnX, z: isle.cairnZ, y: t.h[c], lit: false, progress: 0, kindled: -100,
@@ -300,12 +314,12 @@ export class World {
 
   // ---- blocks -------------------------------------------------------------------------------
 
-  /** Every cell a piece of this type fills when its lowest corner is at (x, y, z). */
-  cellsOf(type: BT, x: number, y: number, z: number): number[] {
-    const n = sizeOf(type);
-    if (n === 1) return [idx(x, y, z)];
+  /** Every cell a piece of this type fills when its lowest corner is at (x, y, z) and it is laid with this `dir`. */
+  cellsOf(type: BT, x: number, y: number, z: number, dir = 0): number[] {
+    const [ex, ey, ez] = extent(type, dir);
+    if (ex === 1 && ey === 1 && ez === 1) return [idx(x, y, z)];
     const out: number[] = [];
-    for (let dy = 0; dy < n; dy++) for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) out.push(idx(x + dx, y + dy, z + dz));
+    for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) out.push(idx(x + dx, y + dy, z + dz));
     return out;
   }
 
@@ -317,7 +331,8 @@ export class World {
     const H = this.terrain.h[c];
     if (y < H && !this.terrain.cave[idx(x, y, z)]) return false; // inside the ground (a tunnel is not)
     if (this.terrain.sea[c] && H < SEA - 1 && y < SEA - 1) return false; // nothing is built under deep water: over it, yes
-    if (this.colBlocked[c] && y >= H) return false;
+    // Nothing is built where a tree or a boulder stands - but flax is no hindrance: it is built over.
+    if (this.colBlocked[c] && y >= H && !(this.colBlocked[c] === 1 && this.nodes[this.colNode[c]]?.kind === 'flax')) return false;
     if (this.cellBlock[idx(x, y, z)]) return false;
     if (this.boreSet.has(idx(x, y, z))) return false;
     // Earth only goes on the ground (or on earth still to be tipped), and only so high.
@@ -326,30 +341,30 @@ export class World {
   }
 
   /** Could a blueprint of this type go here at all? (x, y, z) is its lowest corner; every cell it fills must be free. */
-  canPlace(type: BT, x: number, y: number, z: number): boolean {
+  canPlace(type: BT, x: number, y: number, z: number, dir = 0): boolean {
     if (type === BT.None) return false;
-    const n = sizeOf(type);
-    for (let dy = 0; dy < n; dy++) {
-      for (let dz = 0; dz < n; dz++) {
-        for (let dx = 0; dx < n; dx++) if (!this.freeCell(type, x + dx, y + dy, z + dz)) return false;
+    const [ex, ey, ez] = extent(type, dir);
+    for (let dy = 0; dy < ey; dy++) {
+      for (let dz = 0; dz < ez; dz++) {
+        for (let dx = 0; dx < ex; dx++) if (!this.freeCell(type, x + dx, y + dy, z + dz)) return false;
       }
     }
     return true;
   }
 
   addBlueprint(type: BT, x: number, y: number, z: number, dir = 0): Block | null {
-    if (!this.canPlace(type, x, y, z)) return null;
+    if (!this.canPlace(type, x, y, z, dir)) return null;
     const def = BLOCKS[type];
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
       claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder ? dir & 7 : dir & 3, work: 0, lit: -100,
-      on: false, store: null, stock: 0, want: null, heat: 0, coolUntil: 0, from: 0, to: 0,
+      on: false, store: null, stock: 0, want: null, deep: false, got: null, heat: 0, coolUntil: 0, from: 0, to: 0,
     };
     this.blocks.push(b);
-    for (const i of this.cellsOf(type, x, y, z)) this.cellBlock[i] = b.id;
+    for (const i of this.cellsOf(type, x, y, z, b.dir)) this.cellBlock[i] = b.id;
     this.blueprints.add(b.id);
-    const n = sizeOf(type);
-    for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) if (this.digMark[colOf(x + dx, z + dz)]) this.setDig(x + dx, z + dz, 0);
+    const [ex, , ez] = extent(type, b.dir);
+    for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) if (this.digMark[colOf(x + dx, z + dz)]) this.setDig(x + dx, z + dz, 0);
     this.ev({ t: 'blockAdd', block: b });
     return b;
   }
@@ -362,23 +377,26 @@ export class World {
     b.claimed = 0;
     b.hp = hp > 0 ? Math.min(hp, def.hp) : def.hp;
     b.from = 0;
+    b.got = null; // what was brought for it is built into it now
     this.blueprints.delete(b.id);
     // Stairs carry the way they are walked: in at the foot, out at the top (a straight flight goes out the way it came in).
     const walk = b.type === BT.Stairs ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
-    for (const i of this.cellsOf(b.type, b.x, b.y, b.z)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
-    const n = sizeOf(b.type);
-    for (let dz = 0; dz < n; dz++) {
-      for (let dx = 0; dx < n; dx++) {
+    for (const i of this.cellsOf(b.type, b.x, b.y, b.z, b.dir)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
+    const [ex, ey, ez] = extent(b.type, b.dir);
+    for (let dz = 0; dz < ez; dz++) {
+      for (let dx = 0; dx < ex; dx++) {
         const c = colOf(b.x + dx, b.z + dz);
-        if (b.y + n > this.colTop[c]) this.colTop[c] = b.y + n;
+        if (b.y + ey > this.colTop[c]) this.colTop[c] = b.y + ey;
       }
     }
     if (def.flags & F_STRUCT) this.structs.add(b.id);
     if (def.flags & F_DEVICE) this.devices.add(b.id);
-    if (b.type === BT.Depot) this.depots.add(b.id);
+    if (isStore(b.type)) {
+      this.depots.add(b.id);
+      this.storeVersion++;
+    }
     if (RECIPES[b.type]) this.workshops.add(b.id);
     if (b.type === BT.Ward) this.wards.add(b.id);
-    if (b.type === BT.Depot) this.storeVersion++;
     if (isLamp(b.type)) {
       this.lamps.add(b.id);
       this.lightDirty = true;
@@ -412,7 +430,9 @@ export class World {
    */
   removeBlock(b: Block, how: 'debris' | 'vanish' | 'cancel', ix = 0, iy = 0, iz = 0): void {
     if (this.blocks[b.id] !== b) return;
-    const cells = this.cellsOf(b.type, b.x, b.y, b.z);
+    // What lay waiting here - brought for a blueprint, or to be worked at a workshop - is not lost with it.
+    if (b.got) this.onGoodsGone?.(b, how);
+    const cells = this.cellsOf(b.type, b.x, b.y, b.z, b.dir);
     for (const i of cells) this.cellBlock[i] = 0;
     this.blocks[b.id] = undefined;
     this.blueprints.delete(b.id);
@@ -435,16 +455,17 @@ export class World {
       this.workshops.delete(b.id);
       this.wards.delete(b.id);
       if (this.lamps.delete(b.id)) this.lightDirty = true;
-      if (b.type === BT.Depot) {
+      if (isStore(b.type)) {
         this.storeVersion++;
         if (b.stock > 0) this.onPileGone?.(b, how);
       }
+      const [ex, ey, ez] = extent(b.type, b.dir);
       const n = sizeOf(b.type);
-      for (let dz = 0; dz < n; dz++) {
-        for (let dx = 0; dx < n; dx++) {
+      for (let dz = 0; dz < ez; dz++) {
+        for (let dx = 0; dx < ex; dx++) {
           const x = b.x + dx, z = b.z + dz;
           const c = colOf(x, z);
-          if (this.colTop[c] !== b.y + n) continue;
+          if (this.colTop[c] !== b.y + ey) continue;
           let top = b.y;
           const floor = this.terrain.h[c];
           while (top > floor && this.flags[idx(x, top - 1, z)] === 0) top--;
@@ -453,11 +474,15 @@ export class World {
       }
       this.phys?.removeBlock(b);
       if (how === 'debris') {
-        if (n === 1) this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
-        else {
+        if (ex * ey * ez === 1) this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
+        else if (n > 1) {
           // A stack comes apart into its timbers: two of them are worth picking up again.
           this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
           this.phys?.spawnDebris(b.type, b.x + n - 0.5, b.y + 0.5, b.z + n - 0.5, ix, iy, iz);
+        } else {
+          // A long stone breaks into its two halves, a gate into its timbers: one piece from every cell.
+          const piece = BLOCKS[b.type].density >= 1.5 ? BT.Stone : BT.Wood;
+          for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) this.phys?.spawnDebris(piece, b.x + dx + 0.5, b.y + dy + 0.5, b.z + dz + 0.5, ix, iy, iz);
         }
       }
       this.navVersion++;
@@ -467,14 +492,14 @@ export class World {
   }
 
   /** Stress this block would have right now, judging by its built neighbours. */
-  localStress(b: { x: number; y: number; z: number; type: BT }): number {
+  localStress(b: { x: number; y: number; z: number; type: BT; dir?: number }): number {
     const def = BLOCKS[b.type];
     const t = this.terrain;
+    const [ex, ey, ez] = extent(b.type, b.dir ?? 0);
     if (def.flags & F_DEVICE) {
       // It stands on the ground or on something that carries weight - with every cell of its foot.
-      const n = sizeOf(b.type);
-      for (let dz = 0; dz < n; dz++) {
-        for (let dx = 0; dx < n; dx++) {
+      for (let dz = 0; dz < ez; dz++) {
+        for (let dx = 0; dx < ex; dx++) {
           if (t.ground(b.x + dx, b.y - 1, b.z + dz)) continue;
           const under = b.y > 0 ? this.blockAt(b.x + dx, b.y - 1, b.z + dz) : undefined;
           if (under && under.built && BLOCKS[under.type].flags & F_SUPPORT && under.stress !== UNSUPPORTED) continue;
@@ -483,21 +508,29 @@ export class World {
       }
       return 0;
     }
-    const onGround = t.ground(b.x, b.y - 1, b.z);
-    const below = b.y > 0 ? this.blockAt(b.x, b.y - 1, b.z) : undefined;
-    if (onGround) return 0;
-    let s = UNSUPPORTED;
-    if (below && below.built && BLOCKS[below.type].flags & F_STRUCT && below.stress !== UNSUPPORTED) s = below.stress;
-    for (const [dx, dz] of NEIGH4) {
-      if (this.ground(b.x + dx, b.y, b.z + dz)) s = Math.min(s, 1);
-      const n = this.blockAt(b.x + dx, b.y, b.z + dz);
-      if (n && n.built && BLOCKS[n.type].flags & F_STRUCT && n.stress !== UNSUPPORTED) s = Math.min(s, n.stress + 1);
+    // A piece of several cells is as well held as the best held of them: it is one stone.
+    let best = UNSUPPORTED;
+    for (let dy = 0; dy < ey; dy++) {
+      for (let dz = 0; dz < ez; dz++) {
+        for (let dx = 0; dx < ex; dx++) {
+          const x = b.x + dx, y = b.y + dy, z = b.z + dz;
+          if (t.ground(x, y - 1, z)) return 0;
+          let s = UNSUPPORTED;
+          const held = (o: Block | undefined): o is Block => !!o && o.built && (BLOCKS[o.type].flags & F_STRUCT) !== 0 && o.stress !== UNSUPPORTED;
+          const below = y > 0 ? this.blockAt(x, y - 1, z) : undefined;
+          if (held(below)) s = below.stress;
+          for (const [ox, oz] of NEIGH4) {
+            if (this.ground(x + ox, y, z + oz)) s = Math.min(s, 1);
+            const n = this.blockAt(x + ox, y, z + oz);
+            if (held(n)) s = Math.min(s, n.stress + 1);
+          }
+          const above = this.blockAt(x, y + 1, z);
+          if (held(above)) s = Math.min(s, above.stress + 1);
+          if (s < best) best = s;
+        }
+      }
     }
-    const above = this.blockAt(b.x, b.y + 1, b.z);
-    if (above && above.built && BLOCKS[above.type].flags & F_STRUCT && above.stress !== UNSUPPORTED) {
-      s = Math.min(s, above.stress + 1);
-    }
-    return s <= def.span ? s : UNSUPPORTED;
+    return best <= def.span ? best : UNSUPPORTED;
   }
 
   /** May the crew put this blueprint in place now (is there something to rest it on)? */
@@ -510,7 +543,7 @@ export class World {
    * Going straight up costs nothing; every sideways (or hanging) step costs one, and a block
    * may be at most `span` steps out. Returns 127 for blocks nothing holds up.
    */
-  private supportPass(cells: number[], spans: number[]): Int8Array {
+  private supportPass(cells: number[], spans: number[], ring: number[]): Int8Array {
     const n = cells.length;
     const stress = new Int8Array(n).fill(UNSUPPORTED);
     const nodeAt = this.nodeAt;
@@ -546,6 +579,13 @@ export class World {
         const x = cellX(cell);
         const y = cellY(cell);
         const z = cellZ(cell);
+        // The other cells of the same piece are as well held as this one: it is one stone.
+        for (let j = ring[i]; j !== i; j = ring[j]) {
+          if (stress[j] > s) {
+            stress[j] = s;
+            q.push(j);
+          }
+        }
         if (y + 1 < MAXY) {
           const j = nodeAt[cell + LAYER];
           if (j >= 0 && stress[j] > s && s <= spans[j]) {
@@ -568,23 +608,40 @@ export class World {
     return stress;
   }
 
+  /**
+   * Add a piece to the lists the structural pass works on: one entry for every cell it fills, each
+   * pointing to the next of the same piece (and the last back to the first). Returns the index of its first.
+   */
+  private addCells(cells: number[], spans: number[], ring: number[], type: BT, x: number, y: number, z: number, dir: number): number {
+    const at = cells.length;
+    const span = BLOCKS[type].span;
+    const mine = this.cellsOf(type, x, y, z, dir);
+    for (let k = 0; k < mine.length; k++) {
+      cells.push(mine[k]);
+      spans.push(span);
+      ring.push(at + ((k + 1) % mine.length));
+    }
+    return at;
+  }
+
   /** Recompute support for everything built and return the blocks that nothing holds up any more. */
   findUnsupported(): Block[] {
     this.structDirty = false;
     const list: Block[] = [];
+    const first: number[] = [];
     const cells: number[] = [];
     const spans: number[] = [];
+    const ring: number[] = [];
     for (const id of this.structs) {
       const b = this.blocks[id]!;
       list.push(b);
-      cells.push(idx(b.x, b.y, b.z));
-      spans.push(BLOCKS[b.type].span);
+      first.push(this.addCells(cells, spans, ring, b.type, b.x, b.y, b.z, b.dir));
     }
-    const stress = this.supportPass(cells, spans);
+    const stress = this.supportPass(cells, spans, ring);
     const out: Block[] = [];
     for (let i = 0; i < list.length; i++) {
-      list[i].stress = stress[i];
-      if (stress[i] === UNSUPPORTED) out.push(list[i]);
+      list[i].stress = stress[first[i]];
+      if (stress[first[i]] === UNSUPPORTED) out.push(list[i]);
     }
     for (const id of this.devices) {
       const b = this.blocks[id]!;
@@ -602,32 +659,31 @@ export class World {
   planSupport(cands: PlanCell[]): boolean[] {
     const cells: number[] = [];
     const spans: number[] = [];
-    const add = (x: number, y: number, z: number, type: BT): number => {
+    const ring: number[] = [];
+    const add = (x: number, y: number, z: number, type: BT, dir: number): number => {
       if (!(BLOCKS[type].flags & F_STRUCT)) return -1;
-      cells.push(idx(x, y, z));
-      spans.push(BLOCKS[type].span);
-      return cells.length - 1;
+      return this.addCells(cells, spans, ring, type, x, y, z, dir);
     };
     for (const id of this.structs) {
       const b = this.blocks[id]!;
-      add(b.x, b.y, b.z, b.type);
+      add(b.x, b.y, b.z, b.type, b.dir);
     }
     for (const id of this.blueprints) {
       const b = this.blocks[id]!;
-      add(b.x, b.y, b.z, b.type);
+      add(b.x, b.y, b.z, b.type, b.dir);
     }
     const candNode: number[] = [];
     const seen = new Set<number>();
     for (const c of cands) {
-      const mine = this.cellsOf(c.type, c.x, c.y, c.z);
+      const mine = this.cellsOf(c.type, c.x, c.y, c.z, c.dir ?? 0);
       if (mine.some((cell) => this.cellBlock[cell] !== 0 || seen.has(cell))) {
         candNode.push(-2);
         continue;
       }
       for (const cell of mine) seen.add(cell);
-      candNode.push(add(c.x, c.y, c.z, c.type));
+      candNode.push(add(c.x, c.y, c.z, c.type, c.dir ?? 0));
     }
-    const stress = this.supportPass(cells, spans);
+    const stress = this.supportPass(cells, spans, ring);
     const lookup = new Map<number, number>();
     for (let i = 0; i < cells.length; i++) lookup.set(cells[i], i);
     // Earth rests on the ground or on earth that is still to be tipped.
@@ -647,9 +703,9 @@ export class World {
         return true;
       }
       // A device: needs the ground or a supported block directly below, under every cell of its foot.
-      const n = sizeOf(c.type);
-      for (let dz = 0; dz < n; dz++) {
-        for (let dx = 0; dx < n; dx++) {
+      const [ex, , ez] = extent(c.type, c.dir ?? 0);
+      for (let dz = 0; dz < ez; dz++) {
+        for (let dx = 0; dx < ex; dx++) {
           if (this.terrain.ground(c.x + dx, c.y - 1, c.z + dz)) continue;
           const bi = lookup.get(idx(c.x + dx, c.y - 1, c.z + dz));
           if (bi === undefined || stress[bi] === UNSUPPORTED) return false;
@@ -679,8 +735,16 @@ export class World {
     const c = colOf(x, z);
     const h = this.terrain.h[c];
     // Down to the bedrock inland; near the sea only down to the tide, or the water would come in.
-    if (h <= this.terrain.low[c] || this.colBlocked[c]) return false;
-    if (this.cellBlock[idx(x, h, z)]) return false;
+    // Never under the beacon or a cairn. A tree, a boulder or a stand of flax is no hindrance: the
+    // ground can be dug from under it, and it comes down.
+    if (h <= this.terrain.low[c] || this.colBlocked[c] >= 2) return false;
+    // Nor is masonry: a wall may be undermined, and holds or falls by what is left to carry it. But a
+    // stockpile, a workshop, a lamp or a machine is a thing: it is moved or taken down first.
+    const id = this.cellBlock[idx(x, h, z)];
+    if (id) {
+      const b = this.blocks[id];
+      if (b && !(BLOCKS[b.type].flags & F_STRUCT)) return false;
+    }
     return true;
   }
 
@@ -822,7 +886,7 @@ export class World {
   private nextLoose = 1;
 
   private looseKey(x: number, y: number, z: number, kind: ResKind): number {
-    return idx(x, y, z) * 16 + ALL_RES.indexOf(kind);
+    return idx(x, y, z) * 32 + ALL_RES.indexOf(kind);
   }
 
   looseAt(x: number, y: number, z: number, kind: ResKind): Loose | undefined {
@@ -867,12 +931,15 @@ export class World {
     return id ? this.nodes[id] : undefined;
   }
 
+  /** The trees, boulders, outcrops and flax the keeper has asked for (see ResNode.wanted). */
+  readonly wantedNodes = new Set<number>();
+
   addNode(kind: NodeKind, x: number, z: number, amount: number): ResNode | null {
     const c = colOf(x, z);
     if (this.colBlocked[c]) return null;
     const n: ResNode = {
       id: this.nodes.length, kind, x, z, y: this.terrain.h[c], amount, max: amount, users: 0, alive: true,
-      seed: this.rng.next(), badUntil: 0,
+      seed: this.rng.next(), badUntil: 0, wanted: 0,
     };
     this.nodes.push(n);
     this.colBlocked[c] = 1;
@@ -890,6 +957,7 @@ export class World {
     this.colBlocked[c] = 0;
     this.colNode[c] = 0;
     this.nodes[n.id] = undefined;
+    this.wantedNodes.delete(n.id);
     this.navVersion++;
     if (n.kind === 'tree') this.phys?.removeTree(n);
     this.ev({ t: 'nodeRemove', node: n, a: fx, b: fz });
@@ -937,10 +1005,10 @@ export class World {
         const c = colOf(x, z);
         if (!t.reach[c] || t.mat[c] !== M_GRASS) continue;
         const d = dist(x, z);
-        if (d < 8.5) continue;
+        if (d < 10.5) continue;
         const f = fbm(x * 0.085, z * 0.085, seed + 71, 3);
         let p = smoothstep(0.5, 0.7, f) * 0.5 + 0.012;
-        if (d < 15) p *= 0.55;
+        if (d < 17) p *= 0.55;
         if (rng.next() < p && this.nodeFree(x, z)) this.addNode('tree', x, z, TREE.chops);
       }
     }
@@ -958,30 +1026,31 @@ export class World {
         if (this.addNode(kind, x, z, amt())) have++;
       }
     };
-    ensure('tree', 16, 9.5, 21, (c) => t.mat[c] === M_GRASS, () => TREE.chops);
+    ensure('tree', 16, 11.5, 23, (c) => t.mat[c] === M_GRASS, () => TREE.chops);
 
     // Stone outcrops: at the foot of steep ground, plus scattered boulders.
     for (let z = 2; z < MAP - 2; z++) {
       for (let x = 2; x < MAP - 2; x++) {
         const c = colOf(x, z);
         if (!t.reach[c] || t.mat[c] === M_SAND) continue;
-        if (dist(x, z) < 9) continue;
+        if (dist(x, z) < 11) continue;
         let cliff = false;
         for (const [dx, dz] of NEIGH4) if (t.height(x + dx, z + dz) - t.h[c] >= 2) cliff = true;
         const p = cliff ? 0.16 : t.mat[c] === M_ROCK ? 0.05 : 0.005;
         if (rng.next() < p && this.nodeFree(x, z)) this.addNode('rock', x, z, rng.int(18, 28));
       }
     }
-    ensure('rock', 7, 9.5, 19, (c) => t.mat[c] !== M_SAND, () => rng.int(20, 28));
+    ensure('rock', 7, 11.5, 21, (c) => t.mat[c] !== M_SAND, () => rng.int(20, 28));
 
-    // Flax: a few stands on open turf, much scarcer than the woods.
+    // Flax: stands on open turf, much scarcer than the woods. The first two are near the beacon; the
+    // rest lie anywhere, the skerries included.
     let stands = 0;
-    for (let tries = 0; stands < 7 && tries < 5000; tries++) {
+    for (let tries = 0; stands < 18 && tries < 20000; tries++) {
       const x = rng.int(4, MAP - 5);
       const z = rng.int(4, MAP - 5);
       const c = colOf(x, z);
       const d = dist(x, z);
-      if (!t.reach[c] || t.mat[c] !== M_GRASS || d < (stands === 0 ? 10 : 13) || d > (stands === 0 ? 17 : 40)) continue;
+      if (!t.reach[c] || t.mat[c] !== M_GRASS || d < (stands < 2 ? 12 : 15) || d > (stands < 2 ? 20 : MAP)) continue;
       if (!this.nodeFree(x, z)) continue;
       let near = false;
       for (const n of this.nodes) if (n && n.kind === 'flax' && Math.hypot(n.x - x, n.z - z) < 9) near = true;

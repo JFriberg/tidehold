@@ -224,6 +224,39 @@ function sawhorse(root: THREE.Group): void {
   root.add(sawPart);
 }
 
+/** Where the weapons hang on a rack: the height of its pegs, how far behind the middle its rail runs, and each place along it. */
+export const RACK = { pegY: 1.3, z: -0.1, places: [-0.27, -0.09, 0.09, 0.27], fork: 0.048 } as const;
+
+/**
+ * A weapon rack: a timber stand for one cell. Two braced side frames on sledge feet, a peg rail at
+ * the top with a forked pair of pegs for each of its four places, and a board at the foot. It is
+ * open on every side and has no roof, so that what hangs on it can be counted from the game's
+ * height; the weapons themselves are drawn by the game (see `rackArms` in arms.ts). The front faces +z.
+ */
+function rack(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  const pale: Skin = { c: P.woodLight, vary: 0.1, rough: 0.9 };
+  for (const sx of [-1, 1]) {
+    const x = sx * 0.41;
+    // A sledge foot, a post that leans back a little, and a brace from the heel of the foot.
+    parts.push(box(0.08, 0.06, 0.72, TAR, 0.012).translate(x, 0.03, 0));
+    parts.push(box(0.064, 1.36, 0.064, WOOD, 0.01).rotateX(-0.1).translate(x, 0.71, -0.035));
+    parts.push(box(0.046, 0.74, 0.046, WOOD_D).rotateX(0.6).translate(x, 0.36, -0.2));
+    parts.push(box(0.096, 0.05, 0.12, IRON_D).translate(x, 0.078, 0.04));
+  }
+  // The peg rail, a cap board over it that sheds the wet, and the pegs: a fork for each place.
+  parts.push(box(0.92, 0.075, 0.075, WOOD, 0.012).translate(0, RACK.pegY, RACK.z));
+  parts.push(box(0.98, 0.022, 0.15, TAR).rotateX(0.2).translate(0, RACK.pegY + 0.065, RACK.z - 0.02));
+  for (const x of RACK.places) {
+    for (const f of [-1, 1]) parts.push(cyl(0.011, 0.011, 0.13, 5, pale).rotateX(X90).translate(x + f * RACK.fork, RACK.pegY, RACK.z + 0.1));
+  }
+  // A back rail that what hangs rests against, and the foot board with a lip.
+  parts.push(box(0.82, 0.04, 0.04, WOOD_D).translate(0, 0.9, -0.07));
+  parts.push(box(0.84, 0.03, 0.27, pale, 0.006).translate(0, 0.13, 0.03));
+  parts.push(box(0.84, 0.055, 0.024, TAR).translate(0, 0.155, 0.17));
+  root.add(part(model(parts, { dist: 0.28, strength: 0.7 })));
+}
+
 /**
  * Loom: a tall frame strung with pale thread, a strip of finished work at its foot, coils of rope
  * on its pegs and a sheaf of flax leaning on it. The beater bar is its own part and rides up and down.
@@ -334,12 +367,14 @@ function furnace(root: THREE.Group): void {
 function ward(root: THREE.Group): void {
   const parts: Geo[] = [];
   const stone: Skin = { c: [P.stoneDark, P.stoneLight], rough: 0.97, vary: 0.09 };
-  // A ring of small stones round the foot.
+  // A ring of small stones round the foot: a part of its own, left behind when the ward is taken up.
+  const foot: Geo[] = [];
   for (let i = 0; i < 7; i++) {
     const a = (i / 7) * Math.PI * 2 + 0.3;
     const r = 0.3 + (i % 2) * 0.03;
-    parts.push(boulder(0.17, 0.11, 0.15, 5, 311 + i, { c: i % 3 ? P.rock : P.rockLight, rough: 0.97, vary: 0.1 }).rotateY(a).translate(Math.cos(a) * r, 0.04, Math.sin(a) * r));
+    foot.push(boulder(0.17, 0.11, 0.15, 5, 311 + i, { c: i % 3 ? P.rock : P.rockLight, rough: 0.97, vary: 0.1 }).rotateY(a).translate(Math.cos(a) * r, 0.04, Math.sin(a) * r));
   }
+  root.add(part(model(foot, { dist: 0.2, strength: 0.6 }), 'foot'));
   // The stone itself: four-sided, tapering, leaning a hair, its corners knocked off.
   const body = taper(box(0.3, 0.92, 0.26, stone, 0.035), 0.56, 0.6);
   jitter(body, 0.012, 77);
@@ -372,12 +407,16 @@ const STONE_S: Skin = { c: [P.stoneDark, P.stoneLight], rough: 0.97, vary: 0.09 
 const GLASS = (glow: number): Skin => ({ c: [P.wardLight, 0xffffff], glow, rough: 1 });
 
 /** A few small stones round a foot: every lamp of the ward family stands in such a ring. */
-function footRing(parts: Geo[], r: number, n: number, seed: number): void {
+function footRing(root: THREE.Group, r: number, n: number, seed: number): void {
+  // (A part of its own, named `foot`: the stones are packed round a lamp where it stands, and stay
+  // behind when it is taken up - a lamp in a store or on a back is drawn without them.)
+  const parts: Geo[] = [];
   for (let i = 0; i < n; i++) {
     const a = (i / n) * Math.PI * 2 + seed * 0.37;
     const rr = r + (i % 2) * 0.03;
     parts.push(boulder(0.16, 0.1, 0.14, 5, seed + i, { c: i % 3 ? P.rock : P.rockLight, rough: 0.97, vary: 0.1 }).rotateY(a).translate(Math.cos(a) * rr, 0.035, Math.sin(a) * rr));
   }
+  root.add(part(model(parts, { dist: 0.2, strength: 0.6 }), 'foot'));
 }
 
 /**
@@ -431,7 +470,7 @@ function bench(root: THREE.Group): void {
  */
 function relay(root: THREE.Group): void {
   const parts: Geo[] = [];
-  footRing(parts, 0.2, 5, 421);
+  footRing(root, 0.2, 5, 421);
   parts.push(taper(box(0.2, 0.14, 0.2, STONE_S, 0.02), 0.8).translate(0, 0.07, 0));
   parts.push(taper(box(0.085, 1.42, 0.085, TAR), 0.72).translate(0, 0.78, 0));
   for (const a of [0.6, 2.7, 4.8]) parts.push(box(0.035, 0.36, 0.035, TAR).translate(0, 0.16, 0).rotateZ(0.62).translate(0.11, 0.02, 0).rotateY(a));
@@ -459,7 +498,7 @@ function relay(root: THREE.Group): void {
  */
 function sparkWard(root: THREE.Group): void {
   const parts: Geo[] = [];
-  footRing(parts, 0.36, 7, 517);
+  footRing(root, 0.36, 7, 517);
   parts.push(lathe([[0.33, 0], [0.3, 0.2], [0.24, 0.4], [0.2, 0.46], [0.0, 0.46]], 7, STONE_S, 'none'));
   parts.push(torus(0.245, 0.028, 7, 4, IRON_D).rotateX(X90).translate(0, 0.38, 0));
   parts.push(torus(0.305, 0.02, 7, 4, { c: P.brim, rough: 0.7, glow: 0.45 }).rotateX(X90).translate(0, 0.19, 0));
@@ -488,7 +527,7 @@ function sparkWard(root: THREE.Group): void {
  */
 function mendWard(root: THREE.Group): void {
   const parts: Geo[] = [];
-  footRing(parts, 0.38, 6, 613);
+  footRing(root, 0.38, 6, 613);
   parts.push(taper(box(0.5, 0.34, 0.5, STONE_S, 0.03), 0.84).translate(0, 0.17, 0));
   parts.push(box(0.36, 0.1, 0.36, { c: P.stoneLight, rough: 0.97, vary: 0.07 }, 0.02).translate(0, 0.39, 0));
   for (const y of [0.1, 0.15, 0.2]) parts.push(torus(0.275 - (y - 0.1) * 0.25, 0.018, 4, 4, ROPE).rotateX(X90).rotateY(Math.PI / 4).translate(0, y, 0));
@@ -512,7 +551,7 @@ function mendWard(root: THREE.Group): void {
  */
 function kindler(root: THREE.Group): void {
   const parts: Geo[] = [];
-  footRing(parts, 0.22, 5, 709);
+  footRing(root, 0.22, 5, 709);
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2 + 0.9;
     const c = Math.cos(a), sn = Math.sin(a);
@@ -712,6 +751,9 @@ export function deviceObject(type: BT): THREE.Group {
       break;
     case BT.Kindler:
       kindler(root);
+      break;
+    case BT.Rack:
+      rack(root);
       break;
     default:
       root.add(part(model([box(0.8, 0.8, 0.8, WOOD, 0.03).translate(0, 0.4, 0)])));

@@ -2,7 +2,7 @@ import './ui/styles.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { BT, FINAL_NIGHT, MAP, M_BRIM, M_ORE, M_ROCK, RES_NAME, TICK, type ResKind } from './sim/config';
-import { Game, PK_SPARK } from './sim/game';
+import { Game, PK_SPARK, type GameOpts } from './sim/game';
 import { applyCommand, type CmdResult, type Command } from './sim/commands';
 import { NetSession } from './net/session';
 import type { Ev } from './sim/world';
@@ -16,7 +16,7 @@ import { TerrainView } from './render/terrainView';
 import { UnitsView } from './render/unitsView';
 import { WorldView } from './render/worldView';
 import { Controls } from './ui/controls';
-import { Hud } from './ui/hud';
+import { Hud, type RingItem } from './ui/hud';
 import { Minimap } from './ui/minimap';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -64,6 +64,11 @@ async function boot(): Promise<void> {
   $<HTMLSelectElement>('quality2').value = quality;
 
   let seed = Number(store.get('seed', '')) || 1 + Math.floor(Math.random() * 99999);
+  // The kind of game: the seven nights, or building only.
+  const modeBox = $<HTMLSelectElement>('mode');
+  modeBox.value = store.get('mode', 'nights') === 'build' ? 'build' : 'nights';
+  modeBox.addEventListener('change', () => store.set('mode', modeBox.value));
+  const gameMode = (): 'nights' | 'build' => (modeBox.value === 'build' ? 'build' : 'nights');
   $<HTMLInputElement>('seed').value = String(seed);
 
   let mode: Mode = 'title';
@@ -77,8 +82,8 @@ async function boot(): Promise<void> {
   let endShown = false;
   let howFrom: 'title' | 'pause' = 'title';
 
-  function makeSession(s: number): Session {
-    const game = new Game(s);
+  function makeSession(s: number, opts: GameOpts = {}): Session {
+    const game = new Game(s, opts);
     const terrain = new TerrainView(game.terrain);
     for (let i = 0; i < 36; i++) game.terrain.dirtyChunks.add(i);
     const world = new WorldView(game);
@@ -209,6 +214,7 @@ async function boot(): Promise<void> {
       setSpeed(order[i]);
     },
     toggleBell,
+    toggleStores: (): void => hud.toggleStores(),
     toggleMute,
     openMenu: (): void => toggleMenu(),
     toggleFps: (): void => {
@@ -228,6 +234,8 @@ async function boot(): Promise<void> {
     issue,
     note: (text: string, kind: 'info' | 'warn' | 'good' | 'bad'): void => hud.note(text, kind),
     pileMenu: (ids: number[], x: number, y: number): void => hud.pileMenu(ids, x, y),
+    ringMenu: (title: string, items: readonly RingItem[], x: number, y: number, about = 0): void => hud.ringMenu(title, items, x, y, about),
+    ringDismissed: (stamp: number): boolean => hud.ringDismissed(stamp),
     mark: (x: number, y: number, z: number): void => {
       if (!net.active) return;
       showMark(x, y, z, net.colorOf(net.you), 'You');
@@ -259,8 +267,8 @@ async function boot(): Promise<void> {
 
   const net: NetSession = new NetSession({
     lobby: () => refreshLobby(),
-    begin: (s) => {
-      startGame(true, s);
+    begin: (s, opts) => {
+      startGame(true, s, opts);
       refreshLobby(); // the list of players moves from the lobby into the game
       return session.game;
     },
@@ -312,11 +320,12 @@ async function boot(): Promise<void> {
 
   // ---- events from the simulation -------------------------------------------------------------
 
-  const STONY = new Set<number>([BT.Stone, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
   const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
     wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', gravel: '#bdb6ab', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
+    blade: '#c4d2e2', bow: '#e8c48c', relay: '#bff0e4', sear: '#bff0e4', spark: '#bff0e4', mend: '#bff0e4', kindle: '#bff0e4',
   };
 
   function onEvent(ev: Ev, quiet = false): void {
@@ -429,6 +438,20 @@ async function boot(): Promise<void> {
         effects.dust(x, y, z, 5, 0.5, 0.6, 0.7);
         sfxAt('place', x, z, 0.55, 0.1);
         break;
+      case 'rockFall':
+        // The ground went from under a boulder: it tips into the hole.
+        effects.dust(x, y + 0.2, z, 7, 0.6, 0.9, 0.66);
+        sfxAt('mine', x, z, 0.7, 0.1);
+        break;
+      case 'rockLand': {
+        // It struck the bottom - whole (n = 0), or in two or three pieces.
+        const pieces = ev.n ?? 0;
+        effects.dust(x, y, z, pieces ? 16 : 9, pieces ? 1.0 : 0.6, 1.2, 0.66);
+        if (pieces) effects.chips(x, y + 0.2, z, 10, 0.56, 0.56, 0.58, 3.2);
+        sfxAt(pieces ? 'collapse' : 'debrisHit', x, z, pieces ? 0.6 : 0.8, 0.12);
+        shakeAt(x, z, pieces ? 0.22 : 0.12);
+        break;
+      }
       case 'treeFall':
         // The trunk goes over away from the cut: dust where it stood, and needles shaken loose along its fall.
         effects.dust(x, y + 0.3, z, 8, 0.7, 0.9);
@@ -591,6 +614,30 @@ async function boot(): Promise<void> {
           effects.sparks(x, y + 0.5, z, 6, 0.6, 0.35, 0.9, 3);
         }
         break;
+      case 'spirit':
+        // One of the crew has fallen: what is left of them rises, pale, and makes for the lamp.
+        for (let i = 0; i < 10; i++) effects.glow.emit(x + (Math.random() - 0.5) * 0.5, y + i * 0.12, z + (Math.random() - 0.5) * 0.5, 0, 1.1 + i * 0.16, 0, 0.72, 0.9, 1.0, 1, 0.16, 1.5, 0, 0.3, 0);
+        break;
+      case 'charged':
+        // The beacon has gathered light enough to call one back.
+        for (let i = 0; i < 28; i++) {
+          const a = (i / 28) * Math.PI * 2;
+          effects.glow.emit(x, y, z, Math.cos(a) * 2.2, 0.5, Math.sin(a) * 2.2, 0.78, 0.93, 1.0, 1, 0.2, 1.2, 0, 1.2, 0);
+        }
+        if (mode !== 'title') sfxAt('lampOn', x, z, 0.9);
+        break;
+      case 'revived':
+        // One of the fallen walks out of the light.
+        effects.sparks(x, y + 0.9, z, 22, 0.78, 0.93, 1.0, 3.5);
+        for (let i = 0; i < 12; i++) effects.glow.emit(x, y + 0.2 + i * 0.14, z, 0, 0.6, 0, 0.78, 0.93, 1.0, 1, 0.22, 1.1, 0, 0.2, 0);
+        sfxAt('arrive', x, z, 0.9);
+        break;
+      case 'nodeMark': {
+        // A tree, a boulder or the like was pointed at (or the order withdrawn).
+        const n = ev.node;
+        if (n && n.wanted) ring(n.x + 0.5, n.y + 0.1, n.z + 0.5, 0.5, 1, 0.55);
+        break;
+      }
       case 'dusk':
         if (mode !== 'title') audio.play('horn', { vol: 0.8 });
         break;
@@ -633,7 +680,7 @@ async function boot(): Promise<void> {
   }
 
   /** Begin a game: of one, on the island named on the title screen, or shared, on the island the host chose. */
-  function startGame(shared = false, sharedSeed = 0): void {
+  function startGame(shared = false, sharedSeed = 0, sharedOpts: GameOpts = {}): void {
     const typed = Math.floor(Number($<HTMLInputElement>('seed').value));
     const want = Number.isFinite(typed) && typed > 0 ? typed : seed;
     // The title backdrop has been running; a game always starts from a fresh island.
@@ -651,8 +698,10 @@ async function boot(): Promise<void> {
     if (!shared) hud.setPlayers([], 0);
     $('pause-title').textContent = shared ? 'The hold goes on' : 'Paused';
     $('btn-quit').textContent = shared ? 'Leave the hold' : 'Abandon this island';
+    // Build only, or the seven nights: alone it is what the title screen says, together what the host chose.
+    const opts: GameOpts = shared ? sharedOpts : { peaceful: gameMode() === 'build' };
     dropSession(session);
-    session = makeSession(seed);
+    session = makeSession(seed, opts);
     rig.setGame(session.game);
     controls.attach(session.game, session.world);
     hud.attach(session.game);
@@ -672,9 +721,15 @@ async function boot(): Promise<void> {
     audio.resume();
     syncMood();
     const g = session.game;
-    g.note('Your crew is already felling trees, sawing planks and breaking stone. Night is a few minutes off.', 'info');
-    g.note('Press 1 and drag a stone wall around the beacon. Three high keeps raiders out; they cannot climb masonry. Leave room for a gate (4) so your own crew can pass.', 'info');
+    if (g.peaceful) {
+      g.note('Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. Build what you like, for as long as you like.', 'good');
+      g.note('Your crew is already felling trees, sawing planks and breaking stone. Press 1 and drag to lay stone; only what lies on a stockpile can be built with.', 'info');
+    } else {
+      g.note('Your crew is already felling trees, sawing planks and breaking stone. Night is a few minutes off.', 'info');
+      g.note('Press 1 and drag a stone wall around the beacon. Three high keeps raiders out; they cannot climb masonry. Leave room for a gate (4) so your own crew can pass.', 'info');
+    }
     g.note('Stone comes out of the ground: press G and drag over grey rock to quarry it. Every cell gives gravel, and ten gravel in one store are set into four blocks of stone. Soil gives nothing.', 'info');
+    g.note('Click a tree, a boulder, a block or the ground itself for what can be done with it. Stores (N) shows what the hold keeps, and sets the most of each to gather.', 'info');
     if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
   }
 
@@ -932,7 +987,7 @@ async function boot(): Promise<void> {
     if (navigator.clipboard) navigator.clipboard.writeText(link).then(told, () => lobbyStatus('mp-status', `The link: ${link}`));
     else lobbyStatus('mp-status', `The link: ${link}`);
   });
-  $('btn-mp-start').addEventListener('click', () => net.begin(seed));
+  $('btn-mp-start').addEventListener('click', () => net.begin(seed, { peaceful: gameMode() === 'build' }));
   $('btn-mp-leave').addEventListener('click', () => {
     net.leave();
     refreshLobby();
@@ -1082,6 +1137,9 @@ async function boot(): Promise<void> {
     controls.update(dt);
     session.terrain.update();
     session.world.update(simDt, time, rig.target);
+    // Of what stands all over the island, only what is in sight is drawn.
+    const sight = stage.sight();
+    session.world.cull(sight.view, sight.shadow, sight.eye, sight.moved);
     session.units.update(time, controls.selected, controls.hoverUnit);
     // Wind and self-lit parts: lights show more as the day goes.
     setArtFrame(time, 1 + 0.8 * g.darkness);

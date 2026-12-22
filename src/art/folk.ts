@@ -315,7 +315,7 @@ export function shield(): Geo {
 // Sitting on the basket's mouth (the origin). The view scales the height by how much is carried.
 
 export const LOAD = {
-  // One whole log, as it comes from the tree: 0.8 thick and 1.84 long, the same log that lies in a
+  // One whole log, as it comes from the tree: 0.8 thick and two cells long, the same log that lies in a
   // stockpile. It rides overhead in a cradle on a pack frame that stands in the basket, lashed down,
   // with its length along the way the figure walks. Its middle is straight above the basket's
   // mouth, so it sits right whichever way the load is turned; drawn unturned and at its true size
@@ -425,6 +425,10 @@ export const LOAD = {
     parts.push(cyl(0.05, 0.05, 0.03, 7, { c: P.rope, rough: 1 }, true).translate(0, 0.06, 0));
     return model(parts, false);
   },
+  // A blade on its way to a rack or to the one who will bear it: point down in the basket, hilt up.
+  blade: (): Geo => model([TOOL.guard().rotateX(X90).rotateZ(0.14).translate(0.02, 0.3, 0), box(0.07, 0.2, 0.03, LEATHER_D, 0.008).translate(0.045, -0.02, 0)], false),
+  // A bow, unstrung from nobody's shoulder yet: standing in the basket, its curve to the back.
+  bow: (): Geo => model([TOOL.archer().rotateX(X90).rotateZ(-0.1).translate(0, 0.24, 0.02)], false),
   // The parts of a machine, crated up.
   kit: (): Geo =>
     model(

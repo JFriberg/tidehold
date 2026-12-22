@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, ROLES, UNITS, type ResKind, type Role } from '../sim/config';
+import { BT, LAMP_BLOCK, ROLES, UNITS, type ResKind, type Role } from '../sim/config';
 import type { Game } from '../sim/game';
 import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, type Unit } from '../sim/units';
 import { artMaterial } from '../art/kit';
@@ -31,7 +31,8 @@ const HURT = new THREE.Color(2.0, 0.72, 0.66);
 const EMBER = new THREE.Color(1.7, 0.6, 0.22);
 /** A raider in a ward's light: bleached, as if seen at noon. */
 const SEARED = new THREE.Color(1.9, 1.75, 1.15);
-const LOADS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax'];
+/** What is carried in a basket. (A lamp is carried as the lamp itself, on the back.) */
+const LOADS = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax', 'blade', 'bow'] as const;
 
 /** A part's place on its parent: position, then rotation about x, y, z (applied z first), then scale. */
 function local(out: THREE.Matrix4, px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
@@ -58,7 +59,7 @@ export class UnitsView {
   private readonly pools: Pool[] = [];
   private readonly body = new Map<Role, Pool>();
   private readonly tool = new Map<Role, Pool>();
-  private readonly load = {} as Record<ResKind | 'kit', Pool>;
+  private readonly load = {} as Partial<Record<ResKind | 'kit', Pool>>;
   private readonly arm: Pool;
   private readonly leg: Pool;
   private readonly shield: Pool;
@@ -117,7 +118,7 @@ export class UnitsView {
     if (!e) {
       const o = deviceObject(type);
       // Taken up, it is out of the light: whatever glows in it is dark.
-      for (const name of ['light', 'hot', 'fire']) {
+      for (const name of ['light', 'hot', 'fire', 'foot']) {
         const glow = o.getObjectByName(name);
         if (glow) glow.visible = false;
       }
@@ -291,7 +292,8 @@ export class UnitsView {
   }
 
   private crew(u: Unit, a: Anim, time: number, strike: number, windup: number, climbing: boolean, moving: boolean, jump: number): void {
-    const role = u.role;
+    // One of the watch who has no weapon yet wears the watch's cap but works with a builder's hands and mallet.
+    const role = (u.role === 'guard' || u.role === 'archer') && !u.armed ? 'builder' : u.role;
     const sw = Math.sin(a.phase) * a.walk;
     const breathe = Math.sin(time * 1.7 + u.seed * 9) * 0.04;
     const twoHanded = role === 'woodcutter' || role === 'quarrier' || role === 'miner';
@@ -376,7 +378,7 @@ export class UnitsView {
     }
 
     const r = RIG;
-    this.put(this.body.get(role)!, local(L, 0, 0, 0));
+    this.put(this.body.get(u.role)!, local(L, 0, 0, 0));
     this.put(this.leg, local(L, r.hipX, r.hipY, 0, legL));
     this.put(this.leg, local(L, -r.hipX, r.hipY, 0, legR));
     // Left arm (+x): what it carries is placed on the arm's own frame.
@@ -397,16 +399,19 @@ export class UnitsView {
       this.put(this.tool.get(role)!, M.multiplyMatrices(H, L));
     }
     // What is in the basket.
-    if (u.kit !== BT.None && u.kitHp > 0 && !u.rag) {
-      // A lamp taken up to be set down somewhere else: the lamp itself, leaning back in the basket.
-      const o = this.lampOnBack(u.kit);
+    const lamp = u.kit !== BT.None && u.kitHp > 0 ? u.kit : u.carryN > 0 && u.carry !== null ? (LAMP_BLOCK[u.carry] ?? BT.None) : BT.None;
+    if (lamp !== BT.None && !u.rag) {
+      // A lamp on its way - from the bench to a stockpile, from a stockpile to where it will stand,
+      // or taken up to be set down somewhere else: the lamp itself, leaning back in the basket.
+      const o = this.lampOnBack(lamp);
       o.matrix.multiplyMatrices(B, local(L, r.creel[0], r.creel[1] - 0.16, r.creel[2] - 0.05, -0.2, u.seed * 6, 0, 0.56));
       o.matrixWorldNeedsUpdate = true;
     } else if ((u.carryN > 0 || u.kit !== BT.None) && !u.rag) {
-      const pool = u.kit !== BT.None ? this.load.kit : this.load[u.carry ?? 'stone'];
+      const pool = (u.kit !== BT.None ? this.load.kit : this.load[u.carry ?? 'stone']) ?? this.load.kit!;
       // A log is one whole log at its true size, carried lengthways; a basket shows how full it is.
       const log = u.kit === BT.None && u.carry === 'logs';
-      const n = u.kit !== BT.None || log ? 1 : Math.min(1.5, 0.75 + 0.25 * Math.min(3, u.carryN));
+      const single = u.kit !== BT.None || log || u.carry === 'blade' || u.carry === 'bow';
+      const n = single ? 1 : Math.min(1.5, 0.75 + 0.25 * Math.min(3, u.carryN));
       this.put(pool, local(L, r.creel[0], r.creel[1], r.creel[2], 0, log ? 0 : u.seed * 6, 0, 1, n, 1));
     }
   }

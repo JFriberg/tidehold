@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA } from '../sim/config';
+import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { CameraRig } from '../render/camera';
 import type { Stage } from '../render/stage';
@@ -151,8 +151,9 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Corner || b.type === BT.Pillar ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
-      ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
+      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
+      const [ex, , ez] = extent(b.type, b.dir);
+      ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
     }
     ctx.fillStyle = 'rgba(140,200,255,0.75)';
     for (const id of w.blueprints) {

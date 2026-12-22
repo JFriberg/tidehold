@@ -1,5 +1,5 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { MAP, BT, BLOCKS, GRAVITY, MAX_DEBRIS, LOG, TREE_BODY, sizeOf, idx, type ResKind } from './config';
+import { MAP, BT, BLOCKS, GRAVITY, MAX_DEBRIS, LOG, TREE_BODY, extent, idx, type ResKind } from './config';
 import type { Block, PhysHooks, ResNode, World } from './world';
 import type { RNG } from './rng';
 
@@ -9,11 +9,18 @@ const G_RAG = 4;
 /** The trunks of standing trees: nothing walks into them (they stand in columns of their own), but logs and tumbling bodies do. */
 const G_TREE = 8;
 const groups = (member: number, filter: number): number => ((member << 16) | filter) >>> 0;
+/** The ground is given to the physics in patches this many columns square... */
+const PATCH = 16;
+const PATCHES = MAP / PATCH;
+/** ...wherever something that can move is within this many cells, and for this many steps after it was last needed. */
+const MARGIN = 4;
+const PATCH_KEEP = 240;
 
 export const DK_BLOCK = 0; // a block knocked loose
 export const DK_CHUNK = 1; // small rubble
 export const DK_BOULDER = 2; // catapult shot
 export const DK_LOG = 3; // a log: a felled tree falls apart into them
+export const DK_ROCK = 4; // a boulder that lost its footing, or a piece of one
 
 export interface Debris {
   /** Counts up from 1; the crew keep track of the piece they are fetching by it. */
@@ -26,14 +33,22 @@ export interface Debris {
   age: number;
   /** Seconds it lasts before it fades. A piece that is kept lasts until someone carries it off. */
   life: number;
-  /** It stays where it comes to rest, and is worth one of `res` to whoever picks it up. */
+  /** It stays where it comes to rest, and is worth `worth` of `res` (one, for all but a rock) to whoever picks it up. */
   keep: boolean;
   res: ResKind | null;
+  worth: number;
+  /** For a rock: what it was worth when it fell (the view shrinks it as it is carried off), and how fast it was falling one step ago. */
+  worth0: number;
+  pvy: number;
   /** The unit on its way to fetch it (0 = nobody), and the game time until which the crew leaves it be (nobody could get to it). */
   claim: number;
   badUntil: number;
+  /** The keeper asked for it: it is fetched before anything else that lies about. */
+  wanted: boolean;
   /** Seconds it has lain still. */
   rest: number;
+  /** For a log: seconds it has stood still on end (it is pushed over; see LOG). */
+  up: number;
   /** How fast it was moving over the ground one step ago (what it hits, it hits with that). */
   pvx: number;
   pvz: number;
@@ -71,8 +86,16 @@ export class Physics implements PhysHooks {
   kept = 0;
   private nextId = 1;
   private readonly byId = new Map<number, Debris>();
-  private readonly rowCols: RAPIER.Collider[][] = [];
+  /**
+   * The ground is only given to the physics where something can move: a patch of it (PATCH columns
+   * square) is there for as long as a loose piece or a tumbling body is on it or beside it. The rest of
+   * the island costs nothing. For each patch that is there: its boxes row by row, and the step it was last needed in.
+   */
+  private readonly patches = new Map<number, { rows: RAPIER.Collider[][]; used: number }>();
+  private steps = 0;
   private readonly blockCols = new Map<number, RAPIER.Collider>();
+  /** The standing trees, patch by patch, and the trunks that are there now. */
+  private readonly trees = new Map<number, Set<ResNode>>();
   private readonly treeCols = new Map<number, RAPIER.Collider>();
   private readonly rag = new Map<number, RAPIER.RigidBody>();
   private readonly tmpV = { x: 0, y: 0, z: 0 };
@@ -91,25 +114,62 @@ export class Physics implements PhysHooks {
         .setTranslation(MAP / 2, -1, MAP / 2)
         .setCollisionGroups(groups(G_STATIC, 0xffff)),
     );
-    for (let z = 0; z < MAP; z++) {
-      this.rowCols.push([]);
-      this.buildRow(z);
-    }
     for (const n of w.nodes) if (n && n.alive && n.kind === 'tree') this.addTree(n);
   }
 
   // ---- fixed world --------------------------------------------------------------------------
 
-  /** Terrain colliders: one box per run of equal-height columns along x. */
-  private buildRow(z: number): void {
-    const row = this.rowCols[z];
+  /** Make sure the ground is there around a point: every patch within MARGIN cells of it. */
+  private need(x: number, z: number): void {
+    const x0 = Math.max(0, Math.floor((x - MARGIN) / PATCH)), x1 = Math.min(PATCHES - 1, Math.floor((x + MARGIN) / PATCH));
+    const z0 = Math.max(0, Math.floor((z - MARGIN) / PATCH)), z1 = Math.min(PATCHES - 1, Math.floor((z + MARGIN) / PATCH));
+    for (let pz = z0; pz <= z1; pz++) {
+      for (let px = x0; px <= x1; px++) {
+        const key = pz * PATCHES + px;
+        let p = this.patches.get(key);
+        if (!p) {
+          p = { rows: [], used: this.steps };
+          this.patches.set(key, p);
+          for (let i = 0; i < PATCH; i++) {
+            p.rows.push([]);
+            this.buildRow(p.rows[i], px * PATCH, pz * PATCH + i);
+          }
+          const trees = this.trees.get(key);
+          if (trees) for (const n of trees) this.plantTrunk(n);
+        }
+        p.used = this.steps;
+      }
+    }
+  }
+
+  /** Take away the ground nothing has been near for a while. */
+  private sweepPatches(): void {
+    for (const [key, p] of this.patches) {
+      if (this.steps - p.used < PATCH_KEEP) continue;
+      for (const row of p.rows) for (const c of row) this.world.removeCollider(c, false);
+      const trees = this.trees.get(key);
+      if (trees) {
+        for (const n of trees) {
+          const col = this.treeCols.get(n.id);
+          if (!col) continue;
+          this.world.removeCollider(col, false);
+          this.treeCols.delete(n.id);
+        }
+      }
+      this.patches.delete(key);
+    }
+  }
+
+  /** Terrain colliders for one row of a patch: one box per run of equal-height columns along x. */
+  private buildRow(row: RAPIER.Collider[], xFrom: number, z: number): void {
     for (const c of row) this.world.removeCollider(c, true);
     row.length = 0;
     const h = this.w.terrain.h;
     const caveN = this.w.terrain.caveN;
     const cave = this.w.terrain.cave;
-    let x = 0;
-    while (x < MAP) {
+    const xTo = xFrom + PATCH;
+    let x = xFrom;
+    while (x < xTo) {
       const hh = h[z * MAP + x];
       if (caveN[z * MAP + x]) {
         // A column with a tunnel through it: one box for every solid stretch, so that things can lie in the tunnel.
@@ -133,7 +193,7 @@ export class Physics implements PhysHooks {
         continue;
       }
       let x2 = x + 1;
-      while (x2 < MAP && h[z * MAP + x2] === hh && !caveN[z * MAP + x2]) x2++;
+      while (x2 < xTo && h[z * MAP + x2] === hh && !caveN[z * MAP + x2]) x2++;
       if (hh > 0) {
         const half = (x2 - x) / 2;
         row.push(
@@ -149,28 +209,37 @@ export class Physics implements PhysHooks {
     }
   }
 
-  setColumn(_x: number, z: number): void {
-    this.buildRow(z);
+  setColumn(x: number, z: number): void {
+    const p = this.patches.get(Math.floor(z / PATCH) * PATCHES + Math.floor(x / PATCH));
+    if (p) this.buildRow(p.rows[z % PATCH], Math.floor(x / PATCH) * PATCH, z);
     this.wakeAll();
   }
 
   addBlock(b: Block): void {
     const def = BLOCKS[b.type];
     if (b.type === BT.Spikes) return; // lies flat on the floor, nothing to bump into
-    const n = sizeOf(b.type);
-    const tall = (def.flags & 16 ? 0.4 : 0.5) * n; // devices are a little lower than their cells
-    const half = def.flags & 1024 ? 0.2 : 0.5 * n; // a pillar is slender
+    const [ex, ey, ez] = extent(b.type, b.dir);
+    const tall = (def.flags & 16 ? 0.4 : 0.5) * ey; // devices are a little lower than their cells
+    const slim = (def.flags & 1024) !== 0; // a pillar is slender
     const col = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(half, tall, half)
-        .setTranslation(b.x + n * 0.5, b.y + tall, b.z + n * 0.5)
+      RAPIER.ColliderDesc.cuboid(slim ? 0.2 : 0.5 * ex, tall, slim ? 0.2 : 0.5 * ez)
+        .setTranslation(b.x + ex * 0.5, b.y + tall, b.z + ez * 0.5)
         .setFriction(0.85)
         .setCollisionGroups(groups(G_STATIC, 0xffff)),
     );
     this.blockCols.set(b.id, col);
   }
 
-  /** The trunk of a standing tree. */
+  /** A standing tree. Its trunk is only there, as something to run into, where the ground is. */
   addTree(n: ResNode): void {
+    const key = Math.floor(n.z / PATCH) * PATCHES + Math.floor(n.x / PATCH);
+    let set = this.trees.get(key);
+    if (!set) this.trees.set(key, (set = new Set()));
+    set.add(n);
+    if (this.patches.has(key)) this.plantTrunk(n);
+  }
+
+  private plantTrunk(n: ResNode): void {
     if (this.treeCols.has(n.id)) return;
     const col = this.world.createCollider(
       RAPIER.ColliderDesc.cylinder(TREE_BODY.h * 0.5, TREE_BODY.r)
@@ -182,6 +251,7 @@ export class Physics implements PhysHooks {
   }
 
   removeTree(n: ResNode): void {
+    this.trees.get(Math.floor(n.z / PATCH) * PATCHES + Math.floor(n.x / PATCH))?.delete(n);
     const col = this.treeCols.get(n.id);
     if (!col) return;
     this.world.removeCollider(col, true);
@@ -205,7 +275,7 @@ export class Physics implements PhysHooks {
   private make(body: RAPIER.RigidBody, kind: number, type: BT, size: number, life: number, hitCd: number, seed: number, tint: number, res: ResKind | null = null): Debris {
     const keep = res !== null;
     const d: Debris = {
-      id: this.nextId++, body, kind, type, size, age: 0, life: keep ? Infinity : life, keep, res, claim: 0, badUntil: 0, rest: 0, pvx: 0, pvz: 0, power: 0,
+      id: this.nextId++, body, kind, type, size, age: 0, life: keep ? Infinity : life, keep, res, worth: 1, worth0: 1, pvy: 0, claim: 0, badUntil: 0, wanted: false, rest: 0, up: 0, pvx: 0, pvz: 0, power: 0,
       scale: 1, wet: false, hitCd, landed: false, dead: false, seed, tint,
     };
     this.debris.push(d);
@@ -323,6 +393,35 @@ export class Physics implements PhysHooks {
   }
 
   /**
+   * A boulder, or a piece of one, that has lost its footing: a body of its own, worth `worth` of `res`
+   * to whoever fetches it. `r` is its radius; `tint` as for chunks (0 stone, 2 ore, 5 brimstone).
+   */
+  spawnRock(x: number, y: number, z: number, vx: number, vy: number, vz: number, r: number, res: ResKind, worth: number, tint: number, seed: number): Debris {
+    const body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(x, y, z)
+        .setLinvel(vx, vy, vz)
+        .setAngvel({ x: vz * 1.1, y: (seed - 0.5) * 2, z: -vx * 1.1 })
+        .setCcdEnabled(true)
+        .setLinearDamping(0.08)
+        // It is no ball: it rocks, and settles on a flat of its own.
+        .setAngularDamping(1.6),
+    );
+    this.world.createCollider(
+      RAPIER.ColliderDesc.ball(r)
+        .setDensity(2.6)
+        .setFriction(0.95)
+        .setRestitution(0.05)
+        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG | G_TREE)),
+      body,
+    );
+    const d = this.make(body, DK_ROCK, BT.None, r, 8, 0, seed, tint, res);
+    d.worth = d.worth0 = Math.max(1, Math.round(worth));
+    d.pvy = vy;
+    return d;
+  }
+
+  /**
    * One log, a body of its own. `upright` = standing on end, as it is the moment the tree is cut (the
    * three of a tree stand on each other and come down together); otherwise lying along x.
    */
@@ -428,12 +527,132 @@ export class Physics implements PhysHooks {
 
   // ---- step ---------------------------------------------------------------------------------
 
+  /**
+   * What the ground does to a rolling log. The solver knows friction where things slide, but a round
+   * thing that rolls does not slide, so nothing in it ever stops a log: this does. Only the roll is
+   * braked - the speed across the log's own length, and the turning about that length that goes with
+   * it - and by the same amount every second, so that a log comes to a clean stop and stays there.
+   * Standing on end and sliding lengthways are left to the solver. A lying log in the air (it has
+   * gone over a ledge) loses speed over the ground too, more gently: see LOG.
+   */
+  private brakeRoll(d: Debris, dt: number): void {
+    const body = d.body;
+    if (d.wet || body.isSleeping()) return;
+    const q = body.rotation();
+    // The log's own long axis is y: where that points in the world.
+    const ux = 2 * (q.x * q.y - q.w * q.z);
+    const uy = 1 - 2 * (q.x * q.x + q.z * q.z);
+    const uz = 2 * (q.y * q.z + q.w * q.x);
+    const v = body.linvel();
+    const om = body.angvel();
+    const t = this.tmpV;
+    if (uy > LOG.lie || uy < -LOG.lie) {
+      // On end, or leaning on something. While it is falling over it is left alone.
+      if (v.y > LOG.air || v.y < -LOG.air) return;
+      const slow = v.x * v.x + v.z * v.z < 1 && om.x * om.x + om.y * om.y + om.z * om.z < 1;
+      if (!slow) return;
+      if ((uy > LOG.upright || uy < -LOG.upright) && d.up < LOG.topple) {
+        // Standing like a stump, with nothing to hold it: over it goes, the way its top leans - or,
+        // dead straight, some way of its own.
+        d.up += dt;
+        const sign = uy > 0 ? 1 : -1;
+        let lx = ux * sign, lz = uz * sign;
+        const lean = Math.hypot(lx, lz);
+        if (lean < 0.03) {
+          const a = d.seed * 6.2832;
+          lx = Math.cos(a);
+          lz = Math.sin(a);
+        } else {
+          lx /= lean;
+          lz /= lean;
+        }
+        // (A turn about the level line across the lean takes the top that way.)
+        t.x = lz * LOG.shove;
+        t.y = om.y;
+        t.z = -lx * LOG.shove;
+        body.setAngvel(t, true);
+        return;
+      }
+      // Held up by something: once it only creeps and turns on its end, the ground wears that out of it.
+      const keep = Math.max(0, 1 - LOG.stand * dt);
+      t.x = v.x * keep;
+      t.y = v.y;
+      t.z = v.z * keep;
+      body.setLinvel(t, false);
+      t.x = om.x * keep;
+      t.y = om.y * keep;
+      t.z = om.z * keep;
+      body.setAngvel(t, false);
+      return;
+    }
+    d.up = 0;
+    const p = body.translation();
+    // Is there something under it? The ground or what is built on it, under the log's middle or either end.
+    let on = v.y <= LOG.air && v.y >= -LOG.air;
+    if (!on) {
+      const foot = p.y - LOG.r - LOG.near;
+      for (let k = -1; k <= 1 && !on; k++) {
+        const x = Math.floor(p.x + ux * d.size * k * 0.8), z = Math.floor(p.z + uz * d.size * k * 0.8);
+        if (x < 0 || z < 0 || x >= MAP || z >= MAP) continue;
+        const c = z * MAP + x;
+        on = foot <= this.w.terrain.h[c] || (this.w.colTop[c] > 0 && foot <= this.w.colTop[c]);
+      }
+    }
+    if (!on) {
+      // Over a ledge: what it comes down through takes some of its way off it.
+      const keep = Math.pow(LOG.ledge, dt);
+      t.x = v.x * keep;
+      t.y = v.y;
+      t.z = v.z * keep;
+      body.setLinvel(t, false);
+      t.x = om.x * keep;
+      t.y = om.y * keep;
+      t.z = om.z * keep;
+      body.setAngvel(t, false);
+      return;
+    }
+    // Level, and across the log: the way it rolls.
+    const flat = Math.sqrt(ux * ux + uz * uz);
+    const px = uz / flat, pz = -ux / flat;
+    const roll = v.x * px + v.z * pz;
+    const spin = om.x * ux + om.y * uy + om.z * uz;
+    const cut = LOG.roll * dt;
+    const cutSpin = cut / LOG.r;
+    const roll2 = roll > cut ? roll - cut : roll < -cut ? roll + cut : 0;
+    const spin2 = spin > cutSpin ? spin - cutSpin : spin < -cutSpin ? spin + cutSpin : 0;
+    if (roll2 === roll && spin2 === spin) return;
+    t.x = v.x + px * (roll2 - roll);
+    t.y = v.y;
+    t.z = v.z + pz * (roll2 - roll);
+    body.setLinvel(t, false);
+    t.x = om.x + ux * (spin2 - spin);
+    t.y = om.y + uy * (spin2 - spin);
+    t.z = om.z + uz * (spin2 - spin);
+    body.setAngvel(t, false);
+  }
+
   step(dt: number, waterLevel: number): void {
+    this.steps++;
+    // The ground has to be there under everything that can move, before it moves.
     for (const d of this.debris) {
+      const p = d.body.translation();
+      this.need(p.x, p.z);
+      if (d.kind === DK_ROCK) d.pvy = d.body.linvel().y;
       if (d.kind !== DK_LOG) continue;
+      this.brakeRoll(d, dt);
       const v = d.body.linvel();
       d.pvx = v.x;
       d.pvz = v.z;
+    }
+    for (const body of this.rag.values()) {
+      const p = body.translation();
+      this.need(p.x, p.z);
+    }
+    if (this.steps % 120 === 0) this.sweepPatches();
+    // With nothing loose and nobody tumbling there is nothing to work out.
+    if (this.debris.length === 0 && this.rag.size === 0) {
+      this.landings.length = 0;
+      return;
     }
     this.world.timestep = dt;
     this.world.step();

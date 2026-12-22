@@ -1,8 +1,9 @@
 // What lies in a store, so that a yard can be read at a glance: what is there, and how much.
 //
-// The camp by the beacon shows one small heap for each material it holds, at five sizes from a
-// first armful to full. Every such heap stands on the origin and fits a 0.8 x 0.8 footprint. Kinds
-// are told apart by shape first (stacked, coiled, heaped, standing) and colour second.
+// What has been carried to a building site or a workshop and waits there is shown as one small heap
+// for each material, at five sizes from a first armful to plenty. Every such heap stands on the
+// origin and fits a 0.8 x 0.8 footprint. Kinds are told apart by shape first (stacked, coiled,
+// heaped, standing) and colour second.
 //
 // The same materials lying loose on the ground (dropped, dug out with no store to take them, or
 // spilled from a smashed stockpile) are not stacked: they lie as they fell, at three sizes.
@@ -10,7 +11,14 @@
 // A stockpile is a stack two cells square and two high for one material (the second half of this
 // file): a timber staging with a post at each corner, and on it the goods at their true size -
 // whole logs, long dressed blocks, a bin of gravel - counted out one by one wherever they can be.
-import { LOG, PILE_CAPS, type ResKind } from '../sim/config';
+import { LOG, PILE_CAPS } from '../sim/config';
+
+/**
+ * The ten materials: what is gathered, made and built with. Weapons and lamps are kept in stores
+ * too, but they are drawn from their own models (see arms.ts), not as heaps.
+ */
+export type Mat = 'wood' | 'logs' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'gravel' | 'ore' | 'flax';
+type ResKind = Mat;
 import { Convex, type Geo, type Skin, ball, boulder, box, cone, cyl, ico, lathe, mesh, model, rnd, taper, torus, tube } from './kit';
 
 /** How many sizes a heap in a store comes in. */
@@ -486,7 +494,7 @@ function disc(r: number, seg: number, skin: Skin): Geo {
 }
 
 /**
- * The pieces of one whole log as it comes off the tree: 0.8 thick and 1.84 long, bark on, sawn at
+ * The pieces of one whole log as it comes off the tree: 0.8 thick and two cells long, bark on, sawn at
  * both ends, with the stubs of a branch or two. Its long axis is y and it is centred on the origin.
  * The stockpile, the loose log and the log a figure carries are all this one log.
  */

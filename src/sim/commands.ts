@@ -6,7 +6,7 @@
 // keeps their games the same game. A command may come from another machine, so it is checked before
 // it is trusted: anything malformed is dropped, by everyone alike.
 
-import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, MAP, MAXY, MINE, ROLES, type ResKind, type Role } from './config';
+import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, LIMITED, LIMIT_MAX, MAP, MAXY, MINE, ROLES, type ResKind, type Role } from './config';
 import type { Game } from './game';
 import type { PlanCell } from './world';
 
@@ -21,6 +21,12 @@ export type Command =
   | { k: 'moveLamp'; block: number; x: number; y: number; z: number }
   /** Withdraw a blueprint, or mark a finished block to be taken down (and again to keep it). */
   | { k: 'erase'; block: number }
+  /** Call one of the fallen back with the light the beacon has gathered. */
+  | { k: 'revive' }
+  /** Ask for a tree, boulder, outcrop or stand of flax to be worked before anything else (or withdraw that). */
+  | { k: 'want'; node: number; on: boolean }
+  /** Ask for a fallen block, log or rock to be fetched before anything else (or withdraw that). */
+  | { k: 'fetch'; piece: number; on: boolean }
   /** Clear everything marked or built in these columns. */
   | { k: 'eraseCols'; cols: { x: number; z: number }[] }
   | { k: 'move'; ids: number[]; cell: number }
@@ -32,6 +38,10 @@ export type Command =
   | { k: 'role'; role: Role; delta: number }
   | { k: 'opt'; shelter?: boolean; rebuild?: boolean }
   | { k: 'bell' }
+  /** Level these columns to the height `y`: dug down where they are higher, filled up where they are lower. */
+  | { k: 'level'; cols: { x: number; z: number }[]; y: number }
+  /** How much of a kind is enough: no more is gathered or made beyond it. Null lifts the cap. */
+  | { k: 'limit'; kind: ResKind; n: number | null }
   /** After the seventh dawn: stay on the rock. */
   | { k: 'endless' }
   /** Set stockpiles aside for one material (null = whatever comes first). */
@@ -84,6 +94,10 @@ export function saneCommand(c: unknown): c is Command {
       return int(o.block, 1, 1e9) && int(o.x, 0, MAP - 1) && int(o.z, 0, MAP - 1) && int(o.y, 0, MAXY - 1);
     case 'erase':
       return int(o.block, 1, 1e9);
+    case 'want':
+      return int(o.node, 1, 1e9) && typeof o.on === 'boolean';
+    case 'fetch':
+      return int(o.piece, 1, 1e9) && typeof o.on === 'boolean';
     case 'eraseCols':
       return cols(o.cols);
     case 'move':
@@ -98,11 +112,16 @@ export function saneCommand(c: unknown): c is Command {
       return ROLES.includes(o.role as Role) && int(o.delta, -30, 30) && o.delta !== 0;
     case 'opt':
       return (o.shelter === undefined || typeof o.shelter === 'boolean') && (o.rebuild === undefined || typeof o.rebuild === 'boolean');
+    case 'revive':
     case 'bell':
     case 'endless':
       return true;
     case 'pile':
       return ids(o.ids, MAX_CELLS) && (o.kind === null || ALL_RES.includes(o.kind as ResKind));
+    case 'limit':
+      return LIMITED.includes(o.kind as ResKind) && (o.n === null || int(o.n, 0, LIMIT_MAX));
+    case 'level':
+      return cols(o.cols) && int(o.y, 1, MAXY - 1);
     case 'speed':
       return o.s === 1 || o.s === 2 || o.s === 4;
     case 'pause':
@@ -125,6 +144,8 @@ export function applyCommand(g: Game, c: Command): CmdResult {
       return { n: g.markDig(c.cols, c.depth), refused: 0 };
     case 'mine':
       return { n: g.markMine(c.path), refused: 0 };
+    case 'level':
+      return { n: g.markLevel(c.cols, c.y), refused: 0 };
     case 'moveLamp': {
       const ok = g.moveLamp(c.block, c.x, c.y, c.z);
       return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
@@ -137,6 +158,22 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     }
     case 'eraseCols':
       return { n: g.eraseColumns(c.cols), refused: 0 };
+    case 'revive': {
+      const ok = g.revive();
+      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
+    }
+    case 'want': {
+      const node = w.nodes[c.node];
+      if (!node || !node.alive) return NONE;
+      g.wantNode(node, c.on);
+      return { n: 1, refused: 0 };
+    }
+    case 'fetch': {
+      const piece = g.phys.piece(c.piece);
+      if (!piece || piece.dead || !piece.keep || !piece.res) return NONE;
+      g.wantPiece(piece, c.on);
+      return { n: 1, refused: 0 };
+    }
     case 'move':
       g.orderMove(c.ids, c.cell);
       return { n: c.ids.length, refused: 0 };
@@ -171,11 +208,14 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     case 'opt':
       if (c.shelter !== undefined) g.autoShelter = c.shelter;
       if (c.rebuild !== undefined) g.autoRebuild = c.rebuild;
+      g.takeShelter();
       return { n: 1, refused: 0 };
     case 'bell':
       g.bell = !g.bell;
+      // Heard at once, paused or not: the crew turns on the very next tick.
+      g.takeShelter();
       w.ev({ t: 'bell', n: g.bell ? 1 : 0 });
-      g.note(g.bell ? 'The bell rings: everyone to the beacon!' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
+      g.note(g.bell ? 'The bell rings: all hands drop what they are at and come to the beacon. Guards and archers hold their posts.' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
       return { n: 1, refused: 0 };
     case 'endless':
       if (g.state !== 'won') return NONE;
@@ -183,6 +223,8 @@ export function applyCommand(g: Game, c: Command): CmdResult {
       return { n: 1, refused: 0 };
     case 'pile':
       return { n: g.setPileKind(c.ids, c.kind), refused: 0 };
+    case 'limit':
+      return { n: g.setLimit(c.kind, c.n) ? 1 : 0, refused: 0 };
     case 'speed':
     case 'pause':
       return NONE;

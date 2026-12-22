@@ -11,10 +11,13 @@ dig and mine the ground, work what they bring home into planks, stone, rope and 
 whatever you draw. At night things walk out of the water and head for the light. Hold it for
 seven nights.
 
-Four skerries lie off the home island, each across a strait that has to be bridged, each with
-richer lodes and a cairn light. Some lights are only cold; those across the widest straits the
-sea has taken, and they send raiders of their own. Wake a light and one more islander arrives
-every dawn.
+Ten skerries lie off the home island, each across a strait that has to be bridged, each with
+richer lodes and a cairn light. Six lights are only cold; the four across the widest straits the
+sea has taken, and they send raiders of their own and are guarded day and night. Wake a light
+and one more islander arrives every dawn.
+
+To build in peace, set **Game** on the title screen to **Build only**: no raiders, no drowned
+lights, and no seventh night to hold out for.
 
 Several players can keep one hold together: see [Playing together](#playing-together).
 
@@ -48,36 +51,54 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
 ## Playing
 
 - **Build:** the toolbar has four groups (Masonry, Works, War, Wards). `Tab` switches group
-  and `1`-`8` pick a piece of the open one; then drag on the ground. `R` / `F` raise and lower
+  and `1`-`9` pick a piece of the open one; then drag on the ground. `R` / `F` raise and lower
   the wall, `Shift`-drag fills a rectangle, `Alt`-drag draws a ring.
-- **Masonry:** stone `1`, timber `2`, rounded stone `3`, pillar `4`, stairs `5`, corner stairs
-  `6`, gate `7`, bridge span `8`.
-- **Rounded stone (`3`):** a block with one corner rounded off. At a wall corner the round side
+- **Masonry:** stone `1`, long stone `2`, timber `3`, rounded stone `4`, pillar `5`, stairs `6`,
+  corner stairs `7`, gate `8`, bridge span `9`.
+- **Long stone (`2`):** one stone two cells long, set in one go. It ties a wall together, and
+  laid across two posts it closes the gap between them. `R` turns it.
+- **Rounded stone (`4`):** a block with one corner rounded off. At a wall corner the round side
   turns outwards by itself (`Z` turns it by hand); `Shift`-drag two by two for a round turret.
-- **Pillar (`4`):** a slender post that carries what is built on it. The crew walks past it and
+- **Pillar (`5`):** a slender post that carries what is built on it. The crew walks past it and
   archers shoot past it; a deck reaches one cell out from each pillar.
-- **Stairs (`5`):** click to set one flight (`R` / `F` turn it), or drag from the bottom step
+- **Stairs (`6`):** click to set one flight (`R` / `F` turn it), or drag from the bottom step
   to run a staircase up, with stone laid under each flight.
-- **Corner stairs (`6`):** one flight that turns a quarter as it climbs. `R` turns the way in,
+- **Corner stairs (`7`):** one flight that turns a quarter as it climbs. `R` turns the way in,
   `F` swaps left for right. Stack them for a winding stair in a tower one cell wide.
-- **Bridge (`8`):** drag from the shore out over the water. Spans carry themselves six cells
+- **Gate (`8`):** a double gate, two cells wide and two high, in one piece. The crew walks
+  through it, raiders have to break it, and a wall can run on over the top. `R` turns it.
+- **Bridge (`9`):** drag from the shore out over the water. Spans carry themselves six cells
   from their last support; a pier of stone or timber under the deck takes it further.
-- **Stockpile (Works `1`):** a stockpile stands on two cells by two. Click for one, drag for a
-  row, `Shift`-drag for a yard with aisles. `R` / `F` choose what they are kept for before you
-  lay them. Later, click one (`Shift`-click for its whole yard) and pick from the ring.
+- **Stockpile (Works `1`):** a stockpile stands on two cells by two and costs nothing. Click for
+  one, drag for a row, `Shift`-drag for a yard with aisles. `R` / `F` choose what they are kept
+  for before you lay them. Later, click one (`Shift`-click for its whole yard) and pick from
+  the ring.
+- **Weapon rack (War `1`):** holds four blades or four bows. Guards and archers take their
+  weapons from a rack.
+- **Stores (`N`):** everything the hold keeps, and a max for each thing the crew gathers or
+  makes by itself. At the max they stop, and the count at the top says `max`.
+- **Point at a thing:** click a tree, a boulder, an outcrop, flax, a block, something fallen,
+  the ground, the beacon or a cairn light, and a ring offers what can be done with it: fell it
+  and bring the logs in, break it up, pick the block up, fetch this first, dig here, level from
+  here, call one of the fallen back.
 - **Dig (`G`):** drag to mark ground to dig from the top; `R` / `F` set how deep, up to twelve
-  levels at once. `T` fills it back in, which costs nothing.
+  levels at once. `T` fills it back in, which costs nothing. What stands on dug ground comes
+  down: a tree goes over, a boulder falls in and may break, flax is left lying, cut.
+- **Level (`L`):** drag from a cell at the height you want. What stands higher in the area is
+  dug down to it and what lies lower is filled up with spoil, by six levels at most.
 - **Mine (`U`):** point at a bank or a pit wall and drag into it for a drift, or drag across open
   ground to cut a way down; `R` / `F` slope it. `Shift`-drag from a wall opens a gallery, a
   level room. Away from the shore a mine may go below the tide line, down to the bedrock. `C`
   cuts the view open at a level so you can see inside; `,` and `.` move the cut.
-- **Move a lamp:** click a relay lamp or a ward, then click where it should stand. One of the
-  crew takes it up and carries it there; it costs nothing, and it works where it stands until
-  it is fetched.
+- **Move a lamp:** click a relay lamp or a ward, choose Move, then click where it should stand.
+  One of the crew takes it up and carries it there; it costs nothing, and it works where it
+  stands until it is fetched.
 - **Crew:** the Crew panel moves hands between the eight trades. Guards need a blade, archers a
-  bow. Click or box-select crew and right-click to send them, attack, gather, or work a workshop.
+  bow; one with no weapon works as a builder until one is made. Click or box-select crew and
+  right-click to send them, attack, gather, or work a workshop.
 - **View:** `W A S D` or arrows move, `Q` / `E` or right-drag turn, scroll zooms, `H` goes home.
-- **Other:** `X` take down, `B` ring the bell, `Space` pause, `+` / `-` speed, `F3` frame rate.
+- **Other:** `X` take down, `B` ring the bell (all hands drop their errands and come to the beacon at once;
+  guards and archers hold their posts; ring again for the all-clear), `Space` pause, `+` / `-` speed, `F3` frame rate.
 - **In a shared hold:** `Enter` writes to the others, `V` points at what is under your cursor.
 
 The full list is under "How to play" in the game.
@@ -98,13 +119,18 @@ ore or brimstone gives 2 to 4 of what it is, and one more for every four levels 
 down the ore and the brimstone lie in clusters, body beside body. A crafter works the sawhorse,
 loom, furnace and lamp bench, whichever is shortest of what it makes.
 
-A felled tree comes down as three logs, one on top of the other, and they fall and roll where
-the ground takes them. A trunk brings down the tree it falls into and knocks over whoever stands
-in its way. Each log is a load of its own.
+A felled tree comes down as three logs, each two cells long. A log is round: it rolls a few
+cells down a slope and then lies still. A trunk brings down the tree it falls into and knocks
+over whoever stands in its way. Each log is a load of its own. A felled tree's place bears a
+sapling only after five days or so; cut flax is up again the same day, and can be built over.
 
-Stores: the camp by the beacon holds 50 of each material. A stockpile is two cells by two and
-two high and holds one material: 4 logs, 4 blocks of stone, 12 planks, or 10 of anything else.
-Left to itself it takes whatever is brought to it first; one you have assigned takes only its
+Stores: there is no camp. Only what lies on a stockpile can be built with, and a builder
+carries each piece from there to the work by hand, walking slower under a load. A stockpile is
+two cells by two and two high and holds one kind of thing: 4 logs, 4 blocks of stone, 12 planks,
+10 of any other material, or 4 lamps or wards of one kind. A weapon rack holds 4 blades or 4
+bows. The hold begins with a yard of twenty-four stockpiles and two racks. Lamps and wards are
+made at the lamp bench and stand on a stockpile until one is set out.
+Left to itself a stockpile takes whatever is brought to it first; one you have assigned takes only its
 material, shows it by the colour of its kerb, and has anything else carried off as soon as
 another store has room for it. The counts at the top are what all stores hold together, and a
 material shows `full` when nothing has room for more.
@@ -118,7 +144,13 @@ and logs lie where they came to rest until someone carries them home.
 What matters most:
 
 - Blocks need support. Stone hangs two cells out from something that reaches the ground, timber
-  three. Take away what holds a wall up and it falls, as loose bodies, on whoever is under it.
+  three. Any block can be taken up again, whatever rests on it: take away what holds a wall up
+  and it falls, as loose bodies, on whoever is under it.
+- The fallen are not gone. One of the crew who dies waits by the beacon's lamp as a spirit.
+  While any wait, the beacon gathers light: full in four minutes by itself, half as fast again
+  for every cairn light that burns for the hold. When it is full, click the beacon and one of
+  them walks out of the light. The hold is lost when the beacon falls, or when nobody is left
+  alive and nobody waits.
 - The crew walks up stairs. Without them it has to jump, one level at a time, which costs time
   (more with a load). Nobody can climb two levels at once, and the crew will not dig a pit it
   cannot get out of, so run stairs into deep quarries and up to wall tops.
@@ -138,7 +170,7 @@ What matters most:
   | Breaker | From the second night. Slow and tough, with a club that takes stone apart |
   | Lobber | From the third night. Stays back and throws tar over the wall |
   | Maw | On the seventh night and after. Vast and slow; no ward slows it and no fall hurts it |
-  | Warden | Scuttlers and breakers that keep to a drowned light and come out to break a kindling ward |
+  | Warden | Two scuttlers and a breaker guard each drowned light, day and night, within its gloom; more come out to break a kindling ward |
 
 - A wall alone only buys time. Leave a gate for your own crew and add machines from the third
   night on. The ballista hits hard and takes about a quarter of a minute to wind back.
@@ -157,9 +189,10 @@ What matters most:
   A relay shows what it does: a thread of light runs to it from where it takes its light, and
   from it to every lamp it lights, with a mote moving the way the light goes.
 
-- A drowned light is an enemy until you take it. Two in every ten raiders of each night come
-  from each drowned light, ashore where the island faces it, and sea-things stand the daylight
-  near it. A kindling ward needs twice as long on it, and while the ward works the light calls
+- A drowned light is an enemy until you take it. One raider in ten of each night comes from
+  each of the four, ashore where the island faces it, and sea-things stand the daylight near
+  it: its guard keeps to the gloom, 8 cells round the cairn, sets upon whoever comes into it,
+  and is made up again at dusk. A kindling ward needs twice as long on it, and while the ward works the light calls
   wardens out of the water to break the ward. Once it burns clean, its share of every raid
   stays in the sea and the light is yours like any other.
 
@@ -307,12 +340,13 @@ files to download or export.
 | --- | --- |
 | `kit.ts` | The modelling tools: bevelled boxes, lathes, tubes, cut stone, vertex colour, and shade baked into the corners of a model by casting rays against it |
 | `palette.ts` | The one palette every model draws from |
-| `build.ts` | Stone, timber, rounded stone, pillars, stairs, corner stairs and gate blocks, bridge spans and their rope rails, whole and damaged, rubble |
-| `machines.ts` | The two-by-two stockpile, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
+| `build.ts` | Stone, the long stone two cells long, timber, rounded stone, pillars, stairs, corner stairs, the double gate two cells wide and two high, bridge spans and their rope rails, whole and damaged, rubble |
+| `machines.ts` | The two-by-two stockpile, the weapon rack, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
 | `goods.ts` | What lies in a store: each material as it stands in a two-by-two stockpile at every level of fullness (logs, blocks of stone, planks, a crate of gravel and so on), the kerb that shows what a stockpile is kept for, and the loose heaps left on the ground |
 | `folk.ts` | The crew: one body per trade (eight), limbs, tools, shield, and a load for each material |
+| `arms.ts` | Weapons and lamps as things that are kept: blades and bows hanging on a rack, lamps standing dark on a stockpile, and each of them lying loose where it fell |
 | `tideborn.ts` | The four raiders |
-| `nature.ts` | Pines and rowans three logs tall, the logs they fall into, flax, boulders, ore outcrops, brimstone vents, lumps on bared lodes, turf, arrows, tar, thrown stone |
+| `nature.ts` | Pines and rowans three logs tall, the round logs they fall into, flax, boulders, ore outcrops, brimstone vents, the rock that comes loose when its ground is dug away, lumps on bared lodes, turf, arrows, tar, thrown stone, the wisp of one of the fallen, and the pennon that marks what you pointed at |
 
 A model is one merged mesh with a colour and a surface value (roughness, metal, glow) on every
 corner, and all models share one material. Figures are drawn from a few instanced parts each

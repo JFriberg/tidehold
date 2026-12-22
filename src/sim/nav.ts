@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, sizeOf, idx, cellX, cellY, cellZ,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, extent, idx, cellX, cellY, cellZ,
 } from './config';
 import { World } from './world';
 
@@ -123,7 +123,19 @@ export class Nav {
     const mask = enemy ? F_SOLID_E : F_SOLID_P;
     if (w.flags[i] & mask) return false;
     if (w.flags[i + LAYER] & mask) return false;
+    // Asked warily, what is only planned counts as standing already.
+    if (this.wary && (this.plannedSolid(i) || this.plannedSolid(i + LAYER))) return false;
     return true;
+  }
+
+  /** Set while a way out is looked for: a path across a blueprint is no way out once the thing is built. */
+  private wary = false;
+
+  private plannedSolid(i: number): boolean {
+    const id = this.w.cellBlock[i];
+    if (!id) return false;
+    const b = this.w.blocks[id];
+    return !!b && !b.built && (BLOCKS[b.type].flags & F_SOLID_P) !== 0;
   }
 
   standableCell(i: number, enemy = false): boolean {
@@ -222,16 +234,21 @@ export class Nav {
     const w = this.w;
     const c = z * MAP + x;
     const h = w.terrain.h;
-    const goals = this.dropCells();
+    // Home is the beacon itself. (A stockpile will not do: one may stand right beside the pit, or in it.)
+    const goals = this.beaconCells(2, false);
     if (goals.length === 0) return true;
     const H = h[c] - 1;
     if (H < 1) return false;
     h[c] = H;
     let ok = true;
+    // What is planned but not built yet is taken as built: a way out across the place where a wall or
+    // a stockpile is going to stand would be shut the moment it does.
+    this.wary = true;
     if (this.standable(x, H, z)) {
       const bc = w.beacon;
       ok = this.findPath(idx(x, H, z), goals, 7000, bc.x + 1, bc.z + 1) !== null;
     }
+    this.wary = false;
     h[c] = H + 1;
     return ok;
   }
@@ -266,11 +283,11 @@ export class Nav {
    * Cells from which a builder can work on a piece whose lowest corner is (bx, by, bz): next to it, feet
    * within reach. `n` is the edge of the square of cells it stands on (2 for a stockpile).
    */
-  reachCells(bx: number, by: number, bz: number, n = 1): number[] {
+  reachCells(bx: number, by: number, bz: number, n = 1, nz = n): number[] {
     const out: number[] = [];
-    for (let dz = -1; dz <= n; dz++) {
+    for (let dz = -1; dz <= nz; dz++) {
       for (let dx = -1; dx <= n; dx++) {
-        if (dx >= 0 && dx < n && dz >= 0 && dz < n) continue;
+        if (dx >= 0 && dx < n && dz >= 0 && dz < nz) continue;
         for (let fy = by + 1; fy >= by - 2; fy--) {
           if (this.standable(bx + dx, fy, bz + dz)) out.push(idx(bx + dx, fy, bz + dz));
         }
@@ -280,13 +297,13 @@ export class Nav {
   }
 
   /** Cells beside a built piece, about level with its foot (for handing things to a stockpile). */
-  besideBlock(b: { type: BT; x: number; y: number; z: number }): number[] {
-    const n = sizeOf(b.type);
-    if (n === 1) return this.besideColumn(b.x, b.z, b.y);
+  besideBlock(b: { type: BT; x: number; y: number; z: number; dir?: number }): number[] {
+    const [n, , nz] = extent(b.type, b.dir ?? 0);
+    if (n === 1 && nz === 1) return this.besideColumn(b.x, b.z, b.y);
     const out: number[] = [];
-    for (let dz = -1; dz <= n; dz++) {
+    for (let dz = -1; dz <= nz; dz++) {
       for (let dx = -1; dx <= n; dx++) {
-        if (dx >= 0 && dx < n && dz >= 0 && dz < n) continue;
+        if (dx >= 0 && dx < n && dz >= 0 && dz < nz) continue;
         for (let fy = b.y + 1; fy >= b.y - 1; fy--) {
           if (this.standable(b.x + dx, fy, b.z + dz)) out.push(idx(b.x + dx, fy, b.z + dz));
         }

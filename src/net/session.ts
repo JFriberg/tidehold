@@ -10,7 +10,7 @@
 // compares the fingerprints the players send of their games now and then, to say so if they drift.
 
 import { applyCommand, saneCommand, type CmdResult, type Command } from '../sim/commands';
-import type { Game } from '../sim/game';
+import type { Game, GameOpts } from '../sim/game';
 
 export const PROTOCOL = 1;
 /** Ticks of the simulation in one turn at normal speed (the relay issues a turn every 100 ms). */
@@ -35,11 +35,16 @@ interface Turn {
   c: Entry[];
 }
 
+/** What a game's set-up says, taken from what came over the wire: only what is known, and of the right kind. */
+function readOpts(o: unknown): GameOpts {
+  return o !== null && typeof o === 'object' && (o as { peaceful?: unknown }).peaceful === true ? { peaceful: true } : {};
+}
+
 export interface NetHost {
   /** Who is here, who hosts, or which island is chosen has changed. */
   lobby(): void;
   /** The game begins (or, for one who joins late, began some time ago): raise the island and hand back its game. */
-  begin(seed: number): Game;
+  begin(seed: number, opts: GameOpts): Game;
   /** Run one tick of the simulation. Quiet: without sounds, effects or lines in the feed. */
   tick(quiet: boolean): void;
   /** The speed changed, or the game was paused or set going again. `by` is 0 when it came with the history of a game joined late. */
@@ -74,6 +79,8 @@ export class NetSession {
   players: Player[] = [];
   /** The island the host has chosen. */
   seed = 0;
+  /** How the game was set up by the host when it began (the same for everyone). */
+  opts: GameOpts = {};
   speed = 1;
   paused = false;
   desynced = false;
@@ -215,6 +222,7 @@ export class NetSession {
           const log = new Map<number, Entry[]>();
           for (const [n, c] of (m.log as [number, Entry[]][]) ?? []) log.set(n, c);
           const last = m.turn as number;
+          this.opts = readOpts(m.opts);
           this.start(this.seed);
           for (let n = 0; n <= last; n++) this.queue.push({ n, c: log.get(n) ?? [] });
           this.catchFrom = this.behind > FAR_BEHIND ? this.behind : 0;
@@ -235,6 +243,7 @@ export class NetSession {
       case 'started':
         if (this.state !== 'lobby') break;
         this.seed = m.seed as number;
+        this.opts = readOpts(m.opts);
         this.start(this.seed);
         break;
       case 'turn':
@@ -277,7 +286,7 @@ export class NetSession {
     this.desynced = false;
     this.pending.clear();
     this.state = 'playing';
-    this.game = this.cb.begin(seed);
+    this.game = this.cb.begin(seed, this.opts);
   }
 
   // ---- what a player sends ----------------------------------------------------------------------
@@ -287,9 +296,9 @@ export class NetSession {
     if (this.state === 'lobby' && this.isHost) this.post({ t: 'lobby', seed });
   }
 
-  /** The host begins the game for everyone. */
-  begin(seed: number): void {
-    if (this.state === 'lobby' && this.isHost) this.post({ t: 'start', seed, opts: {} });
+  /** The host begins the game for everyone, set up as the host chose. */
+  begin(seed: number, opts: GameOpts = {}): void {
+    if (this.state === 'lobby' && this.isHost) this.post({ t: 'start', seed, opts: readOpts(opts) });
   }
 
   /** Give an order. It comes back with the next turn, and is carried out then, by everyone. */

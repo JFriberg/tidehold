@@ -106,6 +106,63 @@ export function stoneBlock(variant: number): Geo {
   return model(parts, BLOCK_AO);
 }
 
+/** A box with its twelve edges cut, kept as a solid that can be cut further. */
+function slabSolid(w: number, h: number, d: number, bevel: number): Convex {
+  const c = Convex.box(w, h, d);
+  const half = [w / 2, h / 2, d / 2];
+  for (const [i, j] of [[0, 1], [1, 2], [2, 0]] as const) {
+    for (const si of [-1, 1]) {
+      for (const sj of [-1, 1]) {
+        const n = [0, 0, 0];
+        n[i] = si;
+        n[j] = sj;
+        c.cut(n[0], n[1], n[2], (half[i] + half[j] - bevel) / Math.SQRT2);
+      }
+    }
+  }
+  return c;
+}
+
+/**
+ * A long stone: one ashlar two cells long, lying along x and centred on the middle of its two cells.
+ * Whole (level 0) it shows one long rough face on each side, so that it reads as a single stone in a
+ * wall of blocks; hard hit (level 1) it has cracked across near the middle and one half has dropped a little.
+ */
+export function longStone(level: number): Geo {
+  const r = rnd(151 + level * 41);
+  const parts: Geo[] = [];
+  if (level === 0) {
+    parts.push(slabSolid(2, 1, 1, BEVEL).geo(STONE));
+    parts.push(box(1.966, 0.966, 0.966, { c: 0x7d776d, rough: 1 }));
+    for (const side of [0, 1]) {
+      // The long faces: one boss from end to end, with a drafted margin round it.
+      parts.push(boss(1.8, 0.8, 0.036, r).translate(0, 0, 0.5).rotateY(side * Math.PI));
+      // The ends are ordinary block faces.
+      parts.push(boss(0.8, 0.8, 0.036, r).translate(0, 0, 1).rotateY(Math.PI / 2 + side * Math.PI));
+    }
+    return model(parts, BLOCK_AO);
+  }
+  // Cracked across, a little off the middle, on a slant.
+  const whole = slabSolid(2, 1, 1, BEVEL);
+  const gap = 0.016;
+  const a = whole.clone().cut(0.94, 0.3, 0.16, 0.12 - gap);
+  const b = whole.clone().cut(-0.94, -0.3, -0.16, -0.12 - gap);
+  b.cut(0.5, 0.7, 0.5, 1.28).move(0.006, -0.028, 0);
+  const skin: Skin = { c: P.stone, vary: 0.09, rough: 0.97 };
+  parts.push(a.geo(skin), b.geo(skin), box(1.966, 0.93, 0.966, { c: 0x7d776d, rough: 1 }).translate(0, -0.018, 0));
+  for (const side of [0, 1]) {
+    // What is left of the long faces: a boss on each half, clear of the crack.
+    parts.push(boss(0.92, 0.8, 0.034, r).translate(-0.47, 0, 0.5).rotateY(side * Math.PI));
+    parts.push(boss(0.66, 0.74, 0.03, r).translate(0.6, -0.03, 0.5).rotateY(side * Math.PI));
+  }
+  return model(parts, { ground: null, dist: 0.3, strength: 0.9 });
+}
+
+/** The plain bevelled box used for the plan of a long stone. */
+export function planLong(): Geo {
+  return model([box(2, 1, 1, { c: 0xffffff }, 0.05)], false);
+}
+
 /** A stone block that has taken a beating: split through (level 1) or in pieces (level 2). */
 export function stoneBroken(level: number): Geo {
   const r = rnd(211 + level * 53);
@@ -588,44 +645,78 @@ export function spanRail(): Geo {
 
 // ---- gate ------------------------------------------------------------------------------------------
 
-const GATE_POST: Skin = { c: P.woodTar, vary: 0.08, rough: 0.9 };
+// Tarred oak: dark, but not so dark that the posts and braces lose their shape in shade.
+const GATE_POST: Skin = { c: [P.woodTar, P.woodDark], vary: 0.1, rough: 0.9 };
 const IRON: Skin = { c: P.ironDark, rough: 0.5, metal: 0.55, vary: 0.05 };
 
+/** How far out from the middle the gate's posts stand, and where its doors hang: the opening is 1.6 wide. */
+export const GATE_HINGE = 0.8;
+
 /**
- * The fixed part of one gate cell: two posts, a sill on the lower cell, a lintel on the upper one.
+ * The fixed part of the gate: two cells wide and two high, centred on the middle of its four cells.
+ * Two stout posts, a lintel beam strapped to them with iron and braced at both corners, and a sill.
  * The opening runs along x; the doors (gateLeaf) hang between the posts.
  */
-export function gateFrame(upper: boolean): Geo {
+export function gateFrame(): Geo {
   const parts: Geo[] = [];
-  for (const sx of [-1, 1]) parts.push(box(0.17, 1, 0.34, GATE_POST, 0.02).translate(sx * 0.415, 0, 0));
-  if (upper) {
-    parts.push(box(1, 0.2, 0.42, GATE_POST, 0.022).translate(0, 0.4, 0));
-    // Iron straps holding the lintel to the posts.
-    for (const sx of [-1, 1]) parts.push(box(0.06, 0.26, 0.44, IRON).translate(sx * 0.415, 0.38, 0));
-  } else {
-    parts.push(box(0.68, 0.05, 0.3, GATE_POST).translate(0, -0.475, 0));
+  for (const sx of [-1, 1]) {
+    // The posts stand a hand proud of the wall on both faces, so the gate reads as a frame set into it.
+    parts.push(box(0.2, 2, 0.4, GATE_POST, 0.022).translate(sx * 0.9, 0, 0));
+    // Iron shoes at the foot and straps at the head.
+    parts.push(box(0.23, 0.12, 0.43, IRON).translate(sx * 0.9, -0.93, 0));
+    parts.push(box(0.07, 0.3, 0.47, IRON).translate(sx * 0.9, 0.84, 0));
+    // A knee brace under each end of the lintel.
+    parts.push(box(0.4, 0.09, 0.2, GATE_POST, 0.015).rotateZ(sx * Math.PI * 0.25).translate(sx * 0.67, 0.66, 0));
   }
-  return model(parts, { ground: null, dist: 0.2, strength: 0.8 });
+  parts.push(box(2, 0.22, 0.46, GATE_POST, 0.024).translate(0, 0.89, 0));
+  // A weather board over the lintel, lighter than the tarred frame: from above it is the line that says "gate".
+  parts.push(box(1.96, 0.03, 0.52, { c: P.woodLight, vary: 0.08, rough: 0.9 }).translate(0, 0.978, 0));
+  parts.push(box(1.6, 0.05, 0.3, GATE_POST).translate(0, -0.975, 0));
+  return model(parts, { ground: null, dist: 0.24, strength: 0.6 });
 }
 
 /**
- * One door leaf for one gate cell, hinged on its left edge (x = 0) and reaching to x = 0.33.
- * A gate cell has two; the second is the same piece turned half round.
+ * One door of the gate, hinged on its left edge (x = 0) and reaching almost to the middle of the
+ * opening. Upright boards on two iron straps, with a brace between them; the second door is the same
+ * piece turned half round. Hard hit (level 1) a board has been stove in and the lower strap hangs loose.
  */
-export function gateLeaf(upper: boolean): Geo {
+export function gateLeaf(level: number): Geo {
   const parts: Geo[] = [];
-  const w = 0.328;
-  // Three upright boards.
-  for (let i = 0; i < 3; i++) {
-    parts.push(box(w / 3 - 0.006, upper ? 0.82 : 0.95, 0.07, { c: i === 1 ? P.woodLight : P.wood, vary: 0.1, rough: 0.9 }).translate(w / 6 + (i * w) / 3, upper ? -0.09 : 0, 0));
+  const w = GATE_HINGE - 0.012;
+  const top = 0.775, foot = -0.945;
+  const n = 5;
+  for (let i = 0; i < n; i++) {
+    // Board 3 is broken off half way up on a damaged door.
+    const short = level === 1 && i === 3;
+    const hi = short ? -0.12 : top - (i === 0 || i === n - 1 ? 0 : 0.012);
+    const skin: Skin = { c: i % 2 ? P.woodLight : P.wood, vary: 0.1, rough: 0.9 };
+    const board = box(w / n - 0.008, hi - foot, 0.07, skin).translate(w / (2 * n) + (i * w) / n, (hi + foot) / 2, 0);
+    parts.push(board);
+    if (short) parts.push(box(w / n - 0.02, 0.2, 0.06, skin).rotateZ(0.5).translate(w / (2 * n) + (i * w) / n + 0.03, -0.02, 0.03));
   }
-  // Iron strap across, with a stud at each board.
-  parts.push(box(w, 0.075, 0.095, IRON).translate(w / 2, upper ? 0.02 : -0.12, 0));
-  if (!upper) {
-    // Ring handle near the meeting edge.
-    parts.push(box(0.05, 0.11, 0.12, IRON).translate(w - 0.06, 0.17, 0));
+  // Two straps from the hinge edge, each with a hinge knuckle on the post side.
+  for (const [y, loose] of [[0.47, false], [-0.6, level === 1]] as const) {
+    const strap = box(w * 0.94, 0.085, 0.1, IRON);
+    if (loose) strap.rotateZ(-0.16).translate(w * 0.47, y - 0.06, 0);
+    else strap.translate(w * 0.47, y, 0);
+    parts.push(strap);
+    parts.push(box(0.07, 0.16, 0.13, IRON).translate(0.02, y, 0));
   }
-  return model(parts, { ground: null, dist: 0.15, strength: 0.7 });
+  // The brace runs up from the hinge side, as a brace should.
+  const rise = 0.47 - -0.6, run = w * 0.86;
+  parts.push(
+    box(Math.hypot(rise, run) - 0.1, 0.09, 0.085, { c: P.wood, vary: 0.08, rough: 0.92 })
+      .rotateZ(Math.atan2(rise, run))
+      .translate(w * 0.5, (0.47 - 0.6) / 2, 0),
+  );
+  // Ring handle near the meeting edge.
+  parts.push(box(0.06, 0.14, 0.14, IRON).translate(w - 0.09, -0.12, 0));
+  return model(parts, { ground: null, dist: 0.18, strength: 0.7 });
+}
+
+/** The plain box used for the plan of a gate. */
+export function planGate(): Geo {
+  return model([box(2, 2, 0.46, { c: 0xffffff }, 0.05)], false);
 }
 
 // ---- rubble and plans ------------------------------------------------------------------------------
