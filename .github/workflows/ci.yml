@@ -1,10 +1,12 @@
 name: CI
 
-# Every push is tested: the game's own checks, the relay, shared play, the server, and then the thing a
-# deployment actually runs: the container image, held as tightly as a deployment holds it, behind a real
-# Caddy that serves it from a folder of a site. A push to main that passes all of it also publishes the
-# `deploy` branch (the built game and its server), which a host builds into the image without npm.
-# See "Deploying" in the README.
+# Every push is tested: the game's own checks, the relay, shared play, the server, the two programs a site
+# runs to keep its games up to date by itself, and then the thing a deployment actually is: a stand-in site
+# with a real Caddy that fetches the game from a stand-in forge, runs it as tightly as a deployment holds
+# it, changes over when the game publishes and goes back from a release that will not start. A push to main
+# that passes all of it publishes the `deploy` branch (the built game and its server), which is how the
+# game reaches a site that fetches it; where a live site is named, the run ends by waiting for that site to
+# take the new build. See "Deploying" in the README.
 on:
   push:
     branches-ignore: [deploy]
@@ -19,9 +21,9 @@ jobs:
   test:
     name: Test, and publish from main
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
-      contents: write # used by the last step alone, to write the deploy branch
+      contents: write # used by the publishing step alone, to write the deploy branch
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,6 +48,9 @@ jobs:
       - name: Shared play
         run: npm run nettest
 
+      - name: The programs a site fetches and runs the game with
+        run: npm run hosttest
+
       - name: Build
         run: npm run build
 
@@ -58,6 +63,8 @@ jobs:
           cp server/serve.mjs server/relay.mjs server/ws.mjs out/server/
           cp Dockerfile out/Dockerfile
           cp deploy/BRANCH.md out/README.md
+          # Which build this is, for a check to read back from a served copy: sitecheck --commit.
+          printf '{"commit":"%s","built":"%s"}\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/dist/version.json
 
       - name: The server on its own
         run: |
@@ -66,34 +73,102 @@ jobs:
             curl -fs http://127.0.0.1:8081/healthz > /dev/null && break
             sleep 0.5
           done
-          npm run sitecheck -- http://127.0.0.1:8081/
+          npm run sitecheck -- http://127.0.0.1:8081/ --commit "$GITHUB_SHA"
           kill %1
 
-      # deploy/compose.yml is the pattern a host copies: the same service, the same limits, the same
-      # closed network. Here its build is pointed at the folder put together above.
-      - name: The image, held as a host holds it, behind Caddy in a folder of a site
+      # The Dockerfile is one way to run the game, for whoever wants a container of it. A site that
+      # fetches the game (below) does not use it.
+      - name: The image on its own
+        run: |
+          docker build -q -t tidehold-image out
+          docker run -d --name tidehold-image --read-only --cap-drop ALL -p 127.0.0.1:8082:8080 tidehold-image > /dev/null
+          for i in $(seq 1 40); do
+            curl -fs http://127.0.0.1:8082/healthz > /dev/null && break
+            sleep 0.5
+          done
+          npm run sitecheck -- http://127.0.0.1:8082/ --commit "$GITHUB_SHA"
+          docker stop -t 10 tidehold-image > /dev/null
+          docker inspect -f '  exit code {{.State.ExitCode}}' tidehold-image
+          [ "$(docker inspect -f '{{.State.ExitCode}}' tidehold-image)" = "0" ]
+          docker rm tidehold-image > /dev/null
+
+      # deploy/compose.yml is the pattern a host copies: the same services, the same limits, the same
+      # closed network. Here the site's list is CI's own, and what it fetches from is a forge on this
+      # machine (scripts/hostforge.mjs) holding the folder put together above: the build is tested the
+      # way a site will get it, before it is published anywhere.
+      - name: A site that fetches the game by itself, behind Caddy in a folder of the site
         env:
-          TIDEHOLD_CONTEXT: ../out
+          GAMES_LIST_FILE: games.ci.txt
+          GAMES_EVERY: "2"
         run: |
           compose() { docker compose -f deploy/compose.yml "$@"; }
-          compose up -d --build
-          for i in $(seq 1 60); do
-            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8480/tidehold/)" = "200" ] && break
-            sleep 1
-          done
-          npm run sitecheck -- http://localhost:8480/tidehold/
+          machine="$(hostname -I | awk '{print $1}')"
+          export GAMES_REFS="http://$machine:9100" GAMES_ARCHIVES="http://$machine:9100"
 
-          echo "The rest of the site is untouched by the game's block:"
+          # publish <repository> <folder>: the folder's files become the newest commit of its branch `deploy`.
+          publish() {
+            repo="forge/JFriberg/$1"
+            mkdir -p "$repo"
+            [ -d "$repo/.git" ] || git -C "$repo" init -q -b deploy
+            find "$repo" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+            cp -R "$2"/. "$repo"/
+            git -C "$repo" add -A
+            git -C "$repo" -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m published
+            git -C "$repo" rev-parse HEAD
+          }
+          # said <game> <what>: one thing the site's status.json says about a game.
+          said() {
+            curl -fs http://localhost:8480/status.json | node -e '
+              let text = "";
+              process.stdin.on("data", (d) => (text += d)).on("end", () => {
+                const game = JSON.parse(text).games[process.argv[1]] ?? {};
+                console.log(game[process.argv[2]] ?? "");
+              });' "$1" "$2"
+          }
           check() { got="$(curl -s "http://localhost:8480$1")"; echo "  $1 -> $got"; [ "$got" = "$2" ]; }
+
+          mkdir -p pages/assets
+          echo '<!doctype html><title>pages</title><p>pages one</p>' > pages/index.html
+          echo 'console.log("pages")' > pages/assets/app.js
+          publish pages pages > /dev/null
+          first="$(publish tidehold out)"
+          node scripts/hostforge.mjs forge 9100 > forge.log 2>&1 &
+          for i in $(seq 1 40); do
+            curl -fs "http://127.0.0.1:9100/JFriberg/tidehold.git/info/refs?service=git-upload-pack" > /dev/null && break
+            sleep 0.25
+          done
+
+          compose up -d --build
+          npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$GITHUB_SHA" --wait 90
+
+          echo "What the site says it fetched:"
+          curl -fs http://localhost:8480/status.json
+          [ "$(said tidehold commit)" = "$first" ]
+          [ -z "$(said tidehold problem)" ]
+          [ -n "$(said pages commit)" ]
+          [ -z "$(said pages problem)" ]
+
+          echo "The rest of the site is untouched by the games' blocks:"
           check / "the rest of the site"
           check /tideholdx "the rest of the site"
           check /files/a "files"
           check /a/alpha "named"
 
+          echo "A game that is only files is served from where it was fetched to:"
+          check /pages/ '<!doctype html><title>pages</title><p>pages one</p>'
+          check /pages/assets/app.js 'console.log("pages")'
+          check /pages/nothing-here "the rest of the site"
+          sent="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost:8480/pages)"
+          echo "  /pages -> $sent"
+          [ "$sent" = "308 http://localhost:8480/pages/" ]
+          echo "  kept by browsers: $(curl -s -o /dev/null -D - http://localhost:8480/pages/ | grep -i '^cache-control' | tr -d '\r')"
+          curl -s -o /dev/null -D - http://localhost:8480/pages/ | grep -qi '^cache-control: no-cache'
+          # The game's own server is not handed out as files.
+          check /tidehold/server/serve.mjs "Nothing here."
+
           echo "The game's container reaches nothing but its proxy:"
-          # First that the neighbour is there to be reached at all, from the proxy and from this machine.
+          # First that there is something to reach, from the proxy and from this machine.
           [ "$(compose exec -T caddy wget -q -T 5 -O - http://neighbour:9000/)" = "a neighbour" ]
-          machine="$(hostname -I | awk '{print $1}')"
           [ "$(curl -s --max-time 5 "http://$machine:9000/")" = "a neighbour" ]
           echo "  the proxy and this machine reach the neighbour"
           shut() {
@@ -106,30 +181,101 @@ jobs:
           shut http://neighbour:9000/
           shut "http://$machine:9000/"
           shut "http://$machine:8480/"
+          shut "http://$machine:9100/JFriberg/tidehold.git/info/refs?service=git-upload-pack"
           shut http://1.1.1.1/
           # And its own proxy can still reach it, or none of the above would mean anything.
           [ "$(compose exec -T caddy wget -q -T 5 -O - http://tidehold:8080/healthz)" = "ok" ]
           echo "  http://tidehold:8080/healthz -> ok, from the proxy"
 
-          echo "The container reports itself healthy:"
+          echo "The fetcher has its way out, and knows neither the site nor the game:"
+          for name in neighbour tidehold caddy; do
+            if compose exec -T fetch node -e 'require("node:dns").lookup(process.argv[1], (e) => process.exit(e ? 1 : 0))' "$name" 2> /dev/null; then
+              echo "  $name is known to the fetcher by name, and must not be"
+              exit 1
+            fi
+            echo "  $name -> not known to it"
+          done
+
+          echo "The containers report themselves, and are held as a deployment holds them:"
           id="$(compose ps -q tidehold)"
           for i in $(seq 1 90); do
             [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && break
             sleep 1
           done
-          docker inspect -f '  {{.State.Health.Status}}' "$id"
+          docker inspect -f '  tidehold: {{.State.Health.Status}}' "$id"
           [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ]
-          docker inspect -f '  read-only {{.HostConfig.ReadonlyRootfs}}, capabilities dropped {{.HostConfig.CapDrop}}, memory {{.HostConfig.Memory}}, processes {{.HostConfig.PidsLimit}}, user {{.Config.User}}' "$id"
+          for service in tidehold fetch; do
+            id="$(compose ps -q "$service")"
+            docker inspect -f "  $service: read-only {{.HostConfig.ReadonlyRootfs}}, capabilities dropped {{.HostConfig.CapDrop}}, memory {{.HostConfig.Memory}}, processes {{.HostConfig.PidsLimit}}" "$id"
+            [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" = "true" ]
+            echo "  $service runs as user $(compose exec -T "$service" id -u)"
+            [ "$(compose exec -T "$service" id -u)" = "1000" ]
+          done
+          if compose exec -T tidehold sh -c 'echo x > /live/written' 2> /dev/null; then
+            echo "  the game can write to the files it is run from, and must not"
+            exit 1
+          fi
+          echo "  the game cannot write to the files it is run from"
 
-          echo "It stops when asked, without being killed:"
-          compose stop -t 10 tidehold > /dev/null 2>&1
-          docker inspect -f '  exit code {{.State.ExitCode}}' "$id"
-          [ "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = "0" ]
+          echo "The game publishes, and the site changes over by itself:"
+          second="$(printf 'b%.0s' $(seq 40))"
+          cp -R out next
+          printf '{"commit":"%s","built":"by CI, as a second release"}\n' "$second" > next/dist/version.json
+          publish tidehold next > /dev/null
+          npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$second" --wait 60
 
-      - name: What the containers said
+          echo "A release whose server will not start does not take the game down:"
+          cp -R out broken
+          echo 'console.error("cannot start"); process.exit(3);' > broken/server/serve.mjs
+          publish tidehold broken > /dev/null
+          for i in $(seq 1 60); do
+            compose logs --no-color tidehold 2>&1 | grep -q "going back to the release before it" && break
+            sleep 1
+          done
+          compose logs --no-color tidehold 2>&1 | grep "going back to the release before it"
+          npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$second" --wait 30
+
+          echo "A release that holds a link is refused, and the page in use stays:"
+          cp -R pages linked
+          ln -s /etc/hostname linked/secret
+          publish pages linked > /dev/null
+          for i in $(seq 1 30); do
+            said pages problem | grep -q "is a link" && break
+            sleep 1
+          done
+          echo "  $(said pages problem)"
+          said pages problem | grep -q '"secret" is a link'
+          check /pages/ '<!doctype html><title>pages</title><p>pages one</p>'
+          check /pages/secret "the rest of the site"
+
+          echo "The release after a bad one is taken as any other:"
+          third="$(printf 'c%.0s' $(seq 40))"
+          printf '{"commit":"%s","built":"by CI, as a third release"}\n' "$third" > next/dist/version.json
+          publish tidehold next > /dev/null
+          npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$third" --wait 60
+          echo '<!doctype html><title>pages</title><p>pages two</p>' > pages/index.html
+          publish pages pages > /dev/null
+          for i in $(seq 1 30); do
+            [ "$(curl -s http://localhost:8480/pages/)" = '<!doctype html><title>pages</title><p>pages two</p>' ] && break
+            sleep 1
+          done
+          check /pages/ '<!doctype html><title>pages</title><p>pages two</p>'
+          [ -z "$(said pages problem)" ]
+
+          echo "They stop when asked, without being killed:"
+          for service in tidehold fetch; do
+            id="$(compose ps -q "$service")"
+            compose stop -t 10 "$service" > /dev/null 2>&1
+            docker inspect -f "  $service: exit code {{.State.ExitCode}}" "$id"
+            [ "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = "0" ]
+          done
+
+      - name: What the containers and the forge said
         if: always()
         run: |
-          docker compose -f deploy/compose.yml logs --no-color --tail 40 tidehold caddy 2>&1 || true
+          docker compose -f deploy/compose.yml logs --no-color --tail 60 fetch tidehold caddy 2>&1 || true
+          echo "--- the forge ---"
+          tail -n 20 forge.log 2> /dev/null || true
 
       # One commit, replaced each time: the branch is a parcel, not a history.
       - name: Publish the deploy branch
@@ -145,14 +291,22 @@ jobs:
           git commit -q -m "Tidehold built from ${GITHUB_SHA}"
           git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" deploy
 
-      # The way a host gets it: deploy/compose.yml as it stands, building from the branch just published.
-      - name: Build the image the way a host does, from the published branch
+      # The way a site gets it: deploy/compose.yml as it stands, with its own list, asking the real forge.
+      - name: A site fetches it from the published branch
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GAMES_EVERY: "5"
         run: |
-          docker compose -f deploy/compose.yml build --no-cache tidehold
-          docker compose -f deploy/compose.yml up -d
-          for i in $(seq 1 60); do
-            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8480/tidehold/)" = "200" ] && break
-            sleep 1
-          done
-          npm run sitecheck -- http://localhost:8480/tidehold/
+          docker compose -f deploy/compose.yml down -v > /dev/null 2>&1
+          docker compose -f deploy/compose.yml up -d --build
+          npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$GITHUB_SHA" --wait 120
+          curl -fs http://localhost:8480/status.json
+          docker compose -f deploy/compose.yml logs --no-color --tail 20 fetch tidehold
+
+      # Where the game is live, a repository variable says so (LIVE_URL), and the run ends by waiting for
+      # that site to take this build by itself. Nothing here deploys anything: it only looks.
+      - name: The live site takes it by itself
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.LIVE_URL != ''
+        env:
+          LIVE_URL: ${{ vars.LIVE_URL }}
+        run: npm run sitecheck -- "$LIVE_URL" --commit "$GITHUB_SHA" --wait 600

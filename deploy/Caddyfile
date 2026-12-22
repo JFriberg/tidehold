@@ -1,8 +1,10 @@
-# A stand-in for a site that already serves other things, with Tidehold added in a folder of it.
+# A stand-in for a site that already serves other things, with Tidehold added in a folder of it and the
+# games the site fetches served next to it.
 #
-# CI runs the real Caddy with this file in front of the real image, so the marked block is known to
-# work next to other `handle` blocks before it is copied into a live site's Caddyfile: the game and
-# its relay answer under /tidehold, and every other address still reaches the rest of the site.
+# CI runs the real Caddy with this file in front of the real containers, so the marked blocks are known to
+# work next to other `handle` blocks before they are copied into a live site's Caddyfile: the game and its
+# relay answer under /tidehold, a game that is only files is served from where it was fetched to, and every
+# other address still reaches the rest of the site.
 
 :8480 {
 	@named path */alpha */beta
@@ -22,6 +24,28 @@
 	handle /tidehold/* {
 		uri strip_prefix /tidehold
 		reverse_proxy tidehold:8080
+	}
+	# ---- to here ----
+
+	# ---- The games the site fetches: from here ----
+	# What fetch.mjs saw at its last look: which commit each game is at, and what went wrong.
+	handle /status.json {
+		root * /srv/live
+		header Cache-Control "no-store"
+		file_server
+	}
+
+	# A game that is only files, served from where fetch.mjs put it: /<name>/ on the site is the folder
+	# www/<name>. Only what is there is taken; any other address goes on to the rest of the site.
+	# Asked for again on every visit, so that what a game publishes shows at once.
+	@fetched file {
+		root /srv/live/www
+		try_files {path} {path}/index.html
+	}
+	handle @fetched {
+		root * /srv/live/www
+		header Cache-Control "no-cache"
+		file_server
 	}
 	# ---- to here ----
 

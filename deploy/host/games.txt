@@ -1,0 +1,4 @@
+# The games this site keeps up to date by itself, one a line: fetch.mjs says what the words mean.
+#
+# name      repository          branch   kind
+tidehold    JFriberg/tidehold   deploy   server

@@ -3,6 +3,11 @@
 //
 //   npm run sitecheck -- http://localhost:8080/              (node server/serve.mjs)
 //   npm run sitecheck -- https://example.org/tidehold/       (a deployment, through its proxy)
+//   npm run sitecheck -- https://example.org/tidehold/ --commit 50ee2e4 --wait 300
+//
+// A copy that CI published says which commit of main it was built from (version.json). With --commit the check
+// fails unless it is that build, and with --wait it first gives the copy that many seconds to become it: that is how
+// CI finds out whether a site that fetches the game by itself has taken the new build.
 //
 // It only reads, except for one thing: it opens a hold with a random name, plays a few turns in it with two
 // connections, and leaves. Exits 1 if anything is wrong. Needs the built-in WebSocket client: Node 22, or Node 21
@@ -25,6 +30,16 @@ const base = new URL(given.endsWith('/') ? given : `${given}/`);
 base.hash = '';
 base.search = '';
 const TIMEOUT = 15000;
+
+const flags = process.argv.slice(3);
+/** The word after a flag, or null when the flag is not given. @param {string} name */
+const flag = (name) => (flags.includes(name) ? flags[flags.indexOf(name) + 1] ?? '' : null);
+const wanted = flag('--commit');
+const patience = Number(flag('--wait') ?? 0);
+if ((wanted !== null && !/^[0-9a-f]{7,40}$/.test(wanted)) || !Number.isFinite(patience) || patience < 0) {
+  console.error('--commit takes a commit (seven letters of it or more), and --wait a number of seconds.');
+  process.exit(2);
+}
 
 let failures = 0;
 /** @param {boolean} good @param {string} what @param {string} [detail] */
@@ -118,6 +133,29 @@ class Seat {
   }
 }
 
+/** Which build the copy says it is, and whether it is the one asked for. */
+async function version() {
+  const read = async () => {
+    try {
+      const res = await get(new URL('version.json', base));
+      const said = res.status === 200 ? await res.json() : (await res.arrayBuffer(), null);
+      return said && typeof said.commit === 'string' ? said : null;
+    } catch {
+      return null; // not there, not JSON, or the site is changing over this very moment
+    }
+  };
+  let said = await read();
+  const t0 = Date.now();
+  while (wanted && !(said && said.commit.startsWith(wanted)) && Date.now() - t0 < patience * 1000) {
+    await sleep(5000);
+    said = await read();
+  }
+  const waited = Math.round((Date.now() - t0) / 1000);
+  const says = said ? `it says ${said.commit.slice(0, 7)}, built ${said.built ?? 'at a time it does not give'}` : 'it does not say which build it is';
+  if (wanted) report(said !== null && said.commit.startsWith(wanted), `it is the build of ${wanted.slice(0, 7)}`, `${says}${waited >= 5 ? `, after ${waited} s` : ''}`);
+  else console.log(`      ${says}${said ? '' : ' (no version.json: a build made by hand)'}`);
+}
+
 async function page() {
   // A folder of a site is usually typed without its last slash; the addresses in the page only work with it.
   if (base.pathname !== '/') {
@@ -204,7 +242,7 @@ async function relay() {
 
 async function main() {
   console.log(`Checking Tidehold at ${base.href}`);
-  for (const [name, part] of [['page', page], ['relay', relay]]) {
+  for (const [name, part] of [['version', version], ['page', page], ['relay', relay]]) {
     try {
       await part();
     } catch (err) {

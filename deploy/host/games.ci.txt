@@ -1,0 +1,6 @@
+# The list CI's stand-in site is built with: the game itself, and a page of plain files to show the other kind.
+# Both are published to a stand-in forge on the CI machine (scripts/hostforge.mjs), never to a real one.
+#
+# name      repository          branch   kind
+tidehold    JFriberg/tidehold   deploy   server
+pages       JFriberg/pages      deploy   files

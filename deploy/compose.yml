@@ -1,11 +1,18 @@
-# A stand-in site that CI runs, and the pattern for a real one: a Caddy in front, the game's
-# container behind it, and something else on the site that the game has no business reaching.
+# A stand-in site that CI runs, and the pattern for a real one: a Caddy in front, a small program that fetches
+# the games the site lists, the game's own server behind the proxy, and something else on the site that the
+# game has no business reaching.
 #
 #   docker compose -f deploy/compose.yml up -d --build      ->  http://localhost:8480/tidehold/
 #
-# A host that already runs Caddy and Compose copies the `tidehold` service and the `tidehold`
-# network into its own compose file, adds that network to its Caddy service, and puts the marked
-# block of deploy/Caddyfile into its Caddyfile.
+# The site keeps its games up to date by itself. `fetch` asks each listed game's repository once a minute
+# where its published branch is, and fetches the files when it has moved; `tidehold` runs the game's server
+# from those files and changes over when new ones arrive. So a game publishes by pushing its branch, and the
+# site is deployed only when the site itself changes. Nothing of a game's is ever built here.
+#
+# A host that already runs Caddy and Compose copies the folder deploy/host, lists its games in
+# host/games.txt, copies the `fetch` and `tidehold` services, the `games` volume and the two networks into its
+# compose file, adds the volume and the `tidehold` network to its Caddy service, and puts the marked blocks of
+# deploy/Caddyfile into its Caddyfile.
 services:
   caddy:
     image: caddy:2
@@ -13,15 +20,61 @@ services:
       - "8480:8480"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Read-only: the proxy serves the games that are only files from here, and status.json.
+      - games:/srv/live:ro
     networks:
       - site
       - tidehold
 
+  # Fetches the games. The only one of these that reaches the internet, and it runs nothing of a game's: it
+  # downloads files, checks them and moves a link. Held as tightly as the game is.
+  fetch:
+    build: &host
+      context: ./host
+      args:
+        LIST: ${GAMES_LIST_FILE:-games.txt}
+    command: ["node", "/host/fetch.mjs"]
+    environment:
+      # (CI points these at a stand-in forge on its own machine, to test a build before it is published.)
+      GAMES_REFS: ${GAMES_REFS:-https://github.com}
+      GAMES_ARCHIVES: ${GAMES_ARCHIVES:-https://codeload.github.com}
+      GAMES_EVERY: ${GAMES_EVERY:-60}
+    volumes:
+      - games:/live
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 32
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    restart: unless-stopped
+    networks:
+      - fetch
+
+  # The game's server, from the files `fetch` keeps: the same image, a different program.
   tidehold:
-    build:
-      # The game already built, from the branch CI publishes: the build is a copy of files.
-      # (CI points this at the folder it has just put together, to test it before publishing.)
-      context: ${TIDEHOLD_CONTEXT:-https://github.com/JFriberg/tidehold.git#deploy}
+    build: *host
+    command: ["sh", "/host/run.sh", "tidehold"]
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      # The heap is held under the memory the container gets; see MAX_ROOMS and MAX_LOG_MIB in serve.mjs.
+      NODE_OPTIONS: --max-old-space-size=192
+    volumes:
+      - games:/live:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
     # A public game server, held tightly: nothing to write to, no capabilities, and a ceiling on
     # memory, processor, processes and log size.
     read_only: true
@@ -32,11 +85,7 @@ services:
     mem_limit: 256m
     cpus: 0.5
     pids_limit: 64
-    logging:
-      driver: json-file
-      options:
-        max-size: "5m"
-        max-file: "2"
+    logging: *logging
     restart: unless-stopped
     networks:
       - tidehold
@@ -51,8 +100,15 @@ services:
     networks:
       - site
 
+volumes:
+  # The games as fetched. Kept across restarts, so a site that comes up while the forge is out of reach still
+  # serves what it had.
+  games:
+
 networks:
   site:
+  # The way out for `fetch`, and for nothing else.
+  fetch:
   # Shared by the proxy and the game, and closed: no way out of it, to the rest of the site, to the
   # machine's other ports or to the internet. The game needs none of them.
   tidehold:

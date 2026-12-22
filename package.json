@@ -13,6 +13,7 @@
     "relaytest": "node --experimental-websocket scripts/relaytest.mjs",
     "nettest": "node --experimental-websocket --import tsx scripts/nettest.ts",
     "sitecheck": "node --experimental-websocket scripts/sitecheck.mjs",
+    "hosttest": "node scripts/hosttest.mjs",
     "typecheck": "tsc --noEmit",
     "simtest": "tsx scripts/simtest.ts",
     "balance": "tsx scripts/balance.ts"

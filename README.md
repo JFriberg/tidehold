@@ -41,8 +41,9 @@ Other commands:
 | `npm run balance` | Play seven nights with four styles of play on three islands and print how each fared |
 | `npm run nettest` | Play shared games headless, through a real relay, and check that every player's game stays the same game |
 | `npm run relaytest` | Check the relay by itself: joining, turns, late joins, limits, the wire format |
+| `npm run hosttest` | Check the two programs a site fetches and runs the game with (`deploy/host`), against git repositories of its own making |
 
-Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or newer).
+Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or newer; `hosttest` needs git).
 
 ## Playing
 
@@ -225,28 +226,57 @@ asks for the relay next to itself, so one build runs at `https://example.org/` a
 `https://example.org/tidehold/` alike. Either the site's proxy takes the folder off the path
 before it hands the request on, or the server is told its folder with `MOUNT=/tidehold`.
 
-**As a container.** `Dockerfile` puts the built game and the server into a Node image that runs
-read-only, as an ordinary user, without any Linux capabilities. CI (`.github/workflows/ci.yml`)
-tests every push, then builds that image and runs it the way a host would, behind a real Caddy
-that serves it from `/tidehold` next to other routes ([deploy/Caddyfile](deploy/Caddyfile)). A
-push to `main` that passes publishes the `deploy` branch: the built game, the server and the
-`Dockerfile`, one commit replaced each time. A host builds its image from that branch, so no
-host ever runs npm.
+**Published by CI.** CI (`.github/workflows/ci.yml`) tests every push. A push to `main` that
+passes publishes the `deploy` branch: the built game, the server, and `dist/version.json`, which
+says which commit it was built from. It is one commit, replaced each time, so no host ever runs
+npm.
 
-A site that already runs Caddy and Docker Compose needs two additions, and
+**On a site that keeps its games up to date by itself.** [deploy/host](deploy/host) holds two
+small programs for a site that runs Caddy and Docker Compose:
+
+- `fetch.mjs` reads the site's list of games and asks each game's repository, once a minute,
+  where its published branch is. When the branch has moved it downloads that commit's files,
+  checks them and changes the game over.
+- `run.sh` runs the game's server from those files, starts the new release when one arrives,
+  and goes back to the release before it if the new one will not stay up.
+
+So the game is published by a push to `main` and is live a minute or two later. The site is
+deployed only when the site itself changes.
+
+What such a site takes on trust is the branch: what is published there is what it serves. What
+it never does is build, install or run anything of the game's to get the files:
+
+- **The files are plain files.** A release that holds a link is refused, because the site's
+  proxy would follow it out of the game's folder; so is a path that climbs out of the release,
+  and an archive that is not the commit that was asked for. The release in use stays.
+- **The game's server is held tightly.** Its container has nothing to write to, no Linux
+  capabilities, and a closed network: it can talk to the proxy and to nothing else, not the
+  rest of the site, not the machine's other ports and not the internet.
+- **The fetcher is the only part that reaches out**, and it runs nothing of what it fetches.
+
 [deploy/compose.yml](deploy/compose.yml) with [deploy/Caddyfile](deploy/Caddyfile) is a small
-stand-in site that shows both; CI runs it on every push. Into the site's compose file go the
-`tidehold` service and the closed `tidehold` network, which the Caddy service joins. Into its
-Caddyfile goes the marked block. The network is closed on purpose: the game's container can
-talk to the proxy and to nothing else, not the rest of the site, not the machine's other ports
-and not the internet, and CI checks that it cannot.
+stand-in site that shows all of it. CI runs it on every push against a stand-in forge on its own
+machine: the game is fetched, served from `/tidehold` next to other routes, replaced when a new
+release is published, and kept when a broken one is; and CI checks from inside the game's
+container that it can reach nothing. A real site copies the folder `deploy/host`, lists its
+games in `host/games.txt`, and takes the services, the volume, the networks and the marked
+blocks of the Caddyfile from the stand-in. A game that is only files (kind `files` on the list)
+is fetched the same way and served by the proxy itself.
 
-`docker compose up -d --build` then fetches the branch again and rebuilds if it has moved.
-Afterwards, check the copy from the outside:
+The site's `status.json` says which commit each game is at, and what went wrong if anything
+did. Check a copy from the outside:
 
 ```bash
 npm run sitecheck -- https://example.org/tidehold/
 ```
+
+With `--commit` and `--wait` the check first waits for the copy to be a given build. That is how
+CI ends a push to `main` where the repository variable `LIVE_URL` names a live copy: it waits
+for that site to take the new build by itself, and fails if it has not after ten minutes.
+
+**As a container.** `Dockerfile` puts the built game and the server into a Node image that runs
+read-only, as an ordinary user, without any Linux capabilities. It is on the `deploy` branch
+too, for whoever wants the game as an image; CI builds and runs it on every push.
 
 What a public copy means:
 
@@ -255,8 +285,9 @@ What a public copy means:
 - **Strangers stay out of a hold only by not knowing its name** (see above).
 - **Nothing is kept.** There are no accounts, the server stores nothing, and it writes down no
   names: its log says how many holds and players there are, and what went wrong.
-- **A redeploy ends the shared games that are running**: the line drops for everyone, and they
-  start a new hold. Games played alone are untouched, they run in the browser.
+- **A new release ends the shared games that are running**: when the server changes over, the
+  line drops for everyone, and they start a new hold. Games played alone are untouched, they
+  run in the browser.
 
 ## Art
 
@@ -296,7 +327,7 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 | `src/net` | Shared play on the player's side: sends orders, runs the turns the relay hands out, catches up after a late join |
 | `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers, and `serve.mjs` serves it together with the built game for a deployment |
 | `deploy` | What a host needs, as a small stand-in site that CI runs: the Caddy block that serves the game from a folder of a site (`Caddyfile`), the container with its limits and its closed network (`compose.yml`), and the note that goes on the `deploy` branch |
-| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs` and `sitecheck.mjs` |
+| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs`, `sitecheck.mjs`, and `hosttest.mjs` with the stand-in forge it uses |
 
 The simulation runs at a fixed 60 ticks a second and tells the rest of the game what happened
 through a list of events; game speed runs more ticks per frame. Everything a player can order
