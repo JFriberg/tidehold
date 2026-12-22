@@ -177,11 +177,11 @@ await check('branches are read from what git is told, and one is not taken for a
   const answer = Buffer.from(
     line('# service=git-upload-pack\n') + '0000' +
       line(`${a} HEAD\0multi_ack thin-pack symref=HEAD:refs/heads/main agent=git/2\n`) +
-      line(`${b} refs/heads/deploy-novadra\n`) + line(`${c} refs/heads/deploy\n`) + line(`${a} refs/heads/main\n`) + '0000',
+      line(`${b} refs/heads/deploy-preview\n`) + line(`${c} refs/heads/deploy\n`) + line(`${a} refs/heads/main\n`) + '0000',
   );
   const refs = refsOf(answer);
   assert.equal(refs.get('refs/heads/deploy'), c);
-  assert.equal(refs.get('refs/heads/deploy-novadra'), b);
+  assert.equal(refs.get('refs/heads/deploy-preview'), b);
   assert.equal(refs.get('HEAD'), a);
   assert.equal(refs.get('refs/heads/dep'), undefined);
   // A repository with nothing in it names no branch at all.

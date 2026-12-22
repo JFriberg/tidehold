@@ -48,6 +48,7 @@
 	}
 	handle @fetched {
 		root * /srv/live/www
+		encode zstd gzip
 		header Cache-Control "no-cache"
 		file_server
 	}
