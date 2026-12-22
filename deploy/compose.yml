@@ -1,0 +1,59 @@
+# A stand-in site that CI runs, and the pattern for a real one: a Caddy in front, the game's
+# container behind it, and something else on the site that the game has no business reaching.
+#
+#   docker compose -f deploy/compose.yml up -d --build      ->  http://localhost:8480/tidehold/
+#
+# A host that already runs Caddy and Compose copies the `tidehold` service and the `tidehold`
+# network into its own compose file, adds that network to its Caddy service, and puts the marked
+# block of deploy/Caddyfile into its Caddyfile.
+services:
+  caddy:
+    image: caddy:2
+    ports:
+      - "8480:8480"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - site
+      - tidehold
+
+  tidehold:
+    build:
+      # The game already built, from the branch CI publishes: the build is a copy of files.
+      # (CI points this at the folder it has just put together, to test it before publishing.)
+      context: ${TIDEHOLD_CONTEXT:-https://github.com/JFriberg/castle-story.git#deploy}
+    # A public game server, held tightly: nothing to write to, no capabilities, and a ceiling on
+    # memory, processor, processes and log size.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    restart: unless-stopped
+    networks:
+      - tidehold
+
+  # The rest of the site: on the site's own network, with a port published on the machine, the way
+  # a database or an admin page often is. CI checks that the game's container cannot get to it.
+  neighbour:
+    image: caddy:2
+    command: ["caddy", "respond", "--listen", ":9000", "--body", "a neighbour"]
+    ports:
+      - "9000:9000"
+    networks:
+      - site
+
+networks:
+  site:
+  # Shared by the proxy and the game, and closed: no way out of it, to the rest of the site, to the
+  # machine's other ports or to the internet. The game needs none of them.
+  tidehold:
+    internal: true

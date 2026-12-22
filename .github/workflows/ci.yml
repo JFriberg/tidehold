@@ -69,14 +69,14 @@ jobs:
           npm run sitecheck -- http://127.0.0.1:8081/
           kill %1
 
-      - name: The image, held as a deployment holds it, behind Caddy in a folder of a site
+      # deploy/compose.yml is the pattern a host copies: the same service, the same limits, the same
+      # closed network. Here its build is pointed at the folder put together above.
+      - name: The image, held as a host holds it, behind Caddy in a folder of a site
+        env:
+          TIDEHOLD_CONTEXT: ../out
         run: |
-          docker build -t tidehold out
-          docker network create site
-          docker run -d --name tidehold --network site --read-only --cap-drop ALL \
-            --security-opt no-new-privileges --memory 256m --cpus 0.5 --pids-limit 64 tidehold
-          docker run -d --name caddy --network site -p 8480:8480 \
-            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2
+          compose() { docker compose -f deploy/compose.yml "$@"; }
+          compose up -d --build
           for i in $(seq 1 60); do
             [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8480/tidehold/)" = "200" ] && break
             sleep 1
@@ -90,24 +90,46 @@ jobs:
           check /files/a "files"
           check /a/alpha "named"
 
+          echo "The game's container reaches nothing but its proxy:"
+          # First that the neighbour is there to be reached at all, from the proxy and from this machine.
+          [ "$(compose exec -T caddy wget -q -T 5 -O - http://neighbour:9000/)" = "a neighbour" ]
+          machine="$(hostname -I | awk '{print $1}')"
+          [ "$(curl -s --max-time 5 "http://$machine:9000/")" = "a neighbour" ]
+          echo "  the proxy and this machine reach the neighbour"
+          shut() {
+            if compose exec -T tidehold wget -q -T 4 -O /dev/null "$1" 2> /dev/null; then
+              echo "  $1 can be reached from the game's container, and must not be"
+              return 1
+            fi
+            echo "  $1 -> out of reach"
+          }
+          shut http://neighbour:9000/
+          shut "http://$machine:9000/"
+          shut "http://$machine:8480/"
+          shut http://1.1.1.1/
+          # And its own proxy can still reach it, or none of the above would mean anything.
+          [ "$(compose exec -T caddy wget -q -T 5 -O - http://tidehold:8080/healthz)" = "ok" ]
+          echo "  http://tidehold:8080/healthz -> ok, from the proxy"
+
           echo "The container reports itself healthy:"
+          id="$(compose ps -q tidehold)"
           for i in $(seq 1 90); do
-            [ "$(docker inspect -f '{{.State.Health.Status}}' tidehold)" = "healthy" ] && break
+            [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && break
             sleep 1
           done
-          docker inspect -f '  {{.State.Health.Status}}' tidehold
-          [ "$(docker inspect -f '{{.State.Health.Status}}' tidehold)" = "healthy" ]
+          docker inspect -f '  {{.State.Health.Status}}' "$id"
+          [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ]
+          docker inspect -f '  read-only {{.HostConfig.ReadonlyRootfs}}, capabilities dropped {{.HostConfig.CapDrop}}, memory {{.HostConfig.Memory}}, processes {{.HostConfig.PidsLimit}}, user {{.Config.User}}' "$id"
 
           echo "It stops when asked, without being killed:"
-          docker stop -t 10 tidehold > /dev/null
-          docker inspect -f '  exit code {{.State.ExitCode}}' tidehold
-          [ "$(docker inspect -f '{{.State.ExitCode}}' tidehold)" = "0" ]
+          compose stop -t 10 tidehold > /dev/null 2>&1
+          docker inspect -f '  exit code {{.State.ExitCode}}' "$id"
+          [ "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = "0" ]
 
       - name: What the containers said
         if: always()
         run: |
-          docker logs tidehold 2>&1 | tail -40 || true
-          docker logs caddy 2>&1 | tail -40 || true
+          docker compose -f deploy/compose.yml logs --no-color --tail 40 tidehold caddy 2>&1 || true
 
       # One commit, replaced each time: the branch is a parcel, not a history.
       - name: Publish the deploy branch
@@ -122,3 +144,15 @@ jobs:
           git add -A
           git commit -q -m "Tidehold built from ${GITHUB_SHA}"
           git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" deploy
+
+      # The way a host gets it: deploy/compose.yml as it stands, building from the branch just published.
+      - name: Build the image the way a host does, from the published branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker compose -f deploy/compose.yml build --no-cache tidehold
+          docker compose -f deploy/compose.yml up -d
+          for i in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8480/tidehold/)" = "200" ] && break
+            sleep 1
+          done
+          npm run sitecheck -- http://localhost:8480/tidehold/

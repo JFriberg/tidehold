@@ -201,22 +201,13 @@ push to `main` that passes publishes the `deploy` branch: the built game, the se
 `Dockerfile`, one commit replaced each time. A host builds its image from that branch, so no
 host ever runs npm.
 
-A site that already runs Caddy and Docker Compose needs two additions. In its Caddyfile, the
-marked block of [deploy/Caddyfile](deploy/Caddyfile). In its compose file, a service such as:
-
-```yaml
-  tidehold:
-    build:
-      context: https://github.com/JFriberg/castle-story.git#deploy
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m
-    cpus: 0.5
-    pids_limit: 64
-    restart: unless-stopped
-    networks: [tidehold]   # a network shared with the proxy and with nothing else
-```
+A site that already runs Caddy and Docker Compose needs two additions, and
+[deploy/compose.yml](deploy/compose.yml) with [deploy/Caddyfile](deploy/Caddyfile) is a small
+stand-in site that shows both; CI runs it on every push. Into the site's compose file go the
+`tidehold` service and the closed `tidehold` network, which the Caddy service joins. Into its
+Caddyfile goes the marked block. The network is closed on purpose: the game's container can
+talk to the proxy and to nothing else, not the rest of the site, not the machine's other ports
+and not the internet, and CI checks that it cannot.
 
 `docker compose up -d --build` then fetches the branch again and rebuilds if it has moved.
 Afterwards, check the copy from the outside:
@@ -272,7 +263,7 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 | `src/audio` | Sound effects and music, all synthesised with WebAudio (no audio files) |
 | `src/net` | Shared play on the player's side: sends orders, runs the turns the relay hands out, catches up after a late join |
 | `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers, and `serve.mjs` serves it together with the built game for a deployment |
-| `deploy` | What a host needs: the Caddy block that serves the game from a folder of a site, inside a stand-in site that CI tests it with, and the note that goes on the `deploy` branch |
+| `deploy` | What a host needs, as a small stand-in site that CI runs: the Caddy block that serves the game from a folder of a site (`Caddyfile`), the container with its limits and its closed network (`compose.yml`), and the note that goes on the `deploy` branch |
 | `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs` and `sitecheck.mjs` |
 
 The simulation runs at a fixed 60 ticks a second and tells the rest of the game what happened
