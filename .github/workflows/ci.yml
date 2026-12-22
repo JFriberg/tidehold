@@ -1,0 +1,124 @@
+name: CI
+
+# Every push is tested: the game's own checks, the relay, shared play, the server, and then the thing a
+# deployment actually runs: the container image, held as tightly as a deployment holds it, behind a real
+# Caddy that serves it from a folder of a site. A push to main that passes all of it also publishes the
+# `deploy` branch (the built game and its server), which a host builds into the image without npm.
+# See "Deploying" in the README.
+on:
+  push:
+    branches-ignore: [deploy]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test, and publish from main
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # used by the last step alone, to write the deploy branch
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false # the token goes to the publishing step and nowhere else
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Types
+        run: npm run typecheck
+
+      - name: The game
+        run: npm run simtest -- 7
+
+      - name: The relay
+        run: npm run relaytest
+
+      - name: Shared play
+        run: npm run nettest
+
+      - name: Build
+        run: npm run build
+
+      # Exactly the files the deploy branch gets. Everything below runs from this folder, so what is
+      # tested is what is published.
+      - name: Put together what a host gets
+        run: |
+          mkdir -p out/server
+          cp -R dist out/dist
+          cp server/serve.mjs server/relay.mjs server/ws.mjs out/server/
+          cp Dockerfile out/Dockerfile
+          cp deploy/BRANCH.md out/README.md
+
+      - name: The server on its own
+        run: |
+          PORT=8081 HOST=127.0.0.1 node out/server/serve.mjs &
+          for i in $(seq 1 40); do
+            curl -fs http://127.0.0.1:8081/healthz > /dev/null && break
+            sleep 0.5
+          done
+          npm run sitecheck -- http://127.0.0.1:8081/
+          kill %1
+
+      - name: The image, held as a deployment holds it, behind Caddy in a folder of a site
+        run: |
+          docker build -t tidehold out
+          docker network create site
+          docker run -d --name tidehold --network site --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 256m --cpus 0.5 --pids-limit 64 tidehold
+          docker run -d --name caddy --network site -p 8480:8480 \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2
+          for i in $(seq 1 60); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8480/tidehold/)" = "200" ] && break
+            sleep 1
+          done
+          npm run sitecheck -- http://localhost:8480/tidehold/
+
+          echo "The rest of the site is untouched by the game's block:"
+          check() { got="$(curl -s "http://localhost:8480$1")"; echo "  $1 -> $got"; [ "$got" = "$2" ]; }
+          check / "the rest of the site"
+          check /tideholdx "the rest of the site"
+          check /files/a "files"
+          check /a/alpha "named"
+
+          echo "The container reports itself healthy:"
+          for i in $(seq 1 90); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' tidehold)" = "healthy" ] && break
+            sleep 1
+          done
+          docker inspect -f '  {{.State.Health.Status}}' tidehold
+          [ "$(docker inspect -f '{{.State.Health.Status}}' tidehold)" = "healthy" ]
+
+          echo "It stops when asked, without being killed:"
+          docker stop -t 10 tidehold > /dev/null
+          docker inspect -f '  exit code {{.State.ExitCode}}' tidehold
+          [ "$(docker inspect -f '{{.State.ExitCode}}' tidehold)" = "0" ]
+
+      - name: What the containers said
+        if: always()
+        run: |
+          docker logs tidehold 2>&1 | tail -40 || true
+          docker logs caddy 2>&1 | tail -40 || true
+
+      # One commit, replaced each time: the branch is a parcel, not a history.
+      - name: Publish the deploy branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd out
+          git init -q -b deploy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Tidehold built from ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" deploy

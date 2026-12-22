@@ -440,8 +440,9 @@ async function main() {
   const grace = attachRelay(server, { path: '/grace', tickMs: 20, emptyGraceMs: 600 });
   const quick = attachRelay(server, { path: '/quick', joinTimeoutMs: 150 });
   const capped = attachRelay(server, { path: '/capped', tickMs: 20, maxLogBytes: 20000 });
-  const roomy = attachRelay(server, { path: '/roomy', tickMs: 20, maxLogBytes: 512 * MIB });
-  const relayPaths = new Set(['/relay', '/fast', '/small', '/grace', '/quick', '/capped', '/roomy']);
+  const roomy = attachRelay(server, { path: '/roomy', tickMs: 20, maxLogBytes: 512 * MIB, byteBurst: 512 * MIB, bytesPerSec: 512 * MIB });
+  const thrifty = attachRelay(server, { path: '/thrifty', tickMs: 20, byteBurst: 3000, bytesPerSec: 1000 });
+  const relayPaths = new Set(['/relay', '/fast', '/small', '/grace', '/quick', '/capped', '/roomy', '/thrifty']);
 
   // The test's own upgrade listener, attached after the relays: it sees every request they must leave alone.
   /** @type {{path: string, socket: net.Socket, destroyed: boolean, written: number, dataListeners: number, errorListeners: number, flowing: boolean | null}[]} */
@@ -1332,6 +1333,35 @@ async function main() {
     assert.equal(relay.rooms.get('flood').clients.size, 3, 'nobody is closed for flooding');
   });
 
+  // ---- 16b ----
+  await check('size limit: what one connection sends beyond its allowance of characters is dropped, and it fills again', async () => {
+    // This relay allows a connection 3000 characters at once and gives 1000 back each second.
+    const ann = await join('/thrifty', 'budget', 'Ann');
+    const bob = await join('/thrifty', 'budget', 'Bob');
+    ann.send({ t: 'start', seed: 1 });
+    await ann.next('started');
+    const big = (label) => `${label}:${'x'.repeat(1800)}`;
+    ann.send({ t: 'cmd', c: big('first') }); // fits
+    ann.send({ t: 'cmd', c: big('second') }); // more than is left: dropped
+    ann.send({ t: 'cmd', c: 'third' }); // small enough for what is left
+    bob.send({ t: 'cmd', c: big('bob') }); // every connection has an allowance of its own
+    const carries = (label) => (m) => m.t === 'turn' && m.c !== undefined && m.c.some(([, c]) => String(c).startsWith(label));
+    await ann.next(carries('third'));
+    await ann.sync('still heard'); // a chat line fits too, and by now everything sent before it has been dealt with
+    await bob.next(carries('bob'));
+    const labels = (peer) => played(peer.turns()).flatMap(([, cmds]) => cmds.map(([by, c]) => `${by}:${String(c).split(':')[0]}`));
+    const seen = labels(ann).filter((l) => l.startsWith('1:'));
+    assert.deepEqual(seen, ['1:first', '1:third'], 'the message over the allowance is dropped, the ones around it are not');
+    ok(labels(ann).includes('2:bob'), 'another connection is not held to the first one\'s allowance');
+    // Two seconds give 2000 characters back: the same message now fits.
+    await sleep(2000);
+    ann.send({ t: 'cmd', c: big('fourth') });
+    await ann.next(carries('fourth'));
+    await bob.next(carries('fourth'));
+    assert.equal(thrifty.rooms.get('budget').clients.size, 2, 'nobody is closed for sending too much');
+    assert.equal(ann.all('error').length + bob.all('error').length, 0);
+  });
+
   // ---- 17 ----
   await check('keepalive: pings go out, a peer that answers is kept, a silent one is dropped', async () => {
     const raw = await rawWs('/probe?name=keepalive&pingMs=100');
@@ -1725,7 +1755,7 @@ async function main() {
 
   // ---- wrap up ----
   await check('no crash, no process warning, no internal error, nothing left open', async () => {
-    for (const r of [relay, fast, small, grace, quick, capped, roomy]) r.close();
+    for (const r of [relay, fast, small, grace, quick, capped, roomy, thrifty]) r.close();
     assert.equal(server.listenerCount('upgrade'), 1, 'only the test\'s own upgrade listener is left');
     for (const seen of others) seen.socket.destroy(); // the stray sockets nobody answered
     await until(() => sockets.size === 0, `all server sockets to close (${sockets.size} left)`, 6000);

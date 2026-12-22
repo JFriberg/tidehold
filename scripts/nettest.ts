@@ -103,7 +103,7 @@ async function stand(tickMs: number): Promise<Stand> {
 
 /** The session finds the relay where the page came from: say where that is. */
 function pageAt(port: number): void {
-  (globalThis as unknown as { location: { protocol: string; host: string } }).location = { protocol: 'http:', host: `127.0.0.1:${port}` };
+  (globalThis as unknown as { location: { href: string } }).location = { href: `http://127.0.0.1:${port}/#some-hold` };
 }
 
 /** Run the sessions as the game's frames would, for a while of real time. */

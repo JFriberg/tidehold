@@ -9,8 +9,10 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "host": "vite build && vite preview --host --port 5190 --strictPort",
+    "serve": "node server/serve.mjs",
     "relaytest": "node --experimental-websocket scripts/relaytest.mjs",
     "nettest": "node --experimental-websocket --import tsx scripts/nettest.ts",
+    "sitecheck": "node --experimental-websocket scripts/sitecheck.mjs",
     "typecheck": "tsc --noEmit",
     "simtest": "tsx scripts/simtest.ts",
     "balance": "tsx scripts/balance.ts"

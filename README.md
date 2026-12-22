@@ -34,12 +34,14 @@ Other commands:
 | `npm run preview` | Serve the production build |
 | `npm run typecheck` | Type-check only |
 | `npm run host` | Build the game and serve it to the local network on port 5190, for [playing together](#playing-together) |
+| `npm run serve` | Serve the built game and the relay with the small server a deployment runs (`server/serve.mjs`), on port 8080: see [Deploying](#deploying) |
+| `npm run sitecheck` | Check a served copy from the outside, page, files and relay: `npm run sitecheck -- https://example.org/tidehold/` |
 | `npm run simtest` | Play the simulation headless and check it (no browser needed) |
 | `npm run balance` | Play seven nights with four styles of play on three islands and print how each fared |
 | `npm run nettest` | Play shared games headless, through a real relay, and check that every player's game stays the same game |
 | `npm run relaytest` | Check the relay by itself: joining, turns, late joins, limits, the wire format |
 
-Needs Node 18 or newer (the two network tests need Node 21 or newer).
+Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or newer).
 
 ## Playing
 
@@ -154,9 +156,10 @@ fingerprint, and the game says so if two of them are no longer the same.
 
 What to know before relying on it:
 
-- **There is no password.** Anyone who can reach the address and knows or guesses the hold's
-  name can join and give orders. Use it on a network you trust; it is not made for the open
-  internet as it stands.
+- **There is no password: the hold's name is the key.** Anyone who can reach the address and
+  knows the name can join, give orders and write in the chat. The name the game offers is eight
+  random letters, which nobody is going to guess; a name you type yourself is as safe as it is
+  hard to guess. Send the link only to those you want in the hold.
 - **Use the same browser on every machine.** The games stay the same because every machine
   does the same arithmetic. Different browser engines may round some of it differently, and
   the games would then drift apart. The game reports a drift but cannot repair it: start a new
@@ -167,6 +170,70 @@ What to know before relying on it:
 - **When the game is won or lost** it is over for everyone; a new game needs a new hold.
 - **The server has to stay up.** If the player who ran `npm run host` stops it, the line drops
   for everyone.
+
+## Deploying
+
+The game is a page of static files plus one small process for shared play. Both come from
+`server/serve.mjs`, which needs Node 20 or newer and the built game, and nothing installed:
+
+```bash
+npm run build
+```
+
+```bash
+npm run serve
+```
+
+That serves the game at the root of port 8080 and answers the relay at `/relay`. The files are
+read into memory once and compressed; the settings (`PORT`, `MOUNT`, how many holds) are listed
+at the top of the file.
+
+**In a folder of a site.** Every address in the built page is relative to the page, and the page
+asks for the relay next to itself, so one build runs at `https://example.org/` and at
+`https://example.org/tidehold/` alike. Either the site's proxy takes the folder off the path
+before it hands the request on, or the server is told its folder with `MOUNT=/tidehold`.
+
+**As a container.** `Dockerfile` puts the built game and the server into a Node image that runs
+read-only, as an ordinary user, without any Linux capabilities. CI (`.github/workflows/ci.yml`)
+tests every push, then builds that image and runs it the way a host would, behind a real Caddy
+that serves it from `/tidehold` next to other routes ([deploy/Caddyfile](deploy/Caddyfile)). A
+push to `main` that passes publishes the `deploy` branch: the built game, the server and the
+`Dockerfile`, one commit replaced each time. A host builds its image from that branch, so no
+host ever runs npm.
+
+A site that already runs Caddy and Docker Compose needs two additions. In its Caddyfile, the
+marked block of [deploy/Caddyfile](deploy/Caddyfile). In its compose file, a service such as:
+
+```yaml
+  tidehold:
+    build:
+      context: https://github.com/JFriberg/castle-story.git#deploy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    restart: unless-stopped
+    networks: [tidehold]   # a network shared with the proxy and with nothing else
+```
+
+`docker compose up -d --build` then fetches the branch again and rebuilds if it has moved.
+Afterwards, check the copy from the outside:
+
+```bash
+npm run sitecheck -- https://example.org/tidehold/
+```
+
+What a public copy means:
+
+- **Anyone can open the page and play alone**, and anyone can open a hold. Sixteen holds can
+  exist at once, of ten players each; a hold that stands empty for two minutes is closed.
+- **Strangers stay out of a hold only by not knowing its name** (see above).
+- **Nothing is kept.** There are no accounts, the server stores nothing, and it writes down no
+  names: its log says how many holds and players there are, and what went wrong.
+- **A redeploy ends the shared games that are running**: the line drops for everyone, and they
+  start a new hold. Games played alone are untouched, they run in the browser.
 
 ## Art
 
@@ -204,8 +271,9 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 | `src/ui` | HUD, menus, mouse and keyboard, minimap |
 | `src/audio` | Sound effects and music, all synthesised with WebAudio (no audio files) |
 | `src/net` | Shared play on the player's side: sends orders, runs the turns the relay hands out, catches up after a late join |
-| `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers |
-| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts` and `relaytest.mjs` |
+| `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers, and `serve.mjs` serves it together with the built game for a deployment |
+| `deploy` | What a host needs: the Caddy block that serves the game from a folder of a site, inside a stand-in site that CI tests it with, and the note that goes on the `deploy` branch |
+| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs` and `sitecheck.mjs` |
 
 The simulation runs at a fixed 60 ticks a second and tells the rest of the game what happened
 through a list of events; game speed runs more ticks per frame. Everything a player can order

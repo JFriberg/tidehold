@@ -56,6 +56,16 @@ export interface NetHost {
 
 const NO_RESULT: CmdResult = { n: 0, refused: 0 };
 
+/**
+ * Where the relay answers, given the page's own address: next to the page, on the same server. At a site's root
+ * that is /relay; with the game in a folder of a site (https://example.org/tidehold/) it is that folder's relay.
+ */
+export function relayAddress(page: string): string {
+  const url = new URL('relay', page); // drops the page's own file name, query and #hold
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.href;
+}
+
 export class NetSession {
   state: 'off' | 'connecting' | 'lobby' | 'playing' = 'off';
   you = 0;
@@ -121,7 +131,7 @@ export class NetSession {
     this.leave();
     this.state = 'connecting';
     this.room = room;
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/relay`);
+    const ws = new WebSocket(relayAddress(location.href));
     this.ws = ws;
     ws.onopen = () => ws.send(JSON.stringify({ t: 'join', room, name, v: PROTOCOL }));
     ws.onmessage = (e) => {

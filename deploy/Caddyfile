@@ -1,0 +1,31 @@
+# A stand-in for a site that already serves other things, with Tidehold added in a folder of it.
+#
+# CI runs the real Caddy with this file in front of the real image, so the marked block is known to
+# work next to other `handle` blocks before it is copied into a live site's Caddyfile: the game and
+# its relay answer under /tidehold, and every other address still reaches the rest of the site.
+
+:8480 {
+	@named path */alpha */beta
+	handle @named {
+		respond "named" 200
+	}
+
+	handle /files/* {
+		respond "files" 200
+	}
+
+	# ---- Tidehold: from here ----
+	# The game's page and the relay its shared play talks to, both from the `tidehold` container.
+	# The folder is taken off the path here, so the container serves from its own root and this
+	# file alone decides where on the site the game lives.
+	redir /tidehold /tidehold/
+	handle /tidehold/* {
+		uri strip_prefix /tidehold
+		reverse_proxy tidehold:8080
+	}
+	# ---- to here ----
+
+	handle {
+		respond "the rest of the site" 200
+	}
+}

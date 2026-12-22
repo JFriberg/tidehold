@@ -26,6 +26,9 @@ function relay(): Plugin {
 }
 
 export default defineConfig({
+  // Every address in the built page is relative to the page itself, so one build runs at the root of a site and in
+  // any folder of one (https://example.org/tidehold/). The relay is asked for the same way: see relayAddress().
+  base: './',
   plugins: [relay()],
   server: { port: 5183, strictPort: true, host: 'localhost' },
   preview: { port: 5183, strictPort: true, host: 'localhost' },

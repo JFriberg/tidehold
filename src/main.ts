@@ -849,9 +849,12 @@ async function boot(): Promise<void> {
     if (!name.value) name.value = store.get('name', '');
     if (!room.value) {
       const fromLink = decodeURIComponent(location.hash.slice(1));
+      // A hold's name is all that keeps strangers out of it, so the one offered is not to be guessed: eight letters
+      // drawn by the browser's own dice, in two groups so that it can still be read out.
       const letters = 'abcdefghjkmnpqrstuvwxyz';
+      const dice = crypto.getRandomValues(new Uint32Array(8));
       let code = '';
-      for (let i = 0; i < 5; i++) code += letters[Math.floor(Math.random() * letters.length)];
+      for (let i = 0; i < 8; i++) code += (i === 4 ? '-' : '') + letters[dice[i] % letters.length];
       room.value = ROOM_OK.test(fromLink) ? fromLink : code;
     }
     lobbyStatus('mp-error', '');

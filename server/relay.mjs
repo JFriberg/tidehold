@@ -54,6 +54,10 @@ const CONTROL_RE = /[\u0000-\u001f\u007f]/g;
  * @property {number} [maxLogBytes] Size at which a room stops logging its turns (it plays on, but can no longer be
  *   joined: `full`). Counted in characters of JSON. Default 16 MiB.
  * @property {number} [maxPayload] Largest message accepted, in bytes. Default 262144 (see ws.mjs).
+ * @property {number} [bytesPerSec] How much one connection may send, in characters a second, once its allowance is
+ *   used up. Default 131072.
+ * @property {number} [byteBurst] The allowance itself: characters one connection may send at once. Default 1 MiB,
+ *   four of the largest messages. What goes over either limit is dropped, like messages over the message rate.
  * @property {number} [pingMs] Keepalive interval. Default 20000 (see ws.mjs).
  */
 
@@ -64,8 +68,9 @@ const CONTROL_RE = /[\u0000-\u001f\u007f]/g;
  * @property {string} name
  * @property {Room | null} room Null until joined.
  * @property {boolean} gone Left, was kicked, or the relay closed: nothing more is taken from this connection.
- * @property {number} tokens Rate limit bucket.
- * @property {number} refilledAt When the bucket was last refilled (performance.now()).
+ * @property {number} tokens Rate limit bucket, in messages.
+ * @property {number} bytes Rate limit bucket, in characters.
+ * @property {number} refilledAt When the buckets were last refilled (performance.now()).
  * @property {number} cursorAt When a cursor message of this client was last relayed.
  * @property {number} slack Bytes the welcome left queued; they do not count as falling behind.
  * @property {NodeJS.Timeout | null} joinTimer
@@ -147,6 +152,8 @@ export function attachRelay(httpServer, opts = {}) {
   const emptyGraceMs = duration(opts.emptyGraceMs, 120000);
   const joinTimeoutMs = duration(opts.joinTimeoutMs, 10000);
   const maxLogBytes = typeof opts.maxLogBytes === 'number' && opts.maxLogBytes >= 0 ? opts.maxLogBytes : 16 * 1024 * 1024;
+  const bytesPerSec = count(opts.bytesPerSec, 128 * 1024);
+  const byteBurst = count(opts.byteBurst, 1024 * 1024);
   const wsOptions = { maxPayload: opts.maxPayload, pingMs: opts.pingMs };
 
   /** @type {Map<string, Room>} */
@@ -400,10 +407,15 @@ export function attachRelay(httpServer, opts = {}) {
   function onMessage(client, text) {
     if (client.gone) return;
     const now = performance.now();
-    client.tokens = Math.min(RATE_BURST, client.tokens + (now - client.refilledAt) * (RATE_PER_SEC / 1000));
+    const waited = now - client.refilledAt;
     client.refilledAt = now;
-    if (client.tokens < 1) return; // over the rate limit: dropped
+    client.tokens = Math.min(RATE_BURST, client.tokens + waited * (RATE_PER_SEC / 1000));
+    client.bytes = Math.min(byteBurst, client.bytes + waited * (bytesPerSec / 1000));
+    // Over a limit: dropped. Two limits, because commands are opaque and may be large: the count alone would let one
+    // connection put hundreds of the largest messages into a single turn, which every player then has to be sent.
+    if (client.tokens < 1 || client.bytes < text.length) return;
     client.tokens -= 1;
+    client.bytes -= text.length;
 
     let msg = null;
     try {
@@ -505,7 +517,7 @@ export function attachRelay(httpServer, opts = {}) {
       /** @type {Client} */
       const client = {
         conn, id: 0, name: '', room: null, gone: false,
-        tokens: RATE_BURST, refilledAt: performance.now(), cursorAt: -Infinity, slack: 0, joinTimer: null,
+        tokens: RATE_BURST, bytes: byteBurst, refilledAt: performance.now(), cursorAt: -Infinity, slack: 0, joinTimer: null,
       };
       clients.add(client);
       conn.onmessage = (text) => {

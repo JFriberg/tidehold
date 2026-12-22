@@ -1,0 +1,4 @@
+# The image takes the built game and its server, nothing else.
+*
+!dist
+!server

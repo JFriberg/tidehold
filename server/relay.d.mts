@@ -21,6 +21,10 @@ export interface RelayOptions {
   maxLogBytes?: number;
   /** Largest message taken from a client, in bytes. */
   maxPayload?: number;
+  /** Characters a second one connection may send once its allowance is used up. Default 131072. */
+  bytesPerSec?: number;
+  /** Characters one connection may send at once. Default 1 MiB. */
+  byteBurst?: number;
   /** Milliseconds between keepalive pings; 0 turns them off. */
   pingMs?: number;
   /** Where the relay's own log lines go. Default: nowhere. */
