@@ -1,4 +1,4 @@
-import { MAP, MAXY, SEA, GRID_N, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM, colOf, idx } from './config';
+import { MAP, MAXY, SEA, DEEP, GRID_N, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM, colOf, idx } from './config';
 import { RNG, fbm, hash2, clamp, lerp, smoothstep } from './rng';
 
 export const CHUNK = 16;
@@ -13,6 +13,8 @@ export interface Lode {
   size: number;
   /** Which island it lies under (1 = the home island). */
   isle: number;
+  /** One of the clusters in the deep rock, below the tide: nothing on the surface gives it away. */
+  deep: boolean;
 }
 
 /** One piece of land. The first is the home island; the rest are skerries, each across a deep channel. */
@@ -37,13 +39,21 @@ export interface Isle {
 const HOME_R = 33;
 const SKERRY_GAPS = [4, 5, 6, 6];
 const STRAIT_H = 4;
+/**
+ * The island is first shaped as if the sea floor were the bottom of the world: with the tide at this
+ * level. Then all of it is lifted by DEEP, onto the rock it stands on.
+ */
+const SEA0 = SEA - DEEP;
+/** The ground may not be opened below the tide this close to the sea (in columns): the water would come in. */
+const SEA_WALL = 3;
 
 /**
  * The island: a heightmap of unit columns. Column (x, z) is solid for y in [0, h) and its top
  * surface is at y = h. Heights are whole numbers so that terrain and built blocks share one grid.
  *
  * Under the turf every cell is made of something: a few cells of soil (or sand), then rock all the
- * way down, with lodes of iron ore and scarce pockets of brimstone in the rock of the hills.
+ * way down, with lodes of iron ore and pockets of brimstone in it: some at the surface, more in the
+ * hills, and the richest of all, lying together in clusters, in the deep rock below the tide.
  */
 export class Terrain {
   readonly h = new Uint8Array(MAP * MAP);
@@ -71,9 +81,16 @@ export class Terrain {
   readonly reach = new Uint8Array(MAP * MAP);
   /** Shallow-water columns next to a walkable beach: where raiders come ashore. */
   readonly shore: number[] = [];
+  /** 1 for every column that was open water when the island was new. Only there does ground below the tide lie under water. */
+  readonly sea = new Uint8Array(MAP * MAP);
+  /**
+   * How far down each column may be opened: the lowest its top may come to lie. Bedrock (1) inland, the
+   * tide line (SEA) near the sea - so that no pit or mine ever lets the water in.
+   */
+  readonly low = new Uint8Array(MAP * MAP);
   readonly startX = MAP >> 1;
   readonly startZ = MAP >> 1;
-  startY = 6;
+  startY = 6 + DEEP;
   readonly dirtyChunks = new Set<number>();
   /** Bumped whenever any height changes (for the water shader's shore map and the minimap). */
   version = 0;
@@ -105,6 +122,16 @@ export class Terrain {
     this.version++;
   }
 
+  /** Does this column lie under water (as far as the tide reaches it)? */
+  wet(c: number): boolean {
+    return this.sea[c] !== 0 && this.h[c] < SEA;
+  }
+
+  /** How many levels a cell lies below the ground as it first was (0 for the top cell of untouched ground). */
+  depthOf(x: number, y: number, z: number): number {
+    return this.h0[z * MAP + x] - 1 - y;
+  }
+
   /** Is this cell solid ground? (Inside the map; below it everything is solid, above the columns nothing is.) */
   ground(x: number, y: number, z: number): boolean {
     if (y < 0) return true;
@@ -129,10 +156,12 @@ export class Terrain {
     return removed;
   }
 
-  /** May this cell be dug out as part of a tunnel: solid, dry, and with rock left over it? */
+  /** May this cell be mined out from inside the ground: solid, clear of the sea, and with rock left over it? */
   canCarve(x: number, y: number, z: number): boolean {
-    if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2 || y < SEA) return false;
-    return y < this.h[z * MAP + x] - 1 && this.cave[idx(x, y, z)] === 0;
+    if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) return false;
+    const c = z * MAP + x;
+    if (y < this.low[c]) return false;
+    return y < this.h[c] - 1 && this.cave[idx(x, y, z)] === 0;
   }
 
   /** Dig one cell out from inside the ground, leaving the ground above it. Returns the material that was removed. */
@@ -177,7 +206,7 @@ export class Terrain {
   private refreshSurface(x: number, z: number): void {
     const c = colOf(x, z);
     const hh = this.h[c];
-    if (hh < SEA) {
+    if (hh < SEA && this.sea[c]) {
       this.mat[c] = M_SEABED;
       return;
     }
@@ -188,7 +217,7 @@ export class Terrain {
 
   /**
    * Turn a rough ellipsoid of rock around (x, y, z) into `mat`. Only rock that can be dug out
-   * (at or above the waterline) is changed. Returns the number of cells.
+   * (not too near the sea below the tide, and never the bedrock) is changed. Returns the number of cells.
    */
   private blob(x: number, y: number, z: number, mat: number, rx: number, ry: number, rz: number, seed: number): number {
     let n = 0;
@@ -197,8 +226,9 @@ export class Terrain {
       for (let dz = -ez; dz <= ez; dz++) {
         for (let dx = -ex; dx <= ex; dx++) {
           const vx = x + dx, vy = y + dy, vz = z + dz;
-          if (vx < 2 || vz < 2 || vx >= MAP - 2 || vz >= MAP - 2 || vy < SEA) continue;
+          if (vx < 2 || vz < 2 || vx >= MAP - 2 || vz >= MAP - 2) continue;
           const c = colOf(vx, vz);
+          if (vy < this.low[c] || this.sea[c]) continue;
           if (vy > this.h0[c] - 1 - this.soil[c]) continue; // soil, or air
           const i = idx(vx, vy, vz);
           if (this.vein[i]) continue;
@@ -213,14 +243,41 @@ export class Terrain {
   }
 
   /**
-   * Put the ore and the brimstone into the hills. The home island holds enough for a full defence on its
-   * own (nine lodes of ore, six pockets of brimstone); the skerries add bigger lodes on top of that.
+   * Put the ore and the brimstone into the rock.
+   *
+   * Near the surface: lodes of ore in the hills, and brimstone in plenty - some of it showing in the bare
+   * rock, where it can be seen from above. The home island holds enough for a full defence on its own;
+   * the skerries add bigger lodes on top of that.
+   *
+   * Deep down, below the tide: clusters, where several bodies of ore and brimstone lie close together,
+   * the bigger the deeper. Nothing on the surface shows them. They are what a mine is sunk for.
    */
+  /** Take the soil off a ragged patch of ground, so that the rock under it - and what lies in the rock - shows. */
+  private strip(x: number, z: number, isle: number, r: number, seed: number): void {
+    const n = Math.ceil(r + 1);
+    for (let dz = -n; dz <= n; dz++) {
+      for (let dx = -n; dx <= n; dx++) {
+        const vx = x + dx, vz = z + dz;
+        if (vx < 2 || vz < 2 || vx >= MAP - 2 || vz >= MAP - 2) continue;
+        const c = colOf(vx, vz);
+        if (this.reach[c] !== isle || this.soil[c] === 0 || this.mat0[c] === M_SAND) continue;
+        if (Math.hypot(dx, dz) + (hash2(vx, vz, seed) - 0.5) * 1.1 > r) continue;
+        this.soil[c] = 0;
+        this.mat[c] = M_ROCK;
+        this.mat0[c] = M_ROCK;
+      }
+    }
+  }
+
   private seedLodes(rng: RNG): void {
     const h = this.h;
     const sx = this.startX, sz = this.startZ;
     const seed = this.seed | 0;
-    const place = (kind: 'ore' | 'brim', count: number, isle: Isle, first: [number, number], rest: [number, number], rich: number): void => {
+    const clear = (x: number, z: number, d: number, deep: boolean): boolean => {
+      for (const l of this.lodes) if (l.deep === deep && Math.hypot(l.x - x, l.z - z) < d) return false;
+      return true;
+    };
+    const place = (kind: 'ore' | 'brim', count: number, isle: Isle, first: [number, number], rest: [number, number], rich: number, bare: number): void => {
       let made = 0;
       const lo0 = Math.max(6, Math.floor(isle.x - isle.r * 1.4)), hi0 = Math.min(MAP - 7, Math.ceil(isle.x + isle.r * 1.4));
       const lo1 = Math.max(6, Math.floor(isle.z - isle.r * 1.4)), hi1 = Math.min(MAP - 7, Math.ceil(isle.z + isle.r * 1.4));
@@ -229,39 +286,82 @@ export class Terrain {
         const z = rng.int(lo1, hi1);
         const c = colOf(x, z);
         if (this.reach[c] !== isle.id || this.mat0[c] === M_SAND) continue;
+        // The first `bare` of them come right up to the surface: the soil over them is gone, and they show in the rock.
+        const outcrop = made < bare;
         const d = Math.hypot(x + 0.5 - sx, z + 0.5 - sz);
         const [lo, hi] = made === 0 ? first : rest;
         // Late tries take what they can get, so that every island has its lodes.
         const slack = tries > 6000 ? 8 : 0;
         if (d < lo || d > hi + slack) continue;
-        const topRock = h[c] - 1 - this.soil[c];
-        const room = topRock - SEA + 1; // layers of rock that can be dug
+        // (Where it is to show, the soil will be stripped: count the rock as if it already were.)
+        const topRock = h[c] - 1 - (outcrop ? 0 : this.soil[c]);
+        const room = topRock - this.low[c] + 1; // layers of rock that can be dug
         if (room < (kind === 'ore' ? 3 : 4) - (tries > 9000 ? 1 : 0) - (tries > 11000 ? 1 : 0)) continue;
-        let near = false;
-        for (const l of this.lodes) if (Math.hypot(l.x - x, l.z - z) < (tries > 6000 ? 5 : isle.id === 1 ? 10 : 7)) near = true;
-        if (near) continue;
+        if (!clear(x, z, tries > 6000 ? 5 : isle.id === 1 ? 8 : 6, false)) continue;
+        if (outcrop) this.strip(x, z, isle.id, 2.7 * rich, seed + 601 + this.lodes.length);
         let size: number;
         if (kind === 'ore') {
-          const cy = Math.max(SEA, topRock - rng.int(1, 2));
+          const cy = Math.max(this.low[c], topRock - (outcrop ? 0 : rng.int(1, 2)));
           size = this.blob(x, cy, z, M_ORE, rng.range(1.7, 2.5) * rich, rng.range(1.1, 1.6) * rich, rng.range(1.7, 2.5) * rich, seed + 301 + this.lodes.length);
         } else {
-          const cy = Math.max(SEA, topRock - rng.int(2, 3));
-          size = this.blob(x, cy, z, M_BRIM, rng.range(1.25, 1.7) * rich, rng.range(0.9, 1.25) * rich, rng.range(1.25, 1.7) * rich, seed + 401 + this.lodes.length);
+          const cy = Math.max(this.low[c], topRock - (outcrop ? 0 : rng.int(1, 3)));
+          size = this.blob(x, cy, z, M_BRIM, rng.range(1.6, 2.3) * rich, rng.range(1.1, 1.5) * rich, rng.range(1.6, 2.3) * rich, seed + 401 + this.lodes.length);
         }
         if (size < 3) continue;
-        this.lodes.push({ x, z, kind, size, isle: isle.id });
+        this.lodes.push({ x, z, kind, size, isle: isle.id, deep: false });
+        made++;
+      }
+    };
+    const cluster = (isle: Isle, count: number, lo: number, hi: number): void => {
+      let made = 0;
+      const lo0 = Math.max(8, Math.floor(isle.x - isle.r)), hi0 = Math.min(MAP - 9, Math.ceil(isle.x + isle.r));
+      const lo1 = Math.max(8, Math.floor(isle.z - isle.r)), hi1 = Math.min(MAP - 9, Math.ceil(isle.z + isle.r));
+      for (let tries = 0; made < count && tries < 8000; tries++) {
+        const x = rng.int(lo0, hi0);
+        const z = rng.int(lo1, hi1);
+        const c = colOf(x, z);
+        if (this.reach[c] !== isle.id || this.low[c] !== 1) continue;
+        const d = Math.hypot(x + 0.5 - isle.x, z + 0.5 - isle.z);
+        if (d < lo || d > hi) continue;
+        if (!clear(x, z, isle.id === 1 ? 13 : 8, true)) continue;
+        const cy = rng.int(3, SEA - 4);
+        const rich = 1 + (SEA - cy) / 18; // the deeper, the bigger
+        const bodies = rng.int(4, 6);
+        let size = 0;
+        let ore = 0;
+        for (let b = 0; b < bodies; b++) {
+          const a = rng.range(0, Math.PI * 2);
+          const r = b === 0 ? 0 : rng.range(2.2, 4.6);
+          const bx = Math.round(x + Math.cos(a) * r), bz = Math.round(z + Math.sin(a) * r);
+          const by = clamp(cy + rng.int(-2, 2), 2, SEA - 2);
+          const m = b % 2 === 0 ? M_ORE : M_BRIM;
+          const n = this.blob(bx, by, bz, m, rng.range(1.6, 2.4) * rich, rng.range(1.2, 1.7) * rich, rng.range(1.6, 2.4) * rich, seed + 501 + this.lodes.length * 7 + b);
+          size += n;
+          if (m === M_ORE) ore += n;
+        }
+        if (size < 10) continue;
+        this.lodes.push({ x, z, kind: ore * 2 >= size ? 'ore' : 'brim', size, isle: isle.id, deep: true });
         made++;
       }
     };
     for (const isle of this.isles) {
       if (isle.id === 1) {
-        place('ore', 9, isle, [12, 19], [17, 40], 1);
-        place('brim', 6, isle, [13, 21], [19, 40], 1);
+        place('ore', 9, isle, [12, 19], [15, 40], 1, 2);
+        place('brim', 14, isle, [11, 19], [13, 40], 1, 6);
+        cluster(isle, 6, 7, isle.r);
       } else {
         // The skerries are extra: bigger lodes than the home rock has, for whoever bridges out to them.
-        place('ore', 2, isle, [0, 999], [0, 999], 1.25);
-        place('brim', isle.id % 2 ? 2 : 1, isle, [0, 999], [0, 999], 1.3);
+        place('ore', 2, isle, [0, 999], [0, 999], 1.25, 1);
+        place('brim', 3, isle, [0, 999], [0, 999], 1.3, 1);
+        cluster(isle, 1, 0, isle.r);
       }
+    }
+    // Where a lode comes right up through bare rock, it shows on top.
+    for (let c = 0; c < MAP * MAP; c++) {
+      const top = h[c] - 1;
+      if (top < 1 || this.sea[c]) continue;
+      const v = this.vein[idx(c % MAP, top, (c / MAP) | 0)];
+      if (v === M_ORE || v === M_BRIM) this.mat[c] = v;
     }
   }
 
@@ -269,7 +369,7 @@ export class Terrain {
   private flood(x0: number, z0: number, id: number): number {
     const h = this.h;
     const c0 = colOf(x0, z0);
-    if (h[c0] < SEA || this.reach[c0]) return 0;
+    if (h[c0] < SEA0 || this.reach[c0]) return 0;
     const queue: number[] = [c0];
     this.reach[c0] = id;
     for (let qi = 0; qi < queue.length; qi++) {
@@ -281,7 +381,7 @@ export class Terrain {
         const z2 = z + dz;
         if (!this.inBounds(x2, z2)) continue;
         const c2 = colOf(x2, z2);
-        if (this.reach[c2] || h[c2] < SEA) continue;
+        if (this.reach[c2] || h[c2] < SEA0) continue;
         if (Math.abs(h[c2] - h[c]) > 1) continue;
         this.reach[c2] = id;
         queue.push(c2);
@@ -301,7 +401,7 @@ export class Terrain {
       if (Math.abs(dx) >= Math.abs(dz)) nx += Math.sign(dx);
       else nz += Math.sign(dz);
       const c2 = colOf(nx, nz);
-      h[c2] = clamp(Math.max(h[c2], SEA), h[c] - 1, h[c] + 1);
+      h[c2] = clamp(Math.max(h[c2], SEA0), h[c] - 1, h[c] + 1);
       x = nx;
       z = nz;
     }
@@ -452,7 +552,7 @@ export class Terrain {
       dist.fill(-1);
       const queue: number[] = [];
       for (let c = 0; c < MAP * MAP; c++) {
-        if (own[c] === isle.id && h[c] >= SEA) {
+        if (own[c] === isle.id && h[c] >= SEA0) {
           dist[c] = 0;
           queue.push(c);
         }
@@ -475,7 +575,7 @@ export class Terrain {
         }
       }
     };
-    const isLand = (x: number, z: number): boolean => this.inBounds(x, z) && h[colOf(x, z)] >= SEA;
+    const isLand = (x: number, z: number): boolean => this.inBounds(x, z) && h[colOf(x, z)] >= SEA0;
     for (let k = 1; k < this.isles.length; k++) {
       const isle = this.isles[k];
       const gap = gaps[k - 1];
@@ -488,7 +588,7 @@ export class Terrain {
       for (let z = z0; z <= z1; z++) {
         for (let x = x0; x <= x1; x++) {
           const c = colOf(x, z);
-          if (own[c] !== isle.id || h[c] < SEA) continue;
+          if (own[c] !== isle.id || h[c] < SEA0) continue;
           for (const [dx, dz] of NEIGH4) {
             if (isLand(x + dx, z + dz)) continue;
             for (let i = 1; i <= 30; i++) {
@@ -519,7 +619,7 @@ export class Terrain {
           const x = best.x + best.dx * i + px * side, z = best.z + best.dz * i + pz * side;
           if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) continue;
           const c = colOf(x, z);
-          if (h[c] >= SEA && own[c] !== isle.id) continue;
+          if (h[c] >= SEA0 && own[c] !== isle.id) continue;
           own[c] = isle.id;
           h[c] = Math.max(h[c], side === 0 ? STRAIT_H : STRAIT_H - 1);
         }
@@ -537,7 +637,7 @@ export class Terrain {
             const md = Math.abs(dx) + Math.abs(dz);
             if (md > 13 || !this.inBounds(x, z)) continue;
             const c = colOf(x, z);
-            if (h[c] < SEA || own[c] !== who) continue;
+            if (h[c] < SEA0 || own[c] !== who) continue;
             h[c] = md === 0 ? STRAIT_H : Math.min(h[c], STRAIT_H + md);
           }
         }
@@ -594,6 +694,25 @@ export class Terrain {
       }
     }
 
+    // ---- lift all of it onto the rock it stands on: DEEP levels that a mine can go down into --------------
+    for (let c = 0; c < MAP * MAP; c++) h[c] += DEEP;
+    this.startY += DEEP;
+    for (let c = 0; c < MAP * MAP; c++) this.sea[c] = h[c] < SEA ? 1 : 0;
+    for (let z = 0; z < MAP; z++) {
+      for (let x = 0; x < MAP; x++) {
+        let near = false;
+        for (let dz = -SEA_WALL; dz <= SEA_WALL && !near; dz++) {
+          for (let dx = -SEA_WALL; dx <= SEA_WALL; dx++) {
+            const x2 = x + dx, z2 = z + dz;
+            if (x2 < 0 || z2 < 0 || x2 >= MAP || z2 >= MAP || this.sea[colOf(x2, z2)]) {
+              near = true;
+              break;
+            }
+          }
+        }
+        this.low[colOf(x, z)] = near ? SEA : 1;
+      }
+    }
     this.h0.set(h);
 
     // Surface materials.
@@ -620,9 +739,9 @@ export class Terrain {
           }
         }
         if (hh === SEA || (hh === SEA + 1 && nearWater && slope < 2)) this.mat[c] = M_SAND;
-        else if (slope >= 2 || hh >= 12) this.mat[c] = M_ROCK;
+        else if (slope >= 2 || hh >= 12 + DEEP) this.mat[c] = M_ROCK;
         // The skerries are bare rock where they stand high: thin turf only on their lower ground.
-        else if (own[c] !== 1 && hh >= 8) this.mat[c] = M_ROCK;
+        else if (own[c] !== 1 && hh >= 8 + DEEP) this.mat[c] = M_ROCK;
         else this.mat[c] = M_GRASS;
       }
     }

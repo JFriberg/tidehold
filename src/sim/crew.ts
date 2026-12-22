@@ -1,11 +1,16 @@
 import {
-  BT, BLOCKS, RECIPES, SPEND, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, GUARD, ARCHER, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
-  carryCap, idx, colOf, cellX, cellY, cellZ, type Cost, type NodeKind, type ResKind, type Role, type SpendKind,
+  BT, BLOCKS, RECIPES, SPEND, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, NODE_YIELD, GUARD, ARCHER, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
+  carryCap, dugYield, sizeOf, idx, colOf, cellX, cellY, cellZ, type Cost, type NodeKind, type ResKind, type Role, type SpendKind,
 } from './config';
 import type { Game } from './game';
 import { PK_ARROW } from './game';
 import type { Block, Loose, ResNode } from './world';
+import type { Debris } from './physics';
 import { walk, faceTo, ARRIVED, BLOCKED, type Unit } from './units';
+import { hash2 } from './rng';
+
+const TP = { x: 0, y: 0, z: 0 };
+const TQ = { x: 0, y: 0, z: 0, w: 1 };
 
 /** If a block costs exactly one unit of one material, the crew carries that material loose (several at a time). */
 export function singleRes(c: Cost): SpendKind | null {
@@ -21,13 +26,39 @@ export function singleRes(c: Cost): SpendKind | null {
   return n === 1 ? kind : null;
 }
 
+/** Does it cost nothing at all? (Filling a hole does: the earth for it lies everywhere.) */
+function isFree(c: Cost): boolean {
+  for (const k of SPEND) if (c[k]) return false;
+  return true;
+}
+
+/** How much one cell of ground gives: more the deeper it lay, and always the same for the same cell. */
+function yieldOf(g: Game, x: number, y: number, z: number, depth: number): number {
+  return dugYield(depth, hash2(idx(x, y, z), 7919, g.seed));
+}
+
+/** Put what was just got into the basket; what will not fit is left lying at the unit's feet. */
+function load(g: Game, u: Unit, kind: ResKind, n: number, spoil: boolean): void {
+  const take = Math.min(n, Math.max(0, carryCap(kind) - u.carryN));
+  if (take > 0) {
+    u.carry = kind;
+    u.carryN += take;
+    u.spoil = spoil;
+  }
+  if (n > take) g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), kind, n - take);
+}
+
 /** What each trade works on by itself. Builders and crafters lend a hand where it is needed. */
 const NODES_OF: Record<Role, NodeKind[]> = {
   builder: [], crafter: [], woodcutter: ['tree'], forager: ['flax'], quarrier: ['rock'], miner: ['ore', 'brim'], guard: [], archer: [],
 };
 /** What each trade picks up off the ground by itself when it lies loose and a store has room (builders and crafters fetch anything). */
 const HAULS: Record<Role, ResKind[]> = {
-  builder: [], crafter: [], woodcutter: ['logs'], forager: ['flax'], quarrier: ['stone'], miner: ['ore', 'brim'], guard: [], archer: [],
+  builder: [], crafter: [], woodcutter: ['logs'], forager: ['flax'], quarrier: ['gravel', 'stone'], miner: ['ore', 'brim'], guard: [], archer: [],
+};
+/** What lies where it fell that each trade goes and fetches by itself: logs, and blocks that came off a wall. */
+const COLLECTS: Record<Role, ResKind[]> = {
+  builder: ['stone', 'wood', 'logs'], crafter: ['logs', 'stone', 'wood'], woodcutter: ['logs'], forager: [], quarrier: ['stone'], miner: [], guard: [], archer: [],
 };
 /** Trades that take up the spade when ground is marked for digging. */
 const DIGS: Record<Role, boolean> = {
@@ -70,6 +101,9 @@ export function releaseTask(g: Game, u: Unit): void {
   } else if (t.t === 'haul') {
     const p = w.loose.get(t.loose);
     if (p && p.claim === u.id) p.claim = 0;
+  } else if (t.t === 'collect') {
+    const d = g.phys.piece(t.piece);
+    if (d && d.claim === u.id) d.claim = 0;
   }
 }
 
@@ -87,8 +121,11 @@ function goTo(g: Game, u: Unit, goals: readonly number[]): boolean {
 /** Set down what is being carried in the store the unit stands beside. Returns false if some of it would not fit. */
 function unload(g: Game, u: Unit): boolean {
   if (u.kit) {
+    // (A lamp that was being moved and has nowhere to go is taken apart: its materials go back in the stores.)
     g.refund(BLOCKS[u.kit].cost, u.x, u.z);
     u.kit = BT.None;
+    u.kitHp = 0;
+    g.world.costVersion++;
   }
   if (u.carry && u.carryN > 0) {
     const s = g.storeBeside(u, u.carry, true);
@@ -119,13 +156,11 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
   if (!u.path && !u.seg) {
     let goals = u.carry && u.carryN > 0 ? g.dropGoals(u.carry) : g.nav.dropCells();
     if (goals.length === 0 && u.carry) {
-      if (u.carry === 'earth' || u.spoil) {
+      if (u.spoil) {
         // What comes out of a digging and has nowhere to go is tipped out where the digger stands, and
-        // the digging goes on. Earth is ground again; stone, ore and brimstone lie there until a store has room.
-        if (u.carry !== 'earth') {
-          g.spilled(u.carry, u.carryN);
-          g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
-        }
+        // the digging goes on: gravel, ore and brimstone lie there until a store has room.
+        g.spilled(u.carry, u.carryN);
+        g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
         g.world.ev({ t: 'spill', x: u.x, y: u.y + 0.6, z: u.z });
         u.carry = null;
         u.carryN = 0;
@@ -140,7 +175,7 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
       return false;
     }
   }
-  if (walk(g.nav, u, dt) !== ARRIVED) return true;
+  if (walk(g.nav, u, dt, g.laneFn) !== ARRIVED) return true;
   if (unload(g, u)) {
     u.think = 0;
     return false;
@@ -150,12 +185,21 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
 }
 
 function inReach(u: Unit, b: Block): boolean {
+  const n = sizeOf(b.type);
   const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
-  const dx = Math.abs(b.x - ux);
-  const dz = Math.abs(b.z - uz);
+  // How far outside the square of cells it stands on.
+  const dx = Math.max(b.x - ux, 0, ux - (b.x + n - 1));
+  const dz = Math.max(b.z - uz, 0, uz - (b.z + n - 1));
   if (dx > 1 || dz > 1 || (dx === 0 && dz === 0)) return false;
   const dy = b.y - uy;
   return dy >= -1 && dy <= 2;
+}
+
+/** Is the unit standing next to this piece, about level with its foot? */
+function besideBlock(u: Unit, b: Block): boolean {
+  const n = sizeOf(b.type);
+  const ux = cellX(u.cell), uy = cellY(u.cell), uz = cellZ(u.cell);
+  return ux >= b.x - 1 && ux <= b.x + n && uz >= b.z - 1 && uz <= b.z + n && Math.abs(uy - b.y) <= 1;
 }
 
 function beside(u: Unit, x: number, z: number, y: number): boolean {
@@ -190,7 +234,8 @@ function pickBuild(g: Game, u: Unit): boolean {
     if (b.claimed && b.claimed !== u.id && claimAlive(g, b)) continue;
     const def = BLOCKS[b.type];
     let ok: boolean;
-    if (u.kit) ok = u.kit === b.type;
+    if (b.from) ok = !u.kit && !carrying; // the new place of a lamp: someone with free hands goes and fetches the lamp
+    else if (u.kit) ok = u.kit === b.type;
     else if (carrying) ok = singleRes(def.cost) === carrying;
     else {
       ok = g.canAfford(def.cost);
@@ -208,7 +253,8 @@ function pickBuild(g: Game, u: Unit): boolean {
     return false;
   }
   best.claimed = u.id;
-  u.task = { t: 'build', bp: best.id, phase: carrying || u.kit ? 1 : 0, timer: 0 };
+  // What costs nothing needs no fetching; a lamp that is to be moved is fetched from where it stands (phase 3).
+  u.task = { t: 'build', bp: best.id, phase: best.from ? 3 : carrying || u.kit || isFree(BLOCKS[best.type].cost) ? 1 : 0, timer: 0 };
   u.path = null;
   return true;
 }
@@ -237,8 +283,8 @@ function pickDemolish(g: Game, u: Unit): boolean {
 }
 
 /**
- * Take up the nearest marked column. What comes out of the ground goes into the basket, and a
- * basket holds one kind of thing: someone already carrying stone only takes columns of rock.
+ * Take up the nearest marked column. What comes out of rock goes into the basket, and a basket holds
+ * one kind of thing: someone already carrying gravel takes no column of ore. Soil goes in no basket.
  */
 function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
   const w = g.world;
@@ -261,7 +307,8 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
       if (!w.canDig(x, z)) continue;
       const top = t.topMaterial(x, z);
       if (lodeOnly && top !== M_ORE && top !== M_BRIM) continue;
-      if (carrying && DUG_RES[top] !== carrying) continue;
+      const kind = DUG_RES[top];
+      if (carrying && kind && (kind !== carrying || u.carryN >= carryCap(kind))) continue;
       const d = Math.abs(x - ux) + Math.abs(z - uz);
       if (d < bestD) {
         bestD = d;
@@ -283,16 +330,16 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
   return false;
 }
 
-/** Is there anywhere to put more of this? (Earth can always be tipped out.) Says so, once in a while, when there is not. */
+/** Is there anywhere to put more of this? Says so, once in a while, when there is not. */
 function hasRoom(g: Game, kind: ResKind, quiet = false): boolean {
-  if (kind === 'earth' || g.roomFor(kind) > 0) return true;
+  if (g.roomFor(kind) > 0) return true;
   if (!quiet) g.noRoom(kind);
   return false;
 }
 
 /**
- * Take up the nearest cell marked for tunnelling that can be got at. A tunnel is dug from its open
- * end inwards: a marked cell deep in the rock has to wait until the ones before it are out.
+ * Take up the nearest cell marked for mining that can be got at. A mine is dug from its open end
+ * inwards: a marked cell deep in the rock has to wait until the ones before it are out.
  */
 function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
   const w = g.world;
@@ -311,18 +358,18 @@ function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
     }
     const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
     if (!t.canCarve(x, y, z)) {
-      (stale ??= []).push(cell); // the ground over it has gone: nothing left to tunnel
+      (stale ??= []).push(cell); // the ground over it has gone: nothing left to mine
       continue;
     }
     const mat = t.materialAt(x, z, y);
     if (lodeOnly && mat !== M_ORE && mat !== M_BRIM) continue;
     const kind = DUG_RES[mat];
-    if (carrying && kind !== carrying) continue;
+    if (carrying && kind && (kind !== carrying || u.carryN >= carryCap(kind))) continue;
     cand.push({ cell, d: Math.abs(x - ux) + Math.abs(z - uz) + Math.abs(y - uy) * 1.5 });
   }
   if (stale) for (const cell of stale) w.setBore(cell, false);
   cand.sort((a, b) => a.d - b.d);
-  // The nearest cell as the crow flies is often deep in the rock, with the open end of the tunnel
+  // The nearest cell as the crow flies is often deep in the rock, with the open end of the mine
   // on the far side of the hill: every marked cell gets its chance, not only the nearest few.
   for (let i = 0; i < cand.length; i++) {
     const cell = cand[i].cell;
@@ -368,7 +415,7 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
       const b = w.blocks[id]!;
       if (!b.want || !b.store || b.store === b.want || b.stock <= 0 || b.badUntil > g.time) continue;
       if (g.roomFor(b.store) <= 0) continue;
-      const d = Math.abs(b.x + 0.5 - u.x) + Math.abs(b.z + 0.5 - u.z) + 4;
+      const d = Math.abs(b.x + 1 - u.x) + Math.abs(b.z + 1 - u.z) + 4;
       if (d < bd) {
         bd = d;
         pile = b;
@@ -381,6 +428,41 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
     u.task = { t: 'haul', loose: heap.id, block: 0 };
   } else if (pile) u.task = { t: 'haul', loose: 0, block: pile.id };
   else return false;
+  u.path = null;
+  return true;
+}
+
+/**
+ * Go and fetch something that lies where it fell - a log, or a block that came off a wall - if a
+ * store has room for it: the nearest one that has come to rest and that nobody else is after.
+ */
+function pickCollect(g: Game, u: Unit, kinds: readonly ResKind[]): boolean {
+  const ph = g.phys;
+  if (ph.kept === 0 || kinds.length === 0) return false;
+  const carrying = u.carryN > 0 ? u.carry : null;
+  let best: Debris | null = null;
+  let bd = 1e9;
+  const room = new Map<ResKind, boolean>();
+  for (const d of ph.debris) {
+    if (!d.keep || !d.res || d.rest < 0.5 || d.wet || d.badUntil > g.time || !kinds.includes(d.res)) continue;
+    if (carrying && d.res !== carrying) continue;
+    if (d.claim && d.claim !== u.id) {
+      const o = g.byId.get(d.claim);
+      if (o && o.alive && o.task && o.task.t === 'collect' && o.task.piece === d.id) continue;
+    }
+    let ok = room.get(d.res);
+    if (ok === undefined) room.set(d.res, (ok = g.roomFor(d.res) > 0));
+    if (!ok) continue;
+    ph.read(d, TP, TQ);
+    const dist = Math.abs(TP.x - u.x) + Math.abs(TP.z - u.z) + Math.abs(TP.y - u.y) * 2;
+    if (dist < bd) {
+      bd = dist;
+      best = d;
+    }
+  }
+  if (!best) return false;
+  best.claim = u.id;
+  u.task = { t: 'collect', piece: best.id, timer: 0, tries: 0 };
   u.path = null;
   return true;
 }
@@ -459,11 +541,12 @@ function neededElsewhere(g: Game, u: Unit, here: Block): boolean {
   return false;
 }
 
-/** With nothing of its own to do, a builder or crafter fetches whichever of timber and stone is shorter. */
+/** With nothing of its own to do, a builder or crafter goes after whichever of timber and stone is shorter. */
 function lendHand(g: Game, u: Unit): boolean {
-  const wood = g.res.wood + g.res.logs * 2;
-  if (Math.min(wood, g.res.stone) >= 80) return false;
-  const first: NodeKind = wood <= g.res.stone ? 'tree' : 'rock';
+  const wood = g.res.wood + g.res.logs * 3;
+  const stone = g.res.stone + g.res.gravel * 0.4;
+  if (Math.min(wood, stone) >= 80) return false;
+  const first: NodeKind = wood <= stone ? 'tree' : 'rock';
   return pickGather(g, u, [first], true) || pickGather(g, u, [first === 'tree' ? 'rock' : 'tree'], true);
 }
 
@@ -478,8 +561,10 @@ function chooseTask(g: Game, u: Unit): void {
     // Something in the basket: go on with work that uses it or adds to it, else take it home.
     if (hands && pickBuild(g, u)) return;
     if (u.carryN < carryCap(u.carry)) {
-      if (DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
-      const same = NODES_OF[role].filter((k) => NODE_RES[k] === u.carry);
+      // Only a basket that was filled by digging goes on digging: nobody digs with an armful of planks.
+      if (u.spoil && DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
+      if (u.carry && COLLECTS[role].includes(u.carry) && pickCollect(g, u, [u.carry])) return;
+      const same = NODES_OF[role].filter((k) => NODE_RES[k] === u.carry && NODE_YIELD[k] > 0);
       if (pickGather(g, u, same)) return;
     }
     u.task = { t: 'deposit' };
@@ -492,19 +577,25 @@ function chooseTask(g: Game, u: Unit): void {
     if (pickBore(g, u) || pickDig(g, u)) return;
     if (role === 'builder' && pickCraft(g, u)) return;
     if (pickHaul(g, u, null)) return;
+    if (pickCollect(g, u, COLLECTS[role])) return;
     lendHand(g, u);
     return;
   }
-  // A miner goes for ore and brimstone first: a lode laid bare, then the outcrops and vents, then any other digging.
-  // What already lies cut or broken on the ground is picked up before more is cut.
+  // A miner goes for ore and brimstone first: what already lies cut on the ground, then a lode laid bare, then
+  // whatever is marked to be mined or dug - a mine is an order - and only then the outcrops and vents.
   if (role === 'miner') {
-    if (pickHaul(g, u, HAULS[role]) || pickBore(g, u, true) || pickDig(g, u, true) || pickGather(g, u, NODES_OF[role]) || pickBore(g, u) || pickDig(g, u)) return;
+    if (
+      pickHaul(g, u, HAULS[role]) || pickBore(g, u, true) || pickDig(g, u, true) || pickBore(g, u) || pickDig(g, u) ||
+      pickGather(g, u, NODES_OF[role]) || pickHaul(g, u, ['gravel'])
+    ) return;
     pickBuild(g, u);
     return;
   }
   // The other trades: ground marked for digging is an order and comes first, then what they gather by themselves.
+  // What lies about already - a heap, a felled tree's logs, a fallen block - is carried in before more is got.
   if (DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
   if (pickHaul(g, u, HAULS[role])) return;
+  if (pickCollect(g, u, COLLECTS[role])) return;
   if (pickGather(g, u, NODES_OF[role])) return;
   pickBuild(g, u);
 }
@@ -520,6 +611,46 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
     return;
   }
   const def = BLOCKS[b.type];
+  if (t.phase === 3) {
+    // A lamp is to be moved here: go to where it stands, and take it up.
+    const old = b.from ? w.blocks[b.from] : undefined;
+    if (!old || !old.built) {
+      // It is gone - broken, or taken down. What is left here is a blueprint like any other.
+      if (u.seg) {
+        walk(g.nav, u, dt, g.laneFn);
+        return;
+      }
+      releaseTask(g, u);
+      u.think = 0;
+      return;
+    }
+    if (!u.path && !u.seg) {
+      if (inReach(u, old)) {
+        t.timer += dt;
+        u.work += dt;
+        faceTo(u, old.x + 0.5, old.z + 0.5, dt);
+        if (t.timer < 0.8) return;
+        u.kit = old.type;
+        u.kitHp = old.hp;
+        w.ev({ t: 'lampUp', id: u.id, x: old.x + 0.5, y: old.y + 0.5, z: old.z + 0.5, n: old.type });
+        w.removeBlock(old, 'vanish'); // (this also makes the new place an ordinary blueprint: the lamp is in hand now)
+        t.phase = 1;
+        t.timer = 0;
+        u.work = 0;
+        return;
+      }
+      t.timer = 0;
+      if (!goTo(g, u, g.nav.reachCells(old.x, old.y, old.z))) {
+        b.badUntil = g.time + 7;
+        g.cannotReach();
+        releaseTask(g, u);
+        u.think = 0.3;
+        return;
+      }
+    }
+    walk(g.nav, u, dt, g.laneFn);
+    return;
+  }
   if (t.phase === 0) {
     const single = singleRes(def.cost);
     if (!u.path && !u.seg) {
@@ -537,7 +668,7 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         return;
       }
     }
-    const r = walk(g.nav, u, dt);
+    const r = walk(g.nav, u, dt, g.laneFn);
     if (r === BLOCKED) return;
     if (r !== ARRIVED) return;
     if (single) {
@@ -575,6 +706,7 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       // Something made of several materials is put together here; what this store lacks is brought from the others.
       g.pay(def.cost, u.x, u.z);
       u.kit = b.type;
+      w.costVersion++;
     }
     w.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y, z: u.z });
     t.phase = 1;
@@ -588,7 +720,7 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         t.timer = 0;
         return;
       }
-      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z))) {
+      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, sizeOf(b.type)))) {
         // A bridge is built from its own deck: a span that cannot be reached yet waits for the one before it.
         if (waitsForNeighbour(g, b)) b.waitUntil = g.time + 2.5;
         else {
@@ -600,24 +732,27 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   // phase 2: set it in place
   t.timer += dt;
   u.work += dt;
-  faceTo(u, b.x + 0.5, b.z + 0.5, dt);
+  faceTo(u, b.x + sizeOf(b.type) * 0.5, b.z + sizeOf(b.type) * 0.5, dt);
   if (t.timer < def.buildTime) return;
   if (!w.canBuildNow(b)) {
     releaseTask(g, u);
     u.think = 0.3;
     return;
   }
-  const cell = idx(b.x, b.y, b.z);
-  if ((def.flags & F_SOLID_P || b.type === BT.Earth) && g.cellBusy(cell)) {
-    g.nudgeFrom(cell);
-    t.timer = def.buildTime - 0.35;
-    return;
+  if (def.flags & F_SOLID_P || b.type === BT.Earth) {
+    // Nobody is walled in: whoever stands where it goes is asked to move first.
+    for (const cell of w.cellsOf(b.type, b.x, b.y, b.z)) {
+      if (!g.cellBusy(cell)) continue;
+      g.nudgeFrom(cell);
+      t.timer = def.buildTime - 0.35;
+      return;
+    }
   }
   if (b.type === BT.Earth) {
     // Not a block: the ground itself comes up.
@@ -625,11 +760,15 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
     w.fillAt(b.x, b.z);
     w.ev({ t: 'filled', x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5 });
   } else {
-    w.finishBlock(b);
+    // A lamp that was carried here keeps the knocks it had.
+    w.finishBlock(b, u.kit ? u.kitHp : 0);
     g.stats.built++;
   }
-  if (u.kit) u.kit = BT.None;
-  else {
+  if (u.kit) {
+    u.kit = BT.None;
+    u.kitHp = 0;
+    w.costVersion++;
+  } else if (!isFree(def.cost)) {
     u.carryN--;
     if (u.carryN <= 0) u.carry = null;
   }
@@ -642,7 +781,7 @@ function tickGather(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t:
   const w = g.world;
   const n = w.nodes[t.node];
   if (t.phase === 0) {
-    if (!n || n.amount <= 0) {
+    if (!n || n.amount <= 0 || !n.alive) {
       releaseTask(g, u);
       u.think = 0;
       return;
@@ -662,11 +801,12 @@ function tickGather(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t:
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   if (t.phase === 1) {
-    if (!n || n.amount <= 0) {
+    if (!n || n.amount <= 0 || !n.alive) {
+      // Worked out - or brought down by someone else's tree.
       t.phase = 2;
       u.path = null;
       u.work = 0;
@@ -678,14 +818,21 @@ function tickGather(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t:
     if (t.timer < GATHER_TIME[n.kind]) return;
     t.timer = 0;
     n.amount--;
-    u.carry = NODE_RES[n.kind];
-    u.spoil = false;
-    u.carryN++;
+    // A stroke of the axe brings nothing home: the tree gives its logs when it comes down.
+    if (NODE_YIELD[n.kind] > 0) load(g, u, NODE_RES[n.kind], NODE_YIELD[n.kind], false);
     w.ev({ t: 'gather', x: n.x + 0.5, y: n.y + 0.8, z: n.z + 0.5, kind: n.kind, node: n });
     const done = n.amount <= 0;
     if (done) {
       n.users = 0;
       g.nodeDone(n, u);
+      if (n.kind === 'tree') {
+        // Stand back and watch it go; the logs are fetched once they lie still.
+        u.task = null;
+        u.path = null;
+        u.work = 0;
+        u.think = 1.7;
+        return;
+      }
     }
     if (done || u.carryN >= carryCap(u.carry)) {
       if (!done && n.users > 0) n.users--;
@@ -717,8 +864,8 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
   const H = w.terrain.h[t.col];
   const mat = w.terrain.topMaterial(x, z);
   const kind = DUG_RES[mat];
-  // The basket holds one kind of thing, and only so much of it.
-  if (u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind))) {
+  // The basket holds one kind of thing, and only so much of it. (Soil goes in no basket: it is just thrown aside.)
+  if (kind && u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind))) {
     releaseTask(g, u);
     u.think = 0;
     return;
@@ -737,7 +884,7 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   t.timer += dt;
@@ -753,17 +900,18 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
     u.think = 0.2;
     return;
   }
+  const depth = w.terrain.depthOf(x, H - 1, z);
   const got = w.dig(x, z);
   const left = Math.max(0, w.digMark[t.col] - 1);
   w.setDig(x, z, left);
   if (left > 0) w.digClaim[t.col] = u.id;
+  let n = 0;
   if (got >= 0) {
-    u.carry = DUG_RES[got];
-    u.spoil = true;
-    u.carryN++;
+    const res = DUG_RES[got];
+    if (res) load(g, u, res, (n = yieldOf(g, x, H - 1, z, depth)), true);
     g.stats.dug++;
   }
-  w.ev({ t: 'dug', x: x + 0.5, y: H - 0.5, z: z + 0.5, n: got });
+  w.ev({ t: 'dug', x: x + 0.5, y: H - 0.5, z: z + 0.5, n: got, a: n });
   if (!w.digMark[t.col]) {
     releaseTask(g, u);
     u.think = 0;
@@ -785,7 +933,7 @@ function tickHaul(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   }
   const x = p ? p.x : b!.x, y = p ? p.y : b!.y, z = p ? p.z : b!.z;
   if (!u.path && !u.seg) {
-    if (beside(u, x, z, y)) {
+    if (p ? beside(u, x, z, y) : besideBlock(u, b!)) {
       const want = carryCap(kind) - u.carryN;
       const got = p ? w.takeLoose(p, want) : g.takeOut(b!, kind, want);
       releaseTask(g, u);
@@ -799,7 +947,7 @@ function tickHaul(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
       u.think = 0;
       return;
     }
-    const goals = g.nav.besideColumn(x, z, y, p !== undefined);
+    const goals = p ? g.nav.besideColumn(x, z, y, true) : g.nav.besideBlock(b!);
     if (!goTo(g, u, goals)) {
       if (p) p.badUntil = g.time + 10;
       else b!.badUntil = g.time + 10;
@@ -808,7 +956,60 @@ function tickHaul(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
       return;
     }
   }
-  walk(g.nav, u, dt);
+  walk(g.nav, u, dt, g.laneFn);
+}
+
+/** Walk to something that lies where it fell, lift it, and carry it to a store. */
+function tickCollect(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'collect' }>, dt: number): void {
+  const d = g.phys.piece(t.piece);
+  const kind = d ? d.res : null;
+  if (!d || !d.keep || !kind || d.wet || (u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind)))) {
+    releaseTask(g, u);
+    u.think = 0;
+    if (u.carryN > 0) u.task = { t: 'deposit' };
+    return;
+  }
+  if (!u.path && !u.seg) {
+    g.phys.read(d, TP, TQ);
+    const dx = TP.x - u.x, dz = TP.z - u.z, dy = TP.y - u.y;
+    if (dx * dx + dz * dz <= 1.75 * 1.75 && dy > -1.6 && dy < 2.3) {
+      // Within arm's reach: up it comes.
+      t.timer += dt;
+      u.work += dt;
+      faceTo(u, TP.x, TP.z, dt);
+      if (t.timer < 0.55) return;
+      g.phys.take(d);
+      u.carry = kind;
+      u.carryN++;
+      u.spoil = false;
+      g.stats.salvaged++;
+      g.world.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y + 1.0, z: u.z, n: 1, kind });
+      // With a hand still free, on to the next one of the kind; else home with it.
+      u.task = null;
+      u.work = 0;
+      u.think = 0;
+      return;
+    }
+    t.timer = 0;
+    const px = Math.min(MAP - 1, Math.max(0, Math.floor(TP.x)));
+    const pz = Math.min(MAP - 1, Math.max(0, Math.floor(TP.z)));
+    const py = Math.max(1, Math.floor(TP.y + 0.1));
+    // First to the nearest cell beside it; if that turns out not to be near enough, right up to it.
+    let goals = g.nav.besideColumn(px, pz, py, true);
+    if (t.tries > 0) {
+      const own = goals.filter((c) => cellX(c) === px && cellZ(c) === pz);
+      if (own.length) goals = own;
+    }
+    if (t.tries >= 3 || goals.length === 0 || !goTo(g, u, goals)) {
+      d.badUntil = g.time + 12;
+      releaseTask(g, u);
+      u.think = 0.3;
+      if (u.carryN > 0) u.task = { t: 'deposit' };
+      return;
+    }
+    t.tries++;
+  }
+  walk(g.nav, u, dt, g.laneFn);
 }
 
 function tickDemolish(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'demolish' }>, dt: number): void {
@@ -826,22 +1027,22 @@ function tickDemolish(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { 
         t.timer = 0;
         return;
       }
-      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z))) {
+      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, sizeOf(b.type)))) {
         b.badUntil = g.time + 7;
         releaseTask(g, u);
         u.think = 0.3;
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   t.timer += dt;
   u.work += dt;
-  faceTo(u, b.x + 0.5, b.z + 0.5, dt);
+  faceTo(u, b.x + sizeOf(b.type) * 0.5, b.z + sizeOf(b.type) * 0.5, dt);
   if (t.timer < 0.55) return;
   g.refund(BLOCKS[b.type].cost, b.x, b.z);
-  w.ev({ t: 'salvage', x: b.x + 0.5, y: b.y + 0.5, z: b.z + 0.5, n: b.type });
+  w.ev({ t: 'salvage', x: b.x + sizeOf(b.type) * 0.5, y: b.y + 0.5, z: b.z + sizeOf(b.type) * 0.5, n: b.type });
   w.removeBlock(b, 'vanish');
   u.task = null;
   u.work = 0;
@@ -872,7 +1073,7 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   if (!g.canCraft(b.type)) {
@@ -913,7 +1114,7 @@ function inBoreReach(u: Unit, x: number, y: number, z: number): boolean {
   return dy >= -1 && dy <= 2;
 }
 
-/** Dig one marked cell out of the inside of the ground. What comes out goes into the basket, as with any digging. */
+/** Mine one marked cell out of the inside of the ground. What comes out goes into the basket, as with any digging. */
 function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'bore' }>, dt: number): void {
   const w = g.world;
   const cell = t.cell;
@@ -926,7 +1127,7 @@ function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   }
   const mat = w.terrain.materialAt(x, z, y);
   const kind = DUG_RES[mat];
-  if (u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind))) {
+  if (kind && u.carryN > 0 && (u.carry !== kind || u.carryN >= carryCap(kind))) {
     releaseTask(g, u);
     u.think = 0;
     return;
@@ -945,7 +1146,7 @@ function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
         return;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
   t.timer += dt;
@@ -953,14 +1154,15 @@ function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   faceTo(u, x + 0.5, z + 0.5, dt);
   // Working rock out from under a roof is slower than digging it from above.
   if (t.timer < DIG_TIME[mat] * 1.2) return;
+  const depth = w.terrain.depthOf(x, y, z);
   const got = w.bore(cell);
+  let n = 0;
   if (got >= 0) {
-    u.carry = DUG_RES[got];
-    u.spoil = true;
-    u.carryN++;
+    const res = DUG_RES[got];
+    if (res) load(g, u, res, (n = yieldOf(g, x, y, z, depth)), true);
     g.stats.dug++;
   }
-  w.ev({ t: 'dug', x: x + 0.5, y: y + 0.5, z: z + 0.5, n: got });
+  w.ev({ t: 'dug', x: x + 0.5, y: y + 0.5, z: z + 0.5, n: got, a: n });
   releaseTask(g, u);
   u.think = 0;
 }
@@ -991,7 +1193,7 @@ function tickGoto(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
       t.cell = near;
     }
   }
-  const r = walk(g.nav, u, dt);
+  const r = walk(g.nav, u, dt, g.laneFn);
   if (r !== ARRIVED) return;
   if (u.cell !== t.cell) return; // path was cut short; try again next tick
   u.idle = t.shelter;
@@ -1073,7 +1275,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     const dy = tgt.y - u.y;
     if (archer) {
       if (u.seg) {
-        walk(g.nav, u, dt);
+        walk(g.nav, u, dt, g.laneFn);
         return;
       }
       faceTo(u, tgt.x, tgt.z, dt);
@@ -1092,7 +1294,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     const reach = 1.25 + UNITS[tgt.kind].radius;
     if (flat <= reach && Math.abs(dy) <= 1.4) {
       if (u.seg) {
-        walk(g.nav, u, dt);
+        walk(g.nav, u, dt, g.laneFn);
         return;
       }
       u.path = null;
@@ -1115,7 +1317,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
         u.think = 0.8;
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
     return;
   }
 
@@ -1149,7 +1351,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
         }
       }
     }
-    walk(g.nav, u, dt);
+    walk(g.nav, u, dt, g.laneFn);
   } else u.idle = true;
 }
 
@@ -1186,7 +1388,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
   if (g.sheltering) {
     if (!t || t.t !== 'goto' || !t.shelter) {
       if (u.seg) {
-        walk(g.nav, u, dt);
+        walk(g.nav, u, dt, g.laneFn);
         return;
       }
       releaseTask(g, u);
@@ -1202,7 +1404,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
 
   if (!t) {
     if (u.seg) {
-      walk(g.nav, u, dt);
+      walk(g.nav, u, dt, g.laneFn);
       return;
     }
     u.think -= dt;
@@ -1243,6 +1445,9 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       break;
     case 'haul':
       tickHaul(g, u, t, dt);
+      break;
+    case 'collect':
+      tickCollect(g, u, t, dt);
       break;
     case 'deposit':
       if (!haulHome(g, u, dt)) u.task = null;

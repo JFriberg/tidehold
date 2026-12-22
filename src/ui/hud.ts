@@ -1,4 +1,4 @@
-import { ALL_RES, BLOCKS, BT, BUILD_GROUPS, BUILD_GROUP_NAME, FINAL_NIGHT, KIT_COST, NIGHT_LEN, RES_NAME, ROLES, costText, type ResKind, type Role } from '../sim/config';
+import { ALL_RES, BLOCKS, BT, BUILD_GROUPS, BUILD_GROUP_NAME, FINAL_NIGHT, KIT_COST, NIGHT_LEN, RES_NAME, ROLES, costText, type ResKind, type Role, YIELD } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { Ev } from '../sim/world';
 import type { Unit } from '../sim/units';
@@ -125,7 +125,8 @@ export class Hud {
     this.notes.textContent = '';
     for (const k of Object.values(this.resEl)) k.last = -1;
     this.lastSel = '';
-    this.lastRaid = '';
+    // (Forgotten, not just emptied: the line on screen may still say what the last game left there.)
+    this.lastRaid = '?';
     this.lastClock = '';
     $<HTMLInputElement>('chk-shelter').checked = game.autoShelter;
     $<HTMLInputElement>('chk-rebuild').checked = game.autoRebuild;
@@ -214,13 +215,13 @@ export class Hud {
     bar.appendChild(this.pieces);
     this.shownGroup = -1;
     sep();
-    add('dig', 'i-dig', 'Dig', 'G', 'Dig|Lower the ground one level at a time: quarries, ditches, level building ground. What comes out is what the ground is made of: earth from soil, stone from rock, ore and brimstone from the lodes in it. The crew always leaves itself a way out.', { kind: 'dig' });
-    add('tunnel', 'i-tunnel', 'Tunnel', 'U', 'Tunnel|Bore a passage through the ground: point at a bank or a pit wall and drag into it, or drag across open ground to cut a way down. What comes out is what the ground is made of, and the lodes lie deep. R / F slope it.', { kind: 'tunnel' });
+    add('dig', 'i-dig', 'Dig', 'G', `Dig|Lower the ground one level at a time: quarries, ditches, level building ground. Soil gives nothing. Every cell of rock gives ${YIELD.min} to ${YIELD.max} gravel, and one more for every ${YIELD.per} levels down; rock with ore or brimstone in it gives that instead. The crew always leaves itself a way out.`, { kind: 'dig' });
+    add('mine', 'i-tunnel', 'Mine', 'U', 'Mine|Go into the ground for what is in it. Point at a bank or a pit wall and drag into it for a drift, or drag across open ground to cut a way down; R / F slope it. Shift-drag from a wall opens a gallery. The deeper a cell lies, the more it gives, and the lodes lie in clusters down there.', { kind: 'mine' });
     const earth = BLOCKS[BT.Earth];
-    add(`b${BT.Earth}`, 'i-fill', 'Fill', 'T', `Fill|${earth.desc} Drag over the ground; drag again to go higher.|${costText(earth.cost)} a cell`, { kind: 'build', type: BT.Earth });
-    add('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and tunnel marks, or mark built blocks to be salvaged by builders (you get the material back).', { kind: 'erase' });
+    add(`b${BT.Earth}`, 'i-fill', 'Fill', 'T', `Fill|${earth.desc} Drag over the ground; drag again to go higher.|Costs nothing`, { kind: 'build', type: BT.Earth });
+    add('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and mine marks, or mark built blocks to be salvaged by builders (you get the material back).', { kind: 'erase' });
     sep();
-    bar.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Cut the view open at a level, leaving out everything above it, to see into tunnels and pits. The , and . keys move the cut down and up.', () => this.controls.toggleCut()));
+    bar.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Cut the view open at a level, leaving out everything above it, to see into mines and pits. The , and . keys move the cut down and up.', () => this.controls.toggleCut()));
   }
 
   /** Fill in the pieces of the toolbar group that is open. */
@@ -486,12 +487,19 @@ export class Hud {
     if (!t) return g.sheltering ? 'Sheltering' : 'Looking for work';
     switch (t.t) {
       case 'build': {
-        const earth = g.world.blocks[t.bp]?.type === BT.Earth;
-        return t.phase === 0 ? (earth ? 'Fetching earth' : 'Fetching material') : earth ? 'Tipping earth' : 'Building';
+        const bp = g.world.blocks[t.bp];
+        // A lamp on its way to another place is fetched and carried, not built.
+        if (bp?.from || u.kit !== BT.None) return u.kit !== BT.None ? 'Carrying a lamp to its new place' : 'Fetching a lamp to move it';
+        const earth = bp?.type === BT.Earth;
+        return earth ? 'Shovelling earth in' : t.phase === 0 ? 'Fetching material' : 'Building';
       }
       case 'gather': {
         const k = g.world.nodes[t.node]?.kind;
-        return k === 'tree' ? 'Felling a tree' : k === 'flax' ? 'Cutting flax' : k === 'ore' ? 'Mining ore' : k === 'brim' ? 'Mining brimstone' : 'Quarrying stone';
+        return k === 'tree' ? 'Felling a tree' : k === 'flax' ? 'Cutting flax' : k === 'ore' ? 'Mining ore' : k === 'brim' ? 'Mining brimstone' : 'Breaking a boulder into gravel';
+      }
+      case 'collect': {
+        const piece = g.phys.piece(t.piece);
+        return piece?.res === 'logs' ? 'Fetching a log' : 'Fetching a fallen block';
       }
       case 'deposit':
         return 'Carrying a load home';
@@ -500,7 +508,7 @@ export class Hud {
       case 'dig':
         return 'Digging';
       case 'bore':
-        return 'Tunnelling';
+        return 'Mining';
       case 'demolish':
         return 'Taking a block down';
       case 'craft': {
@@ -621,7 +629,7 @@ export class Hud {
         if (short) txt = `need ${want}`;
       }
       // Nowhere left to put more of it: the gatherers of it have stopped.
-      if (!txt && v > 0 && k !== 'earth' && g.roomFor(k) <= 0) txt = 'full';
+      if (!txt && v > 0 && g.roomFor(k) <= 0) txt = 'full';
       // What lies on the ground waiting for room is not counted above: a dotted tag says how much there is.
       const lying = g.looseTotal(k);
       if (!short && lying > 0) txt = `+${lying}`;

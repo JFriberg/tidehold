@@ -3,6 +3,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
 import { BLOCKS, BT, FINAL_NIGHT, MAP, ROLES, SEA, TICK, colOf, idx, type Role } from '../src/sim/config';
+import * as CONFIG from '../src/sim/config';
 import type { PlanCell } from '../src/sim/world';
 
 declare const process: { exit(code: number): never; argv: string[] };
@@ -146,6 +147,7 @@ let douseDay = 0;
 
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
+  const bumped = { day: 0, night: 0, up: 0, who: new Map<string, number>() };
   if (extraBrim > 0) g.grant('brim', extraBrim);
   const douse = (): void => {
     if (douseDay > 0 && g.day >= douseDay) for (const c of g.world.cairns) if (c.foe) g.lightCairn(c);
@@ -308,6 +310,17 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
   const maxT = (FINAL_NIGHT + 1) * 340;
   while (g.state === 'playing' && g.time < maxT) {
     g.update(TICK);
+    // Where and when the crew ran into each other.
+    for (const e of g.world.events) {
+      if (e.t !== 'bump' || e.x === undefined || e.y === undefined || e.z === undefined) continue;
+      if (g.night) bumped.night++;
+      else bumped.day++;
+      const ex = e.x, ez = e.z;
+      if (e.y - 0.6 > g.terrain.h[colOf(Math.floor(ex), Math.floor(ez))] + 0.5) bumped.up++;
+      const two = g.units.filter((u) => u.alive && u.team === 0 && u.rag && Math.hypot(u.x - ex, u.z - ez) < 1.3).slice(0, 2);
+      const key = two.map((u) => u.role.slice(0, 2)).sort().join('+');
+      bumped.who.set(key, (bumped.who.get(key) ?? 0) + 1);
+    }
     drain(g);
     // A look round every half minute of daylight: has enough come in for the next machine?
     if (!g.night && !g.warned && g.time - lastLook > 30) {
@@ -357,7 +370,11 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     const line = logs.map((l) => `n${l.night}: ${l.machines < 0 ? 'LOST' : `hp ${l.beacon}`} crew ${l.crew} k${l.kills} l${l.lost} f${l.fighters}${l.machines > 0 ? ` m${l.machines}` : ''}${l.res ? ` r${l.res}` : ''}${l.bp ? ` bp${l.bp}` : ''}`).join(' | ');
     const res = g.state === 'lost' ? `lost on night ${g.day}` : g.day > FINAL_NIGHT || g.state === 'won' ? 'WON' : 'ran out of time';
     console.log(`  ${policy.padEnd(9)} ${res.padEnd(18)} ${line}`);
-    if (policy === 'fortress') console.log(`            ballistas ${machines}, lamps ${wards}, kegs ${kegs}, brimglass cast ${g.stats.glass}; dug ${g.stats.dug}, crafted ${g.stats.crafted}; left: logs ${g.res.logs}, ore ${g.res.ore}, flax ${g.res.flax}, earth ${g.res.earth}`);
+    if (policy === 'fortress') console.log(`            ballistas ${machines}, lamps ${wards}, kegs ${kegs}, brimglass cast ${g.stats.glass}; dug ${g.stats.dug}, crafted ${g.stats.crafted}; left: logs ${g.res.logs}, ore ${g.res.ore}, flax ${g.res.flax}, gravel ${g.res.gravel}; stone set ${g.stats.set}, trees felled ${g.stats.felled}, bumps ${g.stats.bumps} (${g.stats.shoves} times someone went on regardless), falls ${g.stats.falls}, salvaged ${g.stats.salvaged}`);
+    if (policy === 'fortress' && bumped.day + bumped.night > 0) {
+      const who = [...bumped.who].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([k, n]) => `${k || '?'} ${n}`).join(', ');
+      console.log(`            ran into each other: ${bumped.day} by day, ${bumped.night} at night; ${bumped.up} of them up on masonry or stairs; by trade: ${who}`);
+    }
   }
   g.phys.dispose();
   return logs;
@@ -376,6 +393,18 @@ async function main(): Promise<void> {
   if (brim) extraBrim = Number(brim.slice(5)) || 0;
   const douseArg = raw.find((a) => a.startsWith('douse='));
   if (douseArg) douseDay = Number(douseArg.slice(6)) || 0;
+  // For trying a number out: npm run balance -- fortress 7 set=BALLISTA.cd:9.6,BUMP.dist:0
+  const setArg = raw.find((a) => a.startsWith('set='));
+  if (setArg) {
+    for (const one of setArg.slice(4).split(',')) {
+      const [name, value] = one.split(':');
+      const [table, key] = name.split('.');
+      const t = (CONFIG as unknown as Record<string, Record<string, unknown> | undefined>)[table];
+      if (!t || typeof t[key] !== 'number' || !Number.isFinite(Number(value))) throw new Error(`set=: there is no number called ${name}`);
+      t[key] = Number(value);
+    }
+    console.log(`with ${setArg.slice(4)}`);
+  }
   const args = raw.map(Number).filter((n) => Number.isFinite(n) && n > 0);
   const seeds = args.length ? args : [7, 11907, 71934];
   for (const seed of seeds) {

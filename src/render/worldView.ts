@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, CAMP_CAP, F_STRUCT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, PILE_CAP, SEA, type ResKind, cellX, cellY, cellZ } from '../sim/config';
+import { BT, BLOCKS, CAMP_CAP, F_STRUCT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
 import { PK_ARROW, PK_BOLT, PK_SPARK } from '../sim/game';
-import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_TREE } from '../sim/physics';
+import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG } from '../sim/physics';
 import { hash2 } from '../sim/rng';
 import type { Cairn, Ev } from '../sim/world';
 import { cornerBlock, gateFrame, gateLeaf, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
-import { GOODS, fillLevel, goods, looseGoods, looseLevel, pileKerb } from '../art/goods';
+import { GOODS, fillLevel, goods, logPiece, looseGoods, looseLevel, pileGoods, pileKerb, pileLevel } from '../art/goods';
 import { artMaterial, modelMaterial } from '../art/kit';
 import { beaconObject, cairnObject, deviceObject } from '../art/machines';
 import { arrow, brimCrystals, flaxPlant, oreLumps, oreRock, pebbles, pine, rock, rowan, shotStone, sparkMote, tarBall, tuft, vent } from '../art/nature';
@@ -83,7 +83,7 @@ const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
 const STONE_BUILT = new Set<number>([BT.Stone, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
 /** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
 const KERB: Record<ResKind, number> = {
-  logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, earth: 0x86694b,
+  logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, gravel: 0x8d857a,
 };
 /** Lamps with no front: each is turned a little, so a row of them is not a row of copies. */
 const TURNED = new Set<number>([BT.Keg, BT.Spikes, BT.Brazier, BT.Ward, BT.Relay, BT.Spark, BT.Mend, BT.Kindler]);
@@ -93,6 +93,24 @@ const DX4 = [1, 0, -1, 0];
 const DZ4 = [0, 1, 0, -1];
 const PLAN_BLUE = new THREE.Color(0.5, 0.78, 1.0);
 const QUARTER = Math.PI / 2;
+/** How high above its foot a lamp's light sits: where its thread of light starts and ends. */
+const LAMP_LIFT: Partial<Record<BT, number>> = { [BT.Relay]: 1.66, [BT.Ward]: 1.25, [BT.Spark]: 0.8, [BT.Mend]: 0.75, [BT.Kindler]: 0.8 };
+/** A stockpile is turned by quarters; its kerb and what lies on it turn with it. */
+const pileTurn = (seed: number): number => (Math.floor(seed * 64) & 3) * QUARTER;
+
+/** One thread of light, from where it comes to where it goes; a mote runs along it that way. */
+interface Thread {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  arc: number;
+  len: number;
+  /** 0: light passed on; 1: a lamp on its way to another place. */
+  kind: number;
+}
 
 export interface GhostCell {
   x: number;
@@ -124,7 +142,8 @@ const treeKind = (seed: number): number => {
   const t = (seed * 7.3) % 1;
   return t < 0.4 ? 0 : t < 0.75 ? 1 : 2;
 };
-const treeSize = (seed: number): number => 0.85 + seed * 0.35;
+// (Not far from one size: every one of them comes down as the same three logs.)
+const treeSize = (seed: number): number => 0.9 + seed * 0.2;
 /** The wind is from the south-west, and every tree leans away from it, give or take. */
 const treeTurn = (seed: number): number => 0.6 + (((seed * 13.7) % 1) - 0.5) * 0.9;
 
@@ -172,7 +191,8 @@ export class WorldView {
   private looseDirty = true;
   private readonly devices = new Map<number, THREE.Group>();
   private readonly trees: Pool[];
-  private readonly fallen: Pool[];
+  /** Logs lying about: each one a body of its own. */
+  private readonly logs: Pool;
   private readonly rocks: Pool[];
   private readonly ores: Pool;
   private readonly vents: Pool;
@@ -193,6 +213,8 @@ export class WorldView {
   private readonly spans: Pool[];
   private readonly rails: Pool;
   private readonly heaps = new Map<string, Pool>();
+  /** What lies on the stockpiles: one model for each material at each of its levels, made when first needed. */
+  private readonly piles = new Map<string, Pool>();
   private readonly heapMat = artMaterial();
   private storesDirty = true;
   private storeCheck = 0;
@@ -203,6 +225,15 @@ export class WorldView {
     new THREE.LineBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.85, depthTest: false, fog: false }),
   );
   private reachVersion = -1;
+  /** Light on its way from lamp to lamp. */
+  private readonly threads = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, fog: false }),
+  );
+  private readonly threadRuns: Thread[] = [];
+  private readonly pulses: Pool;
+  private threadSig = '';
+  private linksAll = false;
   private readonly ghost: Pool;
   private readonly ghostStairs: Pool;
   private readonly beacon: THREE.Group;
@@ -234,7 +265,9 @@ export class WorldView {
   constructor(private readonly game: Game) {
     const g = this.group;
     const art = artMaterial();
-    const windy = modelMaterial({ wind: 0.016 });
+    // Tall trees: the sway grows with the square of the height, so a little goes a long way.
+    // Trees stand tall enough to hide the ground: from a little way up they give way round the cursor.
+    const windy = modelMaterial({ wind: 0.004, peek: 2.3 });
     const grassy = modelMaterial({ wind: 0.5 });
     const reedy = modelMaterial({ wind: 0.14, side: THREE.DoubleSide });
     this.stone = [stoneBlock(0), stoneBlock(1), stoneBlock(2), stoneBroken(1), stoneBroken(2)].map((geo, i) => new Pool(geo, art, i < 3 ? 512 : 64, g));
@@ -264,7 +297,7 @@ export class WorldView {
     for (const pool of [this.bpCorner, this.bpPillar, ...this.bpWinder]) pool.mesh.renderOrder = 6;
     const treeGeo = [pine(0), pine(1), rowan()];
     this.trees = treeGeo.map((geo) => new Pool(geo, windy, 256, g));
-    this.fallen = treeGeo.map((geo) => new Pool(geo, art, 8, g));
+    this.logs = new Pool(logPiece(), art, 64, g);
     this.rocks = [rock(0), rock(1), rock(2)].map((geo) => new Pool(geo, art, 64, g));
     this.ores = new Pool(oreRock(), art, 64, g);
     this.vents = new Pool(vent(), art, 16, g);
@@ -284,6 +317,12 @@ export class WorldView {
     this.shafts = new Pool(arrow(), art, 128, g, false);
     this.tars = new Pool(tarBall(), art, 32, g, false);
     this.motes = new Pool(sparkMote(), art, 32, g, false);
+    // (Dimmer than what a spark ward throws: these are many, and seen by day.)
+    this.pulses = new Pool(sparkMote(1.25), art, 64, g, false);
+    this.threads.frustumCulled = false;
+    this.threads.renderOrder = 4;
+    this.threads.visible = false;
+    g.add(this.threads);
     this.digs = new Pool(
       new THREE.PlaneGeometry(1, 1).rotateX(-QUARTER),
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
@@ -401,19 +440,31 @@ export class WorldView {
     this.kerbs.begin();
     for (const b of w.blocks) {
       if (!b || b.type !== BT.Depot || !b.want) continue;
-      m.makeTranslation(b.x + 0.5, b.y, b.z + 0.5);
+      m.compose(this.p.set(b.x + 1, b.y, b.z + 1), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
       this.c.setHex(KERB[b.want]);
       if (!b.built) this.c.lerp(PLAN_BLUE, 0.35);
       this.kerbs.push(m, this.c);
       sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
     }
     this.kerbs.end();
+    // What lies on each stockpile: piece for piece where it can be counted.
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
-      const level = fillLevel(b.stock, PILE_CAP);
+      const level = pileLevel(b.store, b.stock);
       sig += `${id}:${b.store}${level};`;
-      put(b.store, level, b.x + 0.5, b.y + 0.085, b.z + 0.5, (Math.floor(b.seed * 64) & 3) * QUARTER, 1);
+      const key = `${b.store}${level}`;
+      let pool = this.piles.get(key);
+      if (!pool) {
+        pool = new Pool(pileGoods(b.store, level), this.heapMat, 4, this.group);
+        this.piles.set(key, pool);
+      }
+      if (!used.has(pool)) {
+        used.add(pool);
+        pool.begin();
+      }
+      m.compose(this.p.set(b.x + 1, b.y, b.z + 1), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+      pool.push(m, WHITE);
     }
     // The camp: small heaps in a ring round the beacon's foot, the door side left clear.
     const bc = w.beacon;
@@ -430,7 +481,7 @@ export class WorldView {
       sig += `c${kind}${level};`;
       put(kind, level, x, h, z, a + 1.1, 0.66);
     });
-    for (const pool of this.heaps.values()) {
+    for (const pool of [...this.heaps.values(), ...this.piles.values()]) {
       if (!used.has(pool)) pool.begin();
       pool.end();
     }
@@ -446,7 +497,7 @@ export class WorldView {
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
-      sig += `${id}:${b.store}${fillLevel(b.stock, PILE_CAP)};`;
+      sig += `${id}:${b.store}${pileLevel(b.store, b.stock)};`;
     }
     const bc = w.beacon;
     const cx = bc.x + 1, cz = bc.z + 1;
@@ -464,6 +515,8 @@ export class WorldView {
 
   /** Show (or hide) how far the light reaches: a ring round the beacon, every lit relay and every lit cairn. */
   showReach(on: boolean): void {
+    // While a lamp is being placed every thread of light is shown, not only those through a relay.
+    this.linksAll = on;
     if (on === this.reach.visible && (!on || this.reachVersion === this.game.world.lightVersion)) return;
     this.reach.visible = on;
     if (!on) return;
@@ -478,7 +531,7 @@ export class WorldView {
         const a = (i / steps) * Math.PI * 2;
         const x = l.x + Math.cos(a) * l.r, z = l.z + Math.sin(a) * l.r;
         const cxl = Math.min(MAP - 1, Math.max(0, Math.floor(x))), czl = Math.min(MAP - 1, Math.max(0, Math.floor(z)));
-        const y = Math.max(t.h[czl * MAP + cxl], SEA) + 0.25;
+        const y = (t.wet(czl * MAP + cxl) ? SEA : t.h[czl * MAP + cxl]) + 0.25;
         if (i > 0) pts.push(px, py, pz, x, y, z);
         px = x;
         py = y;
@@ -490,14 +543,107 @@ export class WorldView {
     this.reach.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   }
 
+  /**
+   * Light on its way. A relay shows where it takes its light from and every lamp it passes it on to:
+   * a thread from source to lamp, and a mote that runs along it the way the light goes. While a
+   * lamp is being placed, the threads of every lamp are shown. A lamp that is to be carried to
+   * another place has a thread of another colour to where it is going.
+   */
+  private rebuildThreads(): void {
+    const w = this.game.world;
+    const lights = w.lightSources();
+    const pos: number[] = [];
+    const col: number[] = [];
+    const runs = this.threadRuns;
+    runs.length = 0;
+    const add = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, kind: number): void => {
+      const dx = bx - ax, dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.2) return;
+      const arc = Math.min(1.3, 0.3 + len * 0.07);
+      // Two thin ribbons crossed, one lying and one on edge: seen from above and from the side.
+      const half = 0.05;
+      const nx = (-dz / len) * half, nz = (dx / len) * half;
+      const steps = Math.max(5, Math.min(18, Math.round(len * 1.3)));
+      const r = kind ? 0.52 : 1.0, g = kind ? 0.8 : 0.9, b = kind ? 1.0 : 0.6;
+      let px = ax, py = ay, pz = az;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        // A lamp on its way is shown as a broken line: every other piece is left out.
+        const x = ax + dx * t, z = az + dz * t, y = ay + (by - ay) * t + Math.sin(t * Math.PI) * arc;
+        if (!kind || i % 2) {
+          pos.push(px - nx, py, pz - nz, px + nx, py, pz + nz, x + nx, y, z + nz, px - nx, py, pz - nz, x + nx, y, z + nz, x - nx, y, z - nz);
+          pos.push(px, py - half, pz, px, py + half, pz, x, y + half, z, px, py - half, pz, x, y + half, z, x, y - half, z);
+          for (let k = 0; k < 12; k++) col.push(r, g, b);
+        }
+        px = x;
+        py = y;
+        pz = z;
+      }
+      runs.push({ ax, ay, az, bx, by, bz, arc, len, kind });
+    };
+    for (const l of w.links) {
+      const src = lights[l.from];
+      const to = w.blocks[l.to];
+      if (!src || !to) continue;
+      // Kind 2 is a relay: its threads are always shown, the others only while a lamp is being placed.
+      if (!this.linksAll && src.kind !== 2 && to.type !== BT.Relay) continue;
+      const sy = src.y + (src.kind === 0 ? 4.8 : src.kind === 1 ? 1.5 : 1.66);
+      add(src.x, sy, src.z, to.x + 0.5, to.y + (LAMP_LIFT[to.type] ?? 0.8), to.z + 0.5, 0);
+    }
+    for (const id of w.blueprints) {
+      const b = w.blocks[id];
+      if (!b || !b.from) continue;
+      const old = w.blocks[b.from];
+      if (old) add(old.x + 0.5, old.y + 0.5, old.z + 0.5, b.x + 0.5, b.y + 0.5, b.z + 0.5, 1);
+    }
+    const geo = this.threads.geometry;
+    geo.dispose();
+    const next = new THREE.BufferGeometry();
+    next.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    next.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    this.threads.geometry = next;
+    this.threads.visible = pos.length > 0;
+  }
+
+  private updateThreads(time: number, dark: number): void {
+    const w = this.game.world;
+    const sig = `${w.lightVersion}:${w.costVersion}:${w.blueprints.size}:${this.linksAll ? 1 : 0}`;
+    if (sig !== this.threadSig) {
+      this.threadSig = sig;
+      this.rebuildThreads();
+    }
+    (this.threads.material as THREE.MeshBasicMaterial).opacity = 0.34 + 0.3 * dark;
+    const m = this.m;
+    this.pulses.begin();
+    for (const run of this.threadRuns) {
+      // One mote for every few cells of thread, all moving from the source to the lamp.
+      const count = Math.max(1, Math.round(run.len / 5));
+      const speed = (run.kind ? 1.6 : 3.2) / run.len;
+      for (let i = 0; i < count; i++) {
+        const t = (time * speed + i / count) % 1;
+        const x = run.ax + (run.bx - run.ax) * t, z = run.az + (run.bz - run.az) * t;
+        const y = run.ay + (run.by - run.ay) * t + Math.sin(t * Math.PI) * run.arc;
+        // Faint where it sets out and where it arrives.
+        const size = (run.kind ? 0.07 : 0.095) * Math.min(1, Math.sin(t * Math.PI) * 2.2 + 0.25);
+        this.v.set(run.bx - run.ax, (run.by - run.ay) + Math.cos(t * Math.PI) * Math.PI * run.arc, run.bz - run.az).normalize();
+        m.compose(this.p.set(x, y, z), this.q.setFromUnitVectors(Z_AXIS, this.v), this.s.setScalar(size));
+        this.pulses.push(m);
+      }
+    }
+    this.pulses.end();
+  }
+
   private addDevice(id: number): void {
     const b = this.game.world.blocks[id];
     // Stairs are many and alike: they are drawn with the blocks, not one object each.
     if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.Winder) return;
     const o = deviceObject(b.type);
-    o.position.set(b.x + 0.5, b.y, b.z + 0.5);
+    // A stockpile stands on two cells by two: its model's origin is the middle of them.
+    const half = sizeOf(b.type) / 2;
+    o.position.set(b.x + half, b.y, b.z + half);
     if (TURNED.has(b.type)) o.rotation.y = b.seed * Math.PI * 2;
-    else if (SQUARED.has(b.type)) o.rotation.y = (Math.floor(b.seed * 64) & 3) * QUARTER;
+    else if (SQUARED.has(b.type)) o.rotation.y = pileTurn(b.seed);
     this.group.add(o);
     this.devices.set(id, o);
   }
@@ -694,10 +840,19 @@ export class WorldView {
       }
       // Earth to be tipped in fills its cell, like a block; a device is smaller than its cell.
       const dev = !(BLOCKS[b.type].flags & F_STRUCT) && b.type !== BT.Earth;
-      m.makeScale(dev ? 0.8 : 0.94, dev ? 0.7 : 0.94, dev ? 0.8 : 0.94);
-      m.setPosition(b.x + 0.5, b.y + (dev ? 0.36 : 0.5), b.z + 0.5);
+      const n = sizeOf(b.type);
+      if (n > 1) {
+        // A stockpile to be: the whole cube it will keep for itself.
+        m.makeScale(n * 0.95, n * 0.95, n * 0.95);
+        m.setPosition(b.x + n / 2, b.y + n * 0.48, b.z + n / 2);
+      } else {
+        m.makeScale(dev ? 0.8 : 0.94, dev ? 0.7 : 0.94, dev ? 0.8 : 0.94);
+        m.setPosition(b.x + 0.5, b.y + (dev ? 0.36 : 0.5), b.z + 0.5);
+      }
       if (bad) c.setRGB(1.0, 0.42, 0.34);
       else if (b.type === BT.Earth) c.copy(PAL.dirt).lerp(PLAN_BLUE, 0.3);
+      // Where a lamp is to be carried to: the colour of its light, not of something to be built.
+      else if (b.from) c.setRGB(1.0, 0.88, 0.52);
       else c.copy(STONE_BUILT.has(b.type) ? PAL.stone : PAL.wood).lerp(PLAN_BLUE, 0.5);
       this.bpPool.push(m, c);
     }
@@ -793,7 +948,7 @@ export class WorldView {
       for (let x = 1; x < MAP - 1; x++) {
         const col = z * MAP + x;
         const h = t.h[col];
-        if (h <= SEA) continue;
+        if (t.wet(col)) continue;
         if (x >= bc.x - 1 && x <= bc.x + 2 && z >= bc.z - 1 && z <= bc.z + 2) continue;
         const mat = t.mat[col];
         const r = hash2(x, z, t.seed + 91);
@@ -890,7 +1045,7 @@ export class WorldView {
     const tq = this.tq;
 
     // Loose bodies, straight from the physics world.
-    const loose = [this.debrisStone, this.debrisWood, this.shards, this.boulders, ...this.fallen];
+    const loose = [this.debrisStone, this.debrisWood, this.shards, this.boulders, this.logs];
     for (const pool of loose) pool.begin();
     for (const d of game.phys.debris) {
       game.phys.read(d, tp, tq);
@@ -910,11 +1065,12 @@ export class WorldView {
       } else if (d.kind === DK_BOULDER) {
         m.compose(p, q, s.setScalar(d.size * k));
         this.boulders.push(m);
-      } else if (d.kind === DK_TREE) {
-        const size = treeSize(d.seed) * k;
-        q.multiply(this.q2.setFromAxisAngle(Y_AXIS, treeTurn(d.seed)));
-        m.compose(p, q, s.set(size, size, size));
-        this.fallen[treeKind(d.seed)].push(m);
+      } else if (d.kind === DK_LOG) {
+        // Each is turned about its own length, so no two lie with the same knot up.
+        q.multiply(this.q2.setFromAxisAngle(Y_AXIS, d.seed * 6.283));
+        m.compose(p, q, s.set(k, k, k));
+        const tone = 0.9 + (d.seed % 1) * 0.2;
+        this.logs.push(m, c.setRGB(tone, tone, tone));
       }
     }
     for (const pool of loose) pool.end();
@@ -1133,6 +1289,8 @@ export class WorldView {
       const k = Math.max(0, f.t / (f.light.userData.life as number));
       f.light.intensity = (f.light.userData.i0 as number) * k * k;
     }
+
+    this.updateThreads(time, dark);
 
     // Where tonight's raid lands.
     const sites = game.landing;

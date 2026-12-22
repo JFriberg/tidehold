@@ -7,8 +7,9 @@ workers, gather resources, raise a castle block by block and defend it at night,
 world, characters, art, levels and music are its own.
 
 A handful of islanders keep a beacon burning on a rock in a cold sea. By day they fell trees,
-quarry the ground, work what they bring home into planks, rope and iron, and build whatever you
-draw. At night things walk out of the water and head for the light. Hold it for seven nights.
+dig and mine the ground, work what they bring home into planks, stone, rope and iron, and build
+whatever you draw. At night things walk out of the water and head for the light. Hold it for
+seven nights.
 
 Four skerries lie off the home island, each across a strait that has to be bridged, each with
 richer lodes and a cairn light. Some lights are only cold; those across the widest straits the
@@ -60,14 +61,18 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
   `F` swaps left for right. Stack them for a winding stair in a tower one cell wide.
 - **Bridge (`8`):** drag from the shore out over the water. Spans carry themselves six cells
   from their last support; a pier of stone or timber under the deck takes it further.
-- **Stockpile (Works `1`):** click or drag a row of pallets; `Shift`-drag lays a yard with
-  aisles. `R` / `F` choose what the pallets are kept for before you lay them. Later, click a
-  pallet (`Shift`-click for its whole yard) and pick from the ring.
-- **Ground:** `G` and drag marks ground to dig; `R` / `F` set how deep, up to eight levels at
-  once. `T` fills it back in with earth.
-- **Tunnel (`U`):** point at a bank or a pit wall and drag into it, or drag across open ground
-  to cut a way down. `R` / `F` slope it. `C` cuts the view open at a level so you can see
-  inside; `,` and `.` move the cut.
+- **Stockpile (Works `1`):** a stockpile stands on two cells by two. Click for one, drag for a
+  row, `Shift`-drag for a yard with aisles. `R` / `F` choose what they are kept for before you
+  lay them. Later, click one (`Shift`-click for its whole yard) and pick from the ring.
+- **Dig (`G`):** drag to mark ground to dig from the top; `R` / `F` set how deep, up to twelve
+  levels at once. `T` fills it back in, which costs nothing.
+- **Mine (`U`):** point at a bank or a pit wall and drag into it for a drift, or drag across open
+  ground to cut a way down; `R` / `F` slope it. `Shift`-drag from a wall opens a gallery, a
+  level room. Away from the shore a mine may go below the tide line, down to the bedrock. `C`
+  cuts the view open at a level so you can see inside; `,` and `.` move the cut.
+- **Move a lamp:** click a relay lamp or a ward, then click where it should stand. One of the
+  crew takes it up and carries it there; it costs nothing, and it works where it stands until
+  it is fetched.
 - **Crew:** the Crew panel moves hands between the eight trades. Guards need a blade, archers a
   bow. Click or box-select crew and right-click to send them, attack, gather, or work a workshop.
 - **View:** `W A S D` or arrows move, `Q` / `E` or right-drag turn, scroll zooms, `H` goes home.
@@ -80,27 +85,34 @@ What the island gives:
 
 | You want | It comes from | Who | Worked at |
 | --- | --- | --- | --- |
-| Planks | Trees, as logs | Woodcutter | Sawhorse: 1 log makes 2 planks |
-| Stone | The rock under the soil, and boulders | Quarrier | |
-| Earth | The soil on top, when you dig | Quarrier | |
+| Planks | Trees: three strokes of the axe, and one comes down as 3 logs | Woodcutter | Sawhorse: 1 log makes 3 planks |
+| Stone | Gravel: every cell of grey rock gives 2 to 4, and boulders give some | Quarrier, or whoever digs | No workshop: 10 gravel lying in one store are set into 4 blocks of stone |
 | Rope | Flax, which is scarcer than trees | Forager | Loom: 1 flax makes 1 rope |
-| Iron | Ore: rust-red outcrops, and the lodes under them | Miner | Furnace: 3 ore and 1 brimstone make 3 iron |
-| Brimstone | Yellow vents, and the small pockets under them | Miner | |
+| Iron | Ore: rock streaked rust-red, at the outcrops and in the lodes below | Miner, or whoever digs | Furnace: 3 ore and 1 brimstone make 3 iron |
+| Brimstone | Rock crusted yellow, and the vents: there is plenty of it | Miner, or whoever digs | |
 | Brimglass | Iron and brimstone | | Lamp bench: 1 iron and 3 brimstone make 1 brimglass, cast only when a lamp is waiting for it |
 
-A crafter works the sawhorse, loom, furnace and lamp bench, whichever is shortest of what it
-makes. Brimstone is scarce: it fires the furnace, goes into brimglass and fills powder kegs.
+The ground is the quarry. Brown soil is only in the way and gives nothing. Every cell of rock,
+ore or brimstone gives 2 to 4 of what it is, and one more for every four levels of depth; deep
+down the ore and the brimstone lie in clusters, body beside body. A crafter works the sawhorse,
+loom, furnace and lamp bench, whichever is shortest of what it makes.
 
-Stores: the camp by the beacon holds 50 of each material, and a stockpile pallet holds 20 of
-one. A pallet left to itself takes whatever is brought to it first; one you have assigned takes
-only its material, shows it by the colour of its kerb, and has anything else carried off. The
-counts at the top are what all stores hold together, and a material shows `full` when nothing
-has room for more.
+A felled tree comes down as three logs, one on top of the other, and they fall and roll where
+the ground takes them. A trunk brings down the tree it falls into and knocks over whoever stands
+in its way. Each log is a load of its own.
 
-Gatherers stop when there is no room. A dig or a tunnel you marked goes on, and what cannot be
+Stores: the camp by the beacon holds 50 of each material. A stockpile is two cells by two and
+two high and holds one material: 4 logs, 4 blocks of stone, 12 planks, or 10 of anything else.
+Left to itself it takes whatever is brought to it first; one you have assigned takes only its
+material, shows it by the colour of its kerb, and has anything else carried off as soon as
+another store has room for it. The counts at the top are what all stores hold together, and a
+material shows `full` when nothing has room for more.
+
+Gatherers stop when there is no room. A dig or a mine you marked goes on, and what cannot be
 kept is set down by the work as a loose heap (up to 12 to a heap), shown as a dotted `+N` beside
-the count at the top and carried in as soon as a store has room. The same happens to what a smashed stockpile
-held, and to what a fallen islander was carrying.
+the count at the top and carried in as soon as a store has room. The same happens to what a
+smashed stockpile held, and to what a fallen islander was carrying. Blocks that fall off a wall
+and logs lie where they came to rest until someone carries them home.
 
 What matters most:
 
@@ -109,9 +121,26 @@ What matters most:
 - The crew walks up stairs. Without them it has to jump, one level at a time, which costs time
   (more with a load). Nobody can climb two levels at once, and the crew will not dig a pit it
   cannot get out of, so run stairs into deep quarries and up to wall tops.
+- The crew get in each other's way. Where two meet they keep to the right, and nobody walks
+  into the back of whoever stops in front of them. Round someone standing in the way they go by
+  the next cell over, and an idle hand steps aside when asked. Where there is no other way (a
+  wall top, a stair, a bridge or a mine one cell wide) the one who has to get by waits a moment
+  and then runs into the other, and both go down and tumble wherever they were heading: off the
+  wall, if it is that close. A fall of two cells or more hurts, crew and raiders alike (nine for
+  every cell past the first one and a half, of the 42 a hand can take). Wide walkways and a
+  second stair cost less than a builder.
 - Raiders cannot climb masonry, so they break it. They can use stairs: keep yours inside.
+
+  | Raider | What it does |
+  | --- | --- |
+  | Scuttler | Quick, weak and many, from the first night. Goes for the crew and gnaws at walls |
+  | Breaker | From the second night. Slow and tough, with a club that takes stone apart |
+  | Lobber | From the third night. Stays back and throws tar over the wall |
+  | Maw | On the seventh night and after. Vast and slow; no ward slows it and no fall hurts it |
+  | Warden | Scuttlers and breakers that keep to a drowned light and come out to break a kindling ward |
+
 - A wall alone only buys time. Leave a gate for your own crew and add machines from the third
-  night on. The ballista hits hard but is slow to load.
+  night on. The ballista hits hard and takes about a quarter of a minute to wind back.
 - Wards work only where light reaches. The beacon lights 14 cells around it, a relay lamp
   standing in light carries it 8 cells further (relays chain), and a lit cairn lights 9 cells
   of its skerry. A ward outside the light stands dark and does nothing.
@@ -120,9 +149,12 @@ What matters most:
   | --- | --- |
   | Relay lamp | Carries the light on |
   | Sear ward | Burns and slows every raider near it; a wall shades them from it |
-  | Spark ward | Throws bolts at the nearest raider, then has to cool after a burst |
+  | Spark ward | Throws bolts fast at the nearest raider, then has to cool after a burst |
   | Mend ward | Heals the crew standing round it |
-  | Kindling ward | Set within 3 cells of a cold cairn, wakes it in about a minute |
+  | Kindling ward | Set within 3 cells of a cold cairn, wakes it in about three quarters of a minute |
+
+  A relay shows what it does: a thread of light runs to it from where it takes its light, and
+  from it to every lamp it lights, with a mote moving the way the light goes.
 
 - A drowned light is an enemy until you take it. Two in every ten raiders of each night come
   from each drowned light, ashore where the island faces it, and sea-things stand the daylight
@@ -236,11 +268,11 @@ files to download or export.
 | `kit.ts` | The modelling tools: bevelled boxes, lathes, tubes, cut stone, vertex colour, and shade baked into the corners of a model by casting rays against it |
 | `palette.ts` | The one palette every model draws from |
 | `build.ts` | Stone, timber, rounded stone, pillars, stairs, corner stairs and gate blocks, bridge spans and their rope rails, whole and damaged, rubble |
-| `machines.ts` | Stockpile pallet, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
-| `goods.ts` | What lies in a store: a heap for each material at five levels of fullness, the kerb that shows what a pallet is kept for, and the loose heaps left on the ground |
+| `machines.ts` | The two-by-two stockpile, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
+| `goods.ts` | What lies in a store: each material as it stands in a two-by-two stockpile at every level of fullness (logs, blocks of stone, planks, a crate of gravel and so on), the kerb that shows what a stockpile is kept for, and the loose heaps left on the ground |
 | `folk.ts` | The crew: one body per trade (eight), limbs, tools, shield, and a load for each material |
 | `tideborn.ts` | The four raiders |
-| `nature.ts` | Pines, rowans, flax, boulders, ore outcrops, brimstone vents, lumps on bared lodes, turf, arrows, tar, thrown stone |
+| `nature.ts` | Pines and rowans three logs tall, the logs they fall into, flax, boulders, ore outcrops, brimstone vents, lumps on bared lodes, turf, arrows, tar, thrown stone |
 
 A model is one merged mesh with a colour and a surface value (roughness, metal, glow) on every
 corner, and all models share one material. Figures are drawn from a few instanced parts each
@@ -256,7 +288,7 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 
 | Folder | What is in it |
 | --- | --- |
-| `src/sim` | The game itself: islands and what they are made of, tunnels, blocks and support, stores, light, crew, workshops, raiders, physics. No browser code, so it runs headless. |
+| `src/sim` | The game itself: islands and what they are made of, mines, blocks and support, stores, light, crew, workshops, raiders, physics. No browser code, so it runs headless. |
 | `src/art` | Every model, built in code (see Art above) |
 | `src/render` | three.js scene, sky and water, terrain mesher, instanced blocks, units, particles, post-processing |
 | `src/ui` | HUD, menus, mouse and keyboard, minimap |
@@ -271,8 +303,8 @@ through a list of events; game speed runs more ticks per frame. Everything a pla
 is a command (`src/sim/commands.ts`), a plain value that can be sent over a wire, and the
 simulation draws its chances from one seeded source: the same island given the same commands at
 the same ticks plays out the same, which is what shared play rests on. Physics is Rapier
-(`@dimforge/rapier3d-compat`): blocks that lose their support, rubble, felled trees, thrown
-stone and fallen units are rigid bodies.
+(`@dimforge/rapier3d-compat`): blocks that lose their support, rubble, the logs of a felled
+tree, thrown stone and fallen units are rigid bodies.
 
 In the browser console, `tidehold` gives the running game for testing, for example
 `tidehold.advance(60)` to run a minute at once (in a shared hold, `tidehold.drain()` runs every

@@ -1,6 +1,6 @@
 import {
   MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, STAIR_SHIFT, winderCode, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, ALL_RES, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, sizeOf, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -44,6 +44,27 @@ export interface Block {
   /** A spark ward: sparks thrown since it last cooled, and the game time until which it is cooling. */
   heat: number;
   coolUntil: number;
+  /**
+   * A blueprint that is the new place of a lamp the crew is to move: the id of the lamp as it stands now
+   * (0 = an ordinary blueprint, built from materials). On a built lamp: the id of the blueprint it is to go to.
+   */
+  from: number;
+  to: number;
+}
+
+/** A source of the light wards work in. `kind`: 0 the beacon, 1 a lit cairn, 2 a lit relay lamp (`id` is the cairn's or the block's). */
+export interface Light {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  kind: number;
+  id: number;
+}
+/** One lamp taking its light from one source: an index into the list of lights, and the lamp's block id. */
+export interface LightLink {
+  from: number;
+  to: number;
 }
 
 /** The lamps of the ward family. */
@@ -127,6 +148,9 @@ export interface PhysHooks {
   removeBlock(b: Block): void;
   setColumn(x: number, z: number): void;
   spawnDebris(type: BT, x: number, y: number, z: number, ix: number, iy: number, iz: number): void;
+  /** A tree has come up, or gone: its trunk is something a rolling log runs into. */
+  addTree(n: ResNode): void;
+  removeTree(n: ResNode): void;
 }
 
 const LAYER = MAP * MAP;
@@ -181,6 +205,8 @@ export class World {
   lightVersion = 0;
   /** Bumped whenever what a stockpile holds changes kind, fills up or empties (for the crew's choice of where to go). */
   storeVersion = 1;
+  /** Bumped when what the blueprints need has changed without one coming or going (a lamp's move was ordered, or fell through). */
+  costVersion = 0;
   /** Called when a stockpile with something on it leaves the world. */
   onPileGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
   /** Cells inside the ground the player has asked to be dug out (tunnels). */
@@ -274,20 +300,40 @@ export class World {
 
   // ---- blocks -------------------------------------------------------------------------------
 
-  /** Could a blueprint of this type go into this cell at all? */
-  canPlace(type: BT, x: number, y: number, z: number): boolean {
+  /** Every cell a piece of this type fills when its lowest corner is at (x, y, z). */
+  cellsOf(type: BT, x: number, y: number, z: number): number[] {
+    const n = sizeOf(type);
+    if (n === 1) return [idx(x, y, z)];
+    const out: number[] = [];
+    for (let dy = 0; dy < n; dy++) for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) out.push(idx(x + dx, y + dy, z + dz));
+    return out;
+  }
+
+  /** Could a blueprint go into this one cell at all? */
+  private freeCell(type: BT, x: number, y: number, z: number): boolean {
     if (!this.inGrid(x, y, z) || y > MAXY - 4) return false;
     if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) return false;
     const c = colOf(x, z);
     const H = this.terrain.h[c];
     if (y < H && !this.terrain.cave[idx(x, y, z)]) return false; // inside the ground (a tunnel is not)
-    if (H < SEA - 1 && y < SEA - 1) return false; // nothing is built under deep water: over it, yes
+    if (this.terrain.sea[c] && H < SEA - 1 && y < SEA - 1) return false; // nothing is built under deep water: over it, yes
     if (this.colBlocked[c] && y >= H) return false;
     if (this.cellBlock[idx(x, y, z)]) return false;
-    if (type === BT.None) return false;
     if (this.boreSet.has(idx(x, y, z))) return false;
     // Earth only goes on the ground (or on earth still to be tipped), and only so high.
     if (type === BT.Earth && y >= this.terrain.h0[c] + FILL_RISE) return false;
+    return true;
+  }
+
+  /** Could a blueprint of this type go here at all? (x, y, z) is its lowest corner; every cell it fills must be free. */
+  canPlace(type: BT, x: number, y: number, z: number): boolean {
+    if (type === BT.None) return false;
+    const n = sizeOf(type);
+    for (let dy = 0; dy < n; dy++) {
+      for (let dz = 0; dz < n; dz++) {
+        for (let dx = 0; dx < n; dx++) if (!this.freeCell(type, x + dx, y + dy, z + dz)) return false;
+      }
+    }
     return true;
   }
 
@@ -297,30 +343,36 @@ export class World {
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
       claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder ? dir & 7 : dir & 3, work: 0, lit: -100,
-      on: false, store: null, stock: 0, want: null, heat: 0, coolUntil: 0,
+      on: false, store: null, stock: 0, want: null, heat: 0, coolUntil: 0, from: 0, to: 0,
     };
     this.blocks.push(b);
-    this.cellBlock[idx(x, y, z)] = b.id;
+    for (const i of this.cellsOf(type, x, y, z)) this.cellBlock[i] = b.id;
     this.blueprints.add(b.id);
-    if (this.digMark[colOf(x, z)]) this.setDig(x, z, 0);
+    const n = sizeOf(type);
+    for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) if (this.digMark[colOf(x + dx, z + dz)]) this.setDig(x + dx, z + dz, 0);
     this.ev({ t: 'blockAdd', block: b });
     return b;
   }
 
-  /** Turn a blueprint into a real block. */
-  finishBlock(b: Block): void {
+  /** Turn a blueprint into a real block. `hp` is what it has left, for a piece that was moved here as it stood. */
+  finishBlock(b: Block, hp = 0): void {
     if (b.built) return;
     const def = BLOCKS[b.type];
     b.built = true;
     b.claimed = 0;
-    b.hp = def.hp;
+    b.hp = hp > 0 ? Math.min(hp, def.hp) : def.hp;
+    b.from = 0;
     this.blueprints.delete(b.id);
-    const i = idx(b.x, b.y, b.z);
     // Stairs carry the way they are walked: in at the foot, out at the top (a straight flight goes out the way it came in).
     const walk = b.type === BT.Stairs ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
-    this.flags[i] = def.flags | (walk << STAIR_SHIFT);
-    const c = colOf(b.x, b.z);
-    if (b.y + 1 > this.colTop[c]) this.colTop[c] = b.y + 1;
+    for (const i of this.cellsOf(b.type, b.x, b.y, b.z)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
+    const n = sizeOf(b.type);
+    for (let dz = 0; dz < n; dz++) {
+      for (let dx = 0; dx < n; dx++) {
+        const c = colOf(b.x + dx, b.z + dz);
+        if (b.y + n > this.colTop[c]) this.colTop[c] = b.y + n;
+      }
+    }
     if (def.flags & F_STRUCT) this.structs.add(b.id);
     if (def.flags & F_DEVICE) this.devices.add(b.id);
     if (b.type === BT.Depot) this.depots.add(b.id);
@@ -360,13 +412,23 @@ export class World {
    */
   removeBlock(b: Block, how: 'debris' | 'vanish' | 'cancel', ix = 0, iy = 0, iz = 0): void {
     if (this.blocks[b.id] !== b) return;
-    const i = idx(b.x, b.y, b.z);
-    this.cellBlock[i] = 0;
+    const cells = this.cellsOf(b.type, b.x, b.y, b.z);
+    for (const i of cells) this.cellBlock[i] = 0;
     this.blocks[b.id] = undefined;
     this.blueprints.delete(b.id);
     this.demolish.delete(b.id);
+    // A lamp that was to be moved here stays where it is; a lamp that goes leaves its new place an ordinary blueprint.
+    if (b.from) {
+      const old = this.blocks[b.from];
+      if (old && old.to === b.id) old.to = 0;
+    }
+    if (b.to) {
+      const bp = this.blocks[b.to];
+      if (bp && bp.from === b.id) bp.from = 0;
+    }
+    if (b.from || b.to) this.costVersion++;
     if (b.built) {
-      this.flags[i] = 0;
+      for (const i of cells) this.flags[i] = 0;
       this.structs.delete(b.id);
       this.devices.delete(b.id);
       this.depots.delete(b.id);
@@ -377,15 +439,27 @@ export class World {
         this.storeVersion++;
         if (b.stock > 0) this.onPileGone?.(b, how);
       }
-      const c = colOf(b.x, b.z);
-      if (this.colTop[c] === b.y + 1) {
-        let top = b.y;
-        const floor = this.terrain.h[c];
-        while (top > floor && this.flags[idx(b.x, top - 1, b.z)] === 0) top--;
-        this.colTop[c] = top > floor ? top : 0;
+      const n = sizeOf(b.type);
+      for (let dz = 0; dz < n; dz++) {
+        for (let dx = 0; dx < n; dx++) {
+          const x = b.x + dx, z = b.z + dz;
+          const c = colOf(x, z);
+          if (this.colTop[c] !== b.y + n) continue;
+          let top = b.y;
+          const floor = this.terrain.h[c];
+          while (top > floor && this.flags[idx(x, top - 1, z)] === 0) top--;
+          this.colTop[c] = top > floor ? top : 0;
+        }
       }
       this.phys?.removeBlock(b);
-      if (how === 'debris') this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
+      if (how === 'debris') {
+        if (n === 1) this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
+        else {
+          // A stack comes apart into its timbers: two of them are worth picking up again.
+          this.phys?.spawnDebris(b.type, b.x + 0.5, b.y + 0.5, b.z + 0.5, ix, iy, iz);
+          this.phys?.spawnDebris(b.type, b.x + n - 0.5, b.y + 0.5, b.z + n - 0.5, ix, iy, iz);
+        }
+      }
       this.navVersion++;
       this.structDirty = true;
     }
@@ -396,13 +470,21 @@ export class World {
   localStress(b: { x: number; y: number; z: number; type: BT }): number {
     const def = BLOCKS[b.type];
     const t = this.terrain;
+    if (def.flags & F_DEVICE) {
+      // It stands on the ground or on something that carries weight - with every cell of its foot.
+      const n = sizeOf(b.type);
+      for (let dz = 0; dz < n; dz++) {
+        for (let dx = 0; dx < n; dx++) {
+          if (t.ground(b.x + dx, b.y - 1, b.z + dz)) continue;
+          const under = b.y > 0 ? this.blockAt(b.x + dx, b.y - 1, b.z + dz) : undefined;
+          if (under && under.built && BLOCKS[under.type].flags & F_SUPPORT && under.stress !== UNSUPPORTED) continue;
+          return UNSUPPORTED;
+        }
+      }
+      return 0;
+    }
     const onGround = t.ground(b.x, b.y - 1, b.z);
     const below = b.y > 0 ? this.blockAt(b.x, b.y - 1, b.z) : undefined;
-    if (def.flags & F_DEVICE) {
-      if (onGround) return 0;
-      if (below && below.built && BLOCKS[below.type].flags & F_SUPPORT && below.stress !== UNSUPPORTED) return 0;
-      return UNSUPPORTED;
-    }
     if (onGround) return 0;
     let s = UNSUPPORTED;
     if (below && below.built && BLOCKS[below.type].flags & F_STRUCT && below.stress !== UNSUPPORTED) s = below.stress;
@@ -535,16 +617,15 @@ export class World {
       add(b.x, b.y, b.z, b.type);
     }
     const candNode: number[] = [];
-    const seen = new Map<number, number>();
+    const seen = new Set<number>();
     for (const c of cands) {
-      const cell = idx(c.x, c.y, c.z);
-      if (this.cellBlock[cell] || seen.has(cell)) {
+      const mine = this.cellsOf(c.type, c.x, c.y, c.z);
+      if (mine.some((cell) => this.cellBlock[cell] !== 0 || seen.has(cell))) {
         candNode.push(-2);
         continue;
       }
-      const ni = add(c.x, c.y, c.z, c.type);
-      seen.set(cell, ni);
-      candNode.push(ni);
+      for (const cell of mine) seen.add(cell);
+      candNode.push(add(c.x, c.y, c.z, c.type));
     }
     const stress = this.supportPass(cells, spans);
     const lookup = new Map<number, number>();
@@ -565,10 +646,16 @@ export class World {
         for (let y = H; y < c.y; y++) if (!earth.has(idx(c.x, y, c.z))) return false;
         return true;
       }
-      // A device: needs the ground or a supported block directly below.
-      if (this.terrain.ground(c.x, c.y - 1, c.z)) return true;
-      const bi = lookup.get(idx(c.x, c.y - 1, c.z));
-      return bi !== undefined && stress[bi] !== UNSUPPORTED;
+      // A device: needs the ground or a supported block directly below, under every cell of its foot.
+      const n = sizeOf(c.type);
+      for (let dz = 0; dz < n; dz++) {
+        for (let dx = 0; dx < n; dx++) {
+          if (this.terrain.ground(c.x + dx, c.y - 1, c.z + dz)) continue;
+          const bi = lookup.get(idx(c.x + dx, c.y - 1, c.z + dz));
+          if (bi === undefined || stress[bi] === UNSUPPORTED) return false;
+        }
+      }
+      return true;
     });
   }
 
@@ -591,7 +678,8 @@ export class World {
     if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) return false;
     const c = colOf(x, z);
     const h = this.terrain.h[c];
-    if (h <= SEA || this.colBlocked[c]) return false;
+    // Down to the bedrock inland; near the sea only down to the tide, or the water would come in.
+    if (h <= this.terrain.low[c] || this.colBlocked[c]) return false;
     if (this.cellBlock[idx(x, h, z)]) return false;
     return true;
   }
@@ -608,9 +696,9 @@ export class World {
     return removed;
   }
 
-  // ---- tunnels ------------------------------------------------------------------------------
+  // ---- mines --------------------------------------------------------------------------------
 
-  /** Mark (or unmark) one cell inside the ground to be dug out. */
+  /** Mark (or unmark) one cell inside the ground to be mined out. */
   setBore(cell: number, on: boolean): void {
     if (on === this.boreSet.has(cell)) return;
     if (on) this.boreSet.add(cell);
@@ -638,29 +726,45 @@ export class World {
   // ---- the beacon's light ------------------------------------------------------------------------
 
   /** Everything that gives light for wards to work in: the beacon, lit cairns, lit relays. */
-  private readonly lights: { x: number; z: number; r: number }[] = [];
+  readonly lights: Light[] = [];
+  /** Which source every lit lamp takes its light from (the nearest that reaches it). */
+  readonly links: LightLink[] = [];
 
   /** Does the beacon's light (carried on by relays and lit cairns) reach this column? */
   inLight(x: number, z: number): boolean {
-    for (const l of this.lights) {
+    return this.lightAt(x, z) >= 0;
+  }
+
+  /** The nearest source whose light reaches this column (an index into the list of lights), or -1. */
+  lightAt(x: number, z: number): number {
+    let best = -1;
+    let bd = Infinity;
+    for (let i = 0; i < this.lights.length; i++) {
+      const l = this.lights[i];
       const dx = x + 0.5 - l.x, dz = z + 0.5 - l.z;
-      if (dx * dx + dz * dz <= l.r * l.r) return true;
+      const d = dx * dx + dz * dz;
+      if (d <= l.r * l.r && d < bd) {
+        bd = d;
+        best = i;
+      }
     }
-    return false;
+    return best;
   }
 
   /** The sources of light, for the view (do not change). */
-  lightSources(): readonly { x: number; z: number; r: number }[] {
+  lightSources(): readonly Light[] {
     return this.lights;
   }
 
-  /** Work out which lamps the light reaches. Relays pass it on to each other in a chain. */
+  /** Work out which lamps the light reaches, and from where. Relays pass it on to each other in a chain. */
   refreshLight(): void {
     this.lightDirty = false;
     const lights = this.lights;
+    const links = this.links;
     lights.length = 0;
-    lights.push({ x: this.beacon.x + 1, z: this.beacon.z + 1, r: LIGHT.beacon });
-    for (const c of this.cairns) if (c.lit) lights.push({ x: c.x + 0.5, z: c.z + 0.5, r: LIGHT.cairn });
+    links.length = 0;
+    lights.push({ x: this.beacon.x + 1, y: this.beacon.y, z: this.beacon.z + 1, r: LIGHT.beacon, kind: 0, id: 0 });
+    for (const c of this.cairns) if (c.lit) lights.push({ x: c.x + 0.5, y: c.y, z: c.z + 0.5, r: LIGHT.cairn, kind: 1, id: c.id });
     const relays: Block[] = [];
     for (const id of this.lamps) {
       const b = this.blocks[id]!;
@@ -669,16 +773,30 @@ export class World {
     const lit = new Set<Block>();
     for (let grew = true; grew; ) {
       grew = false;
+      // Every relay the light reaches in this round takes it from the nearest source of the rounds before.
+      const round: { b: Block; from: number }[] = [];
       for (const b of relays) {
-        if (lit.has(b) || !this.inLight(b.x, b.z)) continue;
+        if (lit.has(b)) continue;
+        const from = this.lightAt(b.x, b.z);
+        if (from >= 0) round.push({ b, from });
+      }
+      for (const { b, from } of round) {
         lit.add(b);
-        lights.push({ x: b.x + 0.5, z: b.z + 0.5, r: LIGHT.relay });
+        links.push({ from, to: b.id });
+        lights.push({ x: b.x + 0.5, y: b.y, z: b.z + 0.5, r: LIGHT.relay, kind: 2, id: b.id });
         grew = true;
       }
     }
     for (const id of this.lamps) {
       const b = this.blocks[id]!;
-      const on = b.type === BT.Relay ? lit.has(b) : b.type === BT.Kindler ? this.cairnNear(b.x, b.z) !== null : this.inLight(b.x, b.z);
+      let on: boolean;
+      if (b.type === BT.Relay) on = lit.has(b);
+      else if (b.type === BT.Kindler) on = this.cairnNear(b.x, b.z) !== null;
+      else {
+        const from = this.lightAt(b.x, b.z);
+        on = from >= 0;
+        if (on) links.push({ from, to: b.id });
+      }
       if (on !== b.on) {
         b.on = on;
         this.ev({ t: 'lamp', block: b });
@@ -760,6 +878,7 @@ export class World {
     this.colBlocked[c] = 1;
     this.colNode[c] = n.id;
     this.navVersion++;
+    if (kind === 'tree') this.phys?.addTree(n);
     this.ev({ t: 'nodeAdd', node: n });
     return n;
   }
@@ -772,6 +891,7 @@ export class World {
     this.colNode[c] = 0;
     this.nodes[n.id] = undefined;
     this.navVersion++;
+    if (n.kind === 'tree') this.phys?.removeTree(n);
     this.ev({ t: 'nodeRemove', node: n, a: fx, b: fz });
   }
 
@@ -821,7 +941,7 @@ export class World {
         const f = fbm(x * 0.085, z * 0.085, seed + 71, 3);
         let p = smoothstep(0.5, 0.7, f) * 0.5 + 0.012;
         if (d < 15) p *= 0.55;
-        if (rng.next() < p && this.nodeFree(x, z)) this.addNode('tree', x, z, rng.int(6, 9));
+        if (rng.next() < p && this.nodeFree(x, z)) this.addNode('tree', x, z, TREE.chops);
       }
     }
     const ensure = (kind: NodeKind, count: number, rMin: number, rMax: number, ok: (c: number) => boolean, amt: () => number): void => {
@@ -838,7 +958,7 @@ export class World {
         if (this.addNode(kind, x, z, amt())) have++;
       }
     };
-    ensure('tree', 16, 9.5, 21, (c) => t.mat[c] === M_GRASS, () => rng.int(6, 9));
+    ensure('tree', 16, 9.5, 21, (c) => t.mat[c] === M_GRASS, () => TREE.chops);
 
     // Stone outcrops: at the foot of steep ground, plus scattered boulders.
     for (let z = 2; z < MAP - 2; z++) {
@@ -880,8 +1000,10 @@ export class World {
     }
 
     // Ore and brimstone lie in the rock. What shows on top is only a marker: an outcrop of ore, or
-    // a vent crusted with yellow. The lode itself has to be dug for.
+    // a vent crusted with yellow. The lode itself has to be dug for. The clusters in the deep rock
+    // have no marker at all.
     for (const lode of t.lodes) {
+      if (lode.deep) continue;
       const kind: NodeKind = lode.kind === 'ore' ? 'ore' : 'brim';
       let done = false;
       for (let r = 0; r <= 3 && !done; r++) {

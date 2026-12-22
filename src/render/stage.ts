@@ -1,9 +1,10 @@
+import { setArtPeek } from '../art/kit';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { MAP } from '../sim/config';
+import { SEA, MAP } from '../sim/config';
 import type { Game } from '../sim/game';
 import { AOPass } from './ao';
 
@@ -300,6 +301,23 @@ export class Stage {
   }
   private readonly cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
 
+  private readonly peekSize = new THREE.Vector2();
+  /**
+   * The cursor is at (x, y) on the canvas, in CSS pixels, and what it points at lies `dist` away:
+   * tree crowns between are thinned out in a window about three cells across there. No distance, no window.
+   */
+  setPeek(x: number, y: number, dist: number): void {
+    if (!(dist > 0)) {
+      setArtPeek(0, 0, 0);
+      return;
+    }
+    const size = this.renderer.getDrawingBufferSize(this.peekSize);
+    const k = size.x / Math.max(1, this.width);
+    const perMetre = size.y / (2 * Math.tan((this.camera.fov * Math.PI) / 360) * dist);
+    const radius = Math.min(size.y * 0.21, Math.max(size.y * 0.05, perMetre * 2.7));
+    setArtPeek(x * k, size.y - y * k, radius);
+  }
+
   setQuality(q: Quality): void {
     if (q === this.quality) return;
     this.quality = q;
@@ -332,7 +350,9 @@ export class Stage {
     if (this.heightVersion === t.version) return;
     this.heightVersion = t.version;
     const data = this.heightTex.image.data as Uint8Array;
-    for (let i = 0; i < MAP * MAP; i++) data[i] = Math.min(255, t.h[i] * 8);
+    // Where the tide does not reach - a pit or a mine inland, however deep - the sea is told the
+    // ground stands above it, so that no water is drawn there.
+    for (let i = 0; i < MAP * MAP; i++) data[i] = Math.min(255, (t.sea[i] ? t.h[i] : Math.max(t.h[i], SEA + 1)) * 8);
     this.heightTex.needsUpdate = true;
   }
 

@@ -75,7 +75,7 @@ export class Minimap {
         const c = z * MAP + x;
         const h = t.h[c];
         let r: number, gg: number, b: number;
-        if (h < SEA) {
+        if (t.wet(c)) {
           const k = h / SEA;
           r = 16 + 22 * k;
           gg = 44 + 50 * k;
@@ -91,7 +91,7 @@ export class Minimap {
           else [r, gg, b] = [130, 106, 80];
           // Simple relief: light from the north-west.
           const hn = x > 0 && z > 0 ? t.h[c - MAP - 1] : h;
-          const shade = 1 + Math.max(-0.28, Math.min(0.28, (h - hn) * 0.12)) + (h - 6) * 0.018;
+          const shade = 1 + Math.max(-0.28, Math.min(0.28, (h - hn) * 0.12)) + (h - SEA - 3) * 0.018;
           r *= shade;
           gg *= shade;
           b *= shade;

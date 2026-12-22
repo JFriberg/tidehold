@@ -3,11 +3,13 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
 import {
-  BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAP, idx, cellX, cellY, cellZ, colOf,
+  BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAPS, GRAVEL, TREE, FALL, BLOCKS, UNITS,
+  DUG_RES, YIELD, dugYield, idx, cellX, cellY, cellZ, colOf, BUMP,
 } from '../src/sim/config';
+import { DK_LOG } from '../src/sim/physics';
 import { type Command, applyCommand, saneCommand } from '../src/sim/commands';
 import type { PlanCell } from '../src/sim/world';
-import { SEG_JUMP, SEG_WALK, type Unit } from '../src/sim/units';
+import { SEG_DROP, SEG_JUMP, SEG_WALK, stepInto, type Unit } from '../src/sim/units';
 
 declare const process: { exit(code: number): never; argv: string[] };
 
@@ -61,7 +63,7 @@ async function main(): Promise<void> {
   let rockCells = 0;
   for (let z = 0; z < MAP; z++) {
     for (let x = 0; x < MAP; x++) {
-      for (let y = SEA; y < t.h[colOf(x, z)]; y++) {
+      for (let y = 1; y < t.h[colOf(x, z)]; y++) {
         const m = t.materialAt(x, z, y);
         if (m === M_ORE) oreCells++;
         else if (m === M_BRIM) brimCells++;
@@ -70,15 +72,44 @@ async function main(): Promise<void> {
     }
   }
   const lodes = { ore: 0, brim: 0 };
-  for (const l of t.lodes) lodes[l.kind]++;
+  const shallow = { ore: 0, brim: 0 };
+  for (const l of t.lodes) {
+    lodes[l.kind]++;
+    if (!l.deep) shallow[l.kind]++;
+  }
+  // What shows in the bare rock, to be seen and dug without looking for it.
+  let oreTop = 0, brimTop = 0;
+  for (let i = 0; i < MAP * MAP; i++) {
+    if (t.reach[i] !== 1) continue;
+    if (t.mat[i] === M_ORE) oreTop++;
+    else if (t.mat[i] === M_BRIM) brimTop++;
+  }
   console.log(`seed ${seed}: land ${land}, reachable ${reach}, highest ${maxH}, shelf at ${t.startY}, shore cells ${t.shore.length}`);
   console.log(`nodes: ${kinds.tree} trees, ${kinds.rock} rocks, ${kinds.flax} flax, ${kinds.ore} ore outcrops, ${kinds.brim} vents; crew ${g.crew}`);
-  console.log(`in the ground: ${rockCells} rock, ${oreCells} ore in ${lodes.ore} lodes, ${brimCells} brimstone in ${lodes.brim} pockets`);
+  console.log(`in the ground: ${rockCells} rock, ${oreCells} ore in ${lodes.ore} lodes (${shallow.ore} near the surface), ${brimCells} brimstone in ${lodes.brim} pockets (${shallow.brim} near the surface)`);
+  console.log(`showing in the bare rock of the home island: ${oreTop} cells of ore, ${brimTop} of brimstone`);
   check('island has land and most of it is reachable', land > 2500 && reach > land * 0.5, `${reach}/${land}`);
   check('there are landing places', t.shore.length > 20);
   check('resources exist', kinds.tree > 60 && kinds.rock > 10 && kinds.flax >= 6);
-  check('ore and brimstone lie in the rock, brimstone the scarcer', lodes.ore >= 6 && lodes.brim >= 4 && oreCells >= 60 && brimCells >= 20 && brimCells < oreCells, `${oreCells} ore, ${brimCells} brimstone`);
-  check('every lode shows on the surface', kinds.ore >= lodes.ore - 1 && kinds.brim >= lodes.brim - 1, `${kinds.ore}/${lodes.ore} outcrops, ${kinds.brim}/${lodes.brim} vents`);
+  check('ore and brimstone lie in the rock, and brimstone is not the scarce one', lodes.ore >= 10 && lodes.brim >= 14 && oreCells >= 150 && brimCells >= 150 && brimCells >= oreCells * 0.7, `${oreCells} ore, ${brimCells} brimstone`);
+  check('brimstone shows in the bare rock', brimTop >= 4, `${brimTop} cells`);
+  check('every lode near the surface shows on it', kinds.ore >= shallow.ore - 2 && kinds.brim >= shallow.brim - 2, `${kinds.ore}/${shallow.ore} outcrops, ${kinds.brim}/${shallow.brim} vents`);
+  {
+    // The deep rock is the rich rock: more of what is worth having lies in the lower half of the ground.
+    let low = 0, high = 0;
+    for (let z = 0; z < MAP; z++) for (let x = 0; x < MAP; x++) {
+      if (t.reach[colOf(x, z)] !== 1) continue;
+      for (let y = 1; y < t.h[colOf(x, z)]; y++) {
+        const m = t.materialAt(x, z, y);
+        if (m !== M_ORE && m !== M_BRIM) continue;
+        if (y < SEA) low++;
+        else high++;
+      }
+    }
+    const d0 = dugYield(0, 0), d0max = dugYield(0, 0.999), d8 = dugYield(8, 0), deep = dugYield(40, 0.999);
+    check('ore and brimstone lie deep as well, in clusters under the tide line', low >= 60, `${low} cells below the tide line, ${high} above`);
+    check('a cell of ground gives 2 to 4, and more the deeper it lay', d0 === YIELD.min && d0max === YIELD.max && d8 === YIELD.min + 2 && deep === YIELD.max + YIELD.extra, `${d0}..${d0max} at the top, from ${d8} eight down, at most ${deep}`);
+  }
   check('crew spawned', g.crew === 6);
   check('the camp has a sawhorse', g.world.workshops.size === 1);
 
@@ -152,17 +183,37 @@ async function main(): Promise<void> {
     const top0 = pit.map((c) => t.h[colOf(c.x, c.z)]);
     let marked = 0;
     for (let level = 0; level < 3; level++) marked += g.markDig(pit);
-    // Room in the stores for what comes out: what has nowhere to go is tipped out and lost.
+    // Room in the stores for what comes out.
     g.take('stone', Math.max(0, g.res.stone - 10));
-    const spilled0 = g.stats.spilled;
-    const stone0 = g.res.stone;
-    const earth0 = g.res.earth;
+    const stone0 = g.res.stone, gravel0 = g.res.gravel, set0 = g.stats.set, lying0 = g.looseTotal('gravel');
+    const inBaskets = (): number => g.units.reduce((a, u) => a + (u.alive && u.team === 0 && u.carry === 'gravel' ? u.carryN : 0), 0);
+    const basket0 = inBaskets();
     let stranded = 0;
     let n = 0;
-    run(g, 150, () => {
-      if (++n % 120 !== 0) return;
+    // Every cell that comes out of the ground says what it was and how much it gave.
+    let got = 0, soil = 0, rock = 0, least = 99, most = 0, wrong = 0;
+    const steps = Math.round(150 / TICK);
+    for (let i = 0; i < steps; i++) {
+      g.update(TICK);
+      for (const e of g.world.events) {
+        if (e.t === 'dug' && e.n !== undefined && e.n >= 0) {
+          const res = DUG_RES[e.n];
+          const gave = e.a ?? 0;
+          if (!res) {
+            soil++;
+            if (gave !== 0) wrong++;
+          } else {
+            rock++;
+            got += res === 'gravel' ? gave : 0;
+            least = Math.min(least, gave);
+            most = Math.max(most, gave);
+          }
+        } else if (e.t === 'gather' && e.kind === 'rock') got += 3;
+      }
+      g.world.events.length = 0;
+      if (++n % 120 !== 0) continue;
       for (const u of g.units) if (u.alive && u.team === 0 && !u.seg && !u.rag && !home(u)) stranded++;
-    });
+    }
     let dug = 0;
     let deepest = 0;
     pit.forEach((c, i) => {
@@ -170,10 +221,13 @@ async function main(): Promise<void> {
       dug += d;
       if (d > deepest) deepest = d;
     });
-    const carried = g.units.reduce((a, u) => a + (u.alive && u.team === 0 && (u.carry === 'stone' || u.carry === 'earth') ? u.carryN : 0), 0);
-    console.log(`pit: marked ${marked}, dug ${dug} cells, deepest ${deepest}, earth ${earth0} -> ${g.res.earth}, stone ${stone0} -> ${g.res.stone}, in baskets ${carried}, marks left ${g.world.digSet.size}`);
+    const setInto = g.stats.set - set0;
+    const accounted = g.res.gravel - gravel0 + (setInto * GRAVEL.per) / GRAVEL.makes + inBaskets() - basket0 + g.looseTotal('gravel') - lying0;
+    console.log(`pit: marked ${marked}, dug ${dug} cells (${soil} of soil, ${rock} of rock giving ${least}..${most}), deepest ${deepest}, gravel got ${got}, in stores ${gravel0} -> ${g.res.gravel}, set into ${setInto} stone (${stone0} -> ${g.res.stone}), marks left ${g.world.digSet.size}`);
     check('the crew digs', dug >= 12, `${dug} cells`);
-    check('dug earth and stone reach the stores', g.res.earth > earth0 && g.res.stone > stone0 && g.res.stone + g.res.earth + carried + (g.stats.spilled - spilled0) >= earth0 + stone0 + dug - 2, `earth +${g.res.earth - earth0}, stone +${g.res.stone - stone0}, tipped out ${g.stats.spilled - spilled0}`);
+    check('soil gives nothing, and every cell of rock gives 2 to 4 gravel near the surface', soil > 0 && rock > 0 && wrong === 0 && least >= YIELD.min && most <= YIELD.max + 1, `${soil} cells of soil, ${rock} of rock giving ${least} to ${most}`);
+    check('all the gravel is accounted for: in the stores, set into stone, in a basket or lying by the pit', got > 0 && Math.abs(accounted - got) < 1e-6, `got ${got}, accounted for ${accounted}`);
+    check('ten gravel in one store are set into four stone', setInto >= GRAVEL.makes && setInto % GRAVEL.makes === 0 && g.res.stone >= stone0 + setInto - 12, `${setInto} stone set, stone ${stone0} -> ${g.res.stone}`);
     check('nobody digs themselves in', stranded === 0, `${stranded} sightings of a digger with no way home`);
     check('a pit deeper than a jump keeps steps out of it', deepest < 2 || g.world.digSet.size > 0 || deepest <= 3, `deepest ${deepest}, ${g.world.digSet.size} marks left`);
   }
@@ -312,12 +366,14 @@ async function main(): Promise<void> {
     g.adjustRole('crafter', -1);
     g.adjustRole('crafter', -1);
 
-    // Earth: tip two loads on one column.
+    // Filling: two levels on one column. Soil is not a material: it costs nothing and is in no store.
     const [ex, ey, ez] = spot(5);
-    g.grant('earth', 4);
+    const res0 = JSON.stringify(g.res);
     const fill = g.placeBlueprints([{ x: ex, y: ey, z: ez, type: BT.Earth }, { x: ex, y: ey + 1, z: ez, type: BT.Earth }]);
+    const free = Object.keys(BLOCKS[BT.Earth].cost).length === 0 && !('earth' in g.res);
     run(g, 40);
-    check('tipped earth raises the ground', fill.placed === 2 && t.h[colOf(ex, ez)] === ey + 2, `placed ${fill.placed}, height ${ey} -> ${t.h[colOf(ex, ez)]}`);
+    check('filling raises the ground and costs nothing', fill.placed === 2 && free && t.h[colOf(ex, ez)] === ey + 2, `placed ${fill.placed}, free ${free}, height ${ey} -> ${t.h[colOf(ex, ez)]}`);
+    void res0;
   }
 
   // ---- 5d. a bridge to a skerry ---------------------------------------------------------------------
@@ -387,6 +443,8 @@ async function main(): Promise<void> {
         for (let k = -r; k <= r; k++) {
           for (const [x, z] of [[bx + k, bz + r], [bx + r, bz + k], [bx + k, bz - r], [bx - r, bz + k]] as const) {
             const H = t.h[colOf(x, z)];
+            // Level ground under all four of its columns.
+            if ([[1, 0], [0, 1], [1, 1]].some(([i, k]) => t.h[colOf(x + i, z + k)] !== H || w.digMark[colOf(x + i, z + k)])) continue;
             if (w.canPlace(BT.Depot, x, H, z) && g.nav.standable(x, H, z) && !w.digMark[colOf(x, z)]) return [x, H, z];
           }
         }
@@ -403,22 +461,27 @@ async function main(): Promise<void> {
     const logs1 = g.res.logs;
     run(g, 40);
     check('with the stores full the woodcutters stop', full && g.res.logs - logs1 <= 1, `logs ${logs1} -> ${g.res.logs}, room ${g.roomFor('logs')}`);
-    // Two pallets give them room again.
+    // Two stockpiles give them room again: four logs each.
     const piles: [number, number, number][] = [];
     for (let i = 0; i < 2; i++) {
       const [x, y, z] = pileSpot();
-      if (x >= 0 && w.addBuilt(BT.Depot, x, y, z)) piles.push([x, y, z]);
+      const b = x >= 0 ? w.addBuilt(BT.Depot, x, y, z) : null;
+      if (!b) continue;
+      piles.push([x, y, z]);
+      g.setPileKind([b.id], 'logs'); // kept for logs: the first thing to be set down on a free stockpile would claim it
     }
     const room = g.roomFor('logs');
     const sum1 = g.res.logs + g.res.wood;
     g.clock = 0;
     run(g, 70);
     const stocked = piles.filter(([x, y, z]) => (w.blockAt(x, y, z)?.stock ?? 0) > 0).length;
-    check('a stockpile gives room and the gathering goes on', piles.length === 2 && room >= 20 && stocked >= 1 && g.res.logs + g.res.wood > sum1, `room ${room}, pallets in use ${stocked}/2, logs and planks ${sum1} -> ${g.res.logs + g.res.wood}`);
+    const whole = piles.every(([x, y, z]) => w.blockAt(x + 1, y + 1, z + 1) === w.blockAt(x, y, z) && !w.blockAt(x + 2, y, z) && !w.blockAt(x, y + 2, z));
+    check('a stockpile is two by two by two', piles.length === 2 && whole);
+    check('a stockpile gives room and the gathering goes on', piles.length === 2 && room === 2 * PILE_CAPS.logs && stocked >= 1 && g.res.logs + g.res.wood > sum1, `room ${room}, stockpiles in use ${stocked}/2, logs and planks ${sum1} -> ${g.res.logs + g.res.wood}`);
     if (cutters === 0) g.adjustRole('woodcutter', -1);
   }
 
-  // ---- 5f. a tunnel ---------------------------------------------------------------------------------
+  // ---- 5f. a mine: a drift into the hill ---------------------------------------------------------------
   g.clock = 0;
   {
     const w = g.world;
@@ -429,7 +492,7 @@ async function main(): Promise<void> {
         let ok = true;
         for (let i = -1; i <= 12 && ok; i++) {
           const c = colOf(x + i, z);
-          if (t.h[c] < 8 || t.reach[c] !== 1 || w.colBlocked[c] || w.digMark[c]) ok = false;
+          if (t.h[c] < SEA + 5 || t.reach[c] !== 1 || w.colBlocked[c] || w.digMark[c]) ok = false;
         }
         if (ok) {
           x0 = x;
@@ -437,7 +500,7 @@ async function main(): Promise<void> {
         }
       }
     }
-    check('found ground for the tunnel test', x0 >= 0);
+    check('found ground for the mine test', x0 >= 0);
     if (x0 >= 0) {
       const path: { x: number; z: number; f: number }[] = [];
       let f = t.h[colOf(x0, z0)] - 1;
@@ -450,15 +513,15 @@ async function main(): Promise<void> {
       }
       const end = path[path.length - 1];
       const roofed0 = t.h[colOf(end.x, end.z)];
-      const marked = g.markTunnel(path);
+      const marked = g.markMine(path);
       const bored0 = w.boreSet.size;
       for (let i = 0; i < 30 && (w.boreSet.size > 0 || path.some((c) => w.digMark[colOf(c.x, c.z)])); i++) {
         g.clock = 0;
         run(g, 10);
       }
       const open = path.filter((c) => g.nav.standable(c.x, c.f, c.z)).length;
-      check('the crew bores the tunnel', marked > 0 && bored0 > 0 && w.boreSet.size === 0 && open === path.length, `marked ${marked} (${bored0} under a roof), ${open}/${path.length} cells open, ${w.boreSet.size} left`);
-      check('the ground over the tunnel stays where it was', t.h[colOf(end.x, end.z)] === roofed0 && t.caveN[colOf(end.x, end.z)] >= 2, `height ${roofed0} -> ${t.h[colOf(end.x, end.z)]}, hollow cells ${t.caveN[colOf(end.x, end.z)]}`);
+      check('the crew drives the drift', marked > 0 && bored0 > 0 && w.boreSet.size === 0 && open === path.length, `marked ${marked} (${bored0} under a roof), ${open}/${path.length} cells open, ${w.boreSet.size} left`);
+      check('the ground over the drift stays where it was', t.h[colOf(end.x, end.z)] === roofed0 && t.caveN[colOf(end.x, end.z)] >= 2, `height ${roofed0} -> ${t.h[colOf(end.x, end.z)]}, hollow cells ${t.caveN[colOf(end.x, end.z)]}`);
       const goer = g.units.find((u) => u.alive && u.team === 0)!;
       g.orderMove([goer.id], idx(end.x, end.f, end.z));
       let inside = false;
@@ -466,7 +529,7 @@ async function main(): Promise<void> {
       run(g, 60, () => {
         if (!inside && goer.alive && cellX(goer.cell) === end.x && cellZ(goer.cell) === end.z && cellY(goer.cell) === end.f) inside = true;
       });
-      check('the crew walks to the end of the tunnel', inside);
+      check('the crew walks to the end of the drift', inside);
     }
   }
 
@@ -507,6 +570,9 @@ async function main(): Promise<void> {
     const relay = put(BT.Relay, relayAt);
     run(g, 1);
     check('a ward outside the light is dark, and a relay lights it', dark && !!relay && relay.on && !!ward && ward.on, `dark ${dark}, relay on ${relay?.on}, ward on ${ward?.on}`);
+    const fed = !!relay && w.links.some((l) => l.to === relay.id && w.lights[l.from]?.id === 0);
+    const feeds = !!relay && !!ward && w.links.some((l) => l.to === ward.id && w.lights[l.from]?.id === relay.id);
+    check('a relay knows where its light comes from and what it feeds', fed && feeds, `from the beacon ${fed}, to the ward ${feeds}, ${w.links.length} links`);
 
     // A mend ward heals the crew standing round it.
     const mend = put(BT.Mend, near(BT.Mend, bx + 5, bz + 5, (x, z) => w.inLight(x, z)));
@@ -514,8 +580,9 @@ async function main(): Promise<void> {
     for (const u of hurt) u.hp = u.maxHp * 0.3;
     if (mend) g.orderMove(hurt.map((u) => u.id), idx(mend.x + 1, t.h[colOf(mend.x + 1, mend.z)], mend.z));
     g.clock = 0;
-    run(g, 30);
-    check('a mend ward heals the crew near it', !!mend && mend.on && hurt.every((u) => !u.alive || u.hp > u.maxHp * 0.8), hurt.map((u) => `${u.hp.toFixed(0)}/${u.maxHp}`).join(', '));
+    const mendBumps = g.stats.bumps;
+    run(g, 40);
+    check('a mend ward heals the crew near it', !!mend && mend.on && hurt.every((u) => !u.alive || u.hp > u.maxHp * 0.8), `${hurt.map((u) => `${u.hp.toFixed(0)}/${u.maxHp}`).join(', ')}; tumbles meanwhile ${g.stats.bumps - mendBumps}`);
 
     // A spark ward throws bolts at raiders, and has to cool down after a burst.
     const spark = put(BT.Spark, near(BT.Spark, bx - 6, bz - 5, (x, z) => w.inLight(x, z)));
@@ -675,21 +742,50 @@ async function main(): Promise<void> {
       check('rounded stone is built and built upon', round === 2 && w.blockAt(fx, H, fz)?.dir === 3 && w.opaque(fx, H, fz));
       clearAll(patch, H);
 
-      // Dig depth: a mark says how many levels to take, up to the limit, never below the sea.
+      // Dig depth: a mark says how many levels to take, up to the limit; inland that is far below the tide line.
       const dc = colOf(fx + 2, fz + 2);
       const d3 = applyCommand(gn, { k: 'dig', cols: [{ x: fx + 2, z: fz + 2 }], depth: 3 });
       const after3 = w.digMark[dc];
-      applyCommand(gn, { k: 'dig', cols: [{ x: fx + 2, z: fz + 2 }], depth: 8 });
-      const most = Math.min(DIG_DEPTH, H - SEA);
+      applyCommand(gn, { k: 'dig', cols: [{ x: fx + 2, z: fz + 2 }], depth: DIG_DEPTH });
+      const most = Math.min(DIG_DEPTH, H - tn.low[dc]);
       const afterMax = w.digMark[dc];
       applyCommand(gn, { k: 'eraseCols', cols: [{ x: fx + 2, z: fz + 2 }] });
-      check('a dig mark carries its depth', d3.n === 1 && after3 === Math.min(3, most) && afterMax === most && w.digMark[dc] === 0, `3 deep -> ${after3}, then 8 more -> ${afterMax} (limit ${most}), cleared -> ${w.digMark[dc]}`);
+      check('a dig mark carries its depth', d3.n === 1 && after3 === Math.min(3, most) && afterMax === most && w.digMark[dc] === 0, `3 deep -> ${after3}, then ${DIG_DEPTH} more -> ${afterMax} (limit ${most}), cleared -> ${w.digMark[dc]}`);
+      {
+        // Inland the ground may be dug far below the tide line; by the sea only down to it.
+        let inland = -1, coast = -1;
+        for (let i = 0; i < MAP * MAP; i++) {
+          if (tn.reach[i] !== 1) continue;
+          if (inland < 0 && tn.low[i] === 1 && tn.h[i] > SEA + 2) inland = i;
+          if (coast < 0 && tn.low[i] === SEA && tn.h[i] > SEA) coast = i;
+        }
+        check('inland the ground can be dug below the tide line, by the sea only down to it', inland >= 0 && coast >= 0 && tn.h[inland] - tn.low[inland] > tn.h[inland] - SEA, `inland down to level ${inland >= 0 ? tn.low[inland] : '?'}, by the sea to ${coast >= 0 ? tn.low[coast] : '?'} (tide line ${SEA})`);
+      }
 
       // Stockpiles kept for one material. The quarriers lay down their picks for this, so that the stone stores keep room.
       while (gn.countRole('quarrier') > 0) gn.adjustRole('quarrier', -1);
-      const pa = w.addBuilt(BT.Depot, fx, H, fz - 2)!;
-      const pb = w.addBuilt(BT.Depot, fx + 1, H, fz - 2)!;
-      const pc = w.addBuilt(BT.Depot, fx + 2, H, fz - 2)!;
+      // Level ground for a stockpile, with a cell clear all round it.
+      const pileAt = (): NonNullable<ReturnType<typeof w.addBuilt>> => {
+        for (let r = 3; r < 20; r++) {
+          for (let k = -r; k <= r; k++) {
+            for (const [x, z] of [[hx + k, hz + r], [hx + r, hz + k], [hx + k, hz - r], [hx - r, hz + k]] as const) {
+              const Hp = tn.h[colOf(x, z)];
+              let ok = true;
+              for (let i = -1; i <= 2 && ok; i++) for (let j = -1; j <= 2 && ok; j++) {
+                const c = colOf(x + i, z + j);
+                if (tn.h[c] !== Hp || w.colBlocked[c] || w.digMark[c] || w.cellBlock[idx(x + i, Hp, z + j)]) ok = false;
+              }
+              if (!ok || !w.canPlace(BT.Depot, x, Hp, z)) continue;
+              const b = w.addBuilt(BT.Depot, x, Hp, z);
+              if (b) return b;
+            }
+          }
+        }
+        throw new Error('no ground for a stockpile');
+      };
+      const pa = pileAt();
+      const pb = pileAt();
+      const pc = pileAt();
       const set = applyCommand(gn, { k: 'pile', ids: [pa.id], kind: 'stone' });
       const refusedWood = !gn.pileTakes(pa, 'wood') && gn.putIn(pa, 'wood', 4) === 0;
       const tookStone = gn.putIn(pa, 'stone', 4);
@@ -705,28 +801,25 @@ async function main(): Promise<void> {
       check('goods on a stockpile kept for something else are carried off', moved && gn.res.stone >= stone0, `stock left ${pa.stock} ${pa.store ?? ''}, stone ${stone0} -> ${gn.res.stone}`);
 
       // Goods lying loose are carried in; nothing that does not fit in a store is lost.
-      // Idle hands quarry until the stores are full, so give the stone two stockpiles of its own first.
-      for (const x of [fx + 3, fx - 1]) {
-        const p = w.addBuilt(BT.Depot, x, H, fz - 2);
-        if (p) gn.setPileKind([p.id], 'stone');
-      }
-      const s0 = gn.res.stone;
-      const lying0 = gn.looseTotal('stone');
-      const room0 = gn.roomFor('stone');
-      gn.dropLoose(fx + 2, H, fz + 1, 'stone', 9);
-      const lying = gn.looseTotal('stone') - lying0;
-      const inStores = gn.res.stone;
+      // (Rope: nothing is making any here. Stone would have to race the gravel that is being set into blocks
+      // for the same room in the stores.)
+      const s0 = gn.res.rope;
+      const lying0 = gn.looseTotal('rope');
+      const room0 = gn.roomFor('rope');
+      gn.dropLoose(fx + 2, H, fz + 1, 'rope', 9);
+      const lying = gn.looseTotal('rope') - lying0;
+      const inStores = gn.res.rope;
       let gone = -1, clock = 0;
       run(gn, 150, () => {
         clock += TICK;
-        if (gone < 0 && gn.looseTotal('stone') === 0) gone = clock;
+        if (gone < 0 && gn.looseTotal('rope') === 0) gone = clock;
       });
-      check('stone lying loose is counted apart and carried in', lying === 9 && inStores === s0 && room0 >= 9 + lying0 && gone > 0 && gn.res.stone >= s0 + 9 + lying0, `lying ${lying} (and ${lying0} from before), room ${room0}, stores ${s0} -> ${gn.res.stone}, all in after ${gone.toFixed(0)} s`);
+      check('goods lying loose are counted apart and carried in', lying === 9 && inStores === s0 && room0 >= 9 + lying0 && gone > 0 && gn.res.rope >= s0 + 9 + lying0, `rope lying ${lying} (and ${lying0} from before), room ${room0}, stores ${s0} -> ${gn.res.rope}, all in after ${gone.toFixed(0)} s`);
       gn.grant('flax', gn.roomFor('flax'));
       const flax0 = gn.res.flax;
       gn.add('flax', 3, fx + 2, fz + 1);
       check('what will not fit in a store is set down, not lost', gn.roomFor('flax') === 0 && gn.res.flax === flax0 && gn.looseTotal('flax') === 3, `room ${gn.roomFor('flax')}, lying ${gn.looseTotal('flax')}`);
-      void pc; void PILE_CAP;
+      void pc;
     }
 
     // Drowned lights: slower to kindle, they call wardens while they are worked on, and send part of every raid until they burn clean.
@@ -833,12 +926,486 @@ async function main(): Promise<void> {
     check('the check sum tells two different games apart', d.checksum() !== a.checksum());
   }
 
+  // ---- 5j. stone from gravel, logs, fallen blocks, lamps that move, crew that collide, falls, deep mines ----
+  {
+    const gr = new Game(seed);
+    const w = gr.world;
+    const tr = gr.terrain;
+    const hx = w.beacon.x, hz = w.beacon.z;
+    const crew = (): Unit[] => gr.units.filter((u) => u.alive && u.team === 0);
+    const used = new Set<number>();
+    /** Level, clear ground of n by n cells with a cell free all round it, nearest home first. */
+    const level = (n: number, far = 4, also?: (x: number, z: number) => boolean, m = n, edge = 1): [number, number, number] => {
+      // With nothing growing on it if there is such a place; if not, what grows there is cleared, as a player would.
+      for (const clear of [false, true]) {
+        for (let r = far; r < 40; r++) {
+          for (let k = -r; k <= r; k++) {
+            for (const [x, z] of [[hx + k, hz + r], [hx + r, hz + k], [hx + k, hz - r], [hx - r, hz + k]] as const) {
+              if (x < 4 || z < 4 || x + n >= MAP - 4 || z + m >= MAP - 4) continue;
+              const H = tr.h[colOf(x, z)];
+              let ok = tr.reach[colOf(x, z)] === 1 && (!also || also(x, z));
+              for (let i = -edge; i < n + edge && ok; i++) for (let j = -edge; j < m + edge && ok; j++) {
+                const c = colOf(x + i, z + j);
+                if (tr.h[c] !== H || w.colBlocked[c] === 2 || w.digMark[c] || w.cellBlock[idx(x + i, H, z + j)] || used.has(c)) ok = false;
+                else if (!clear && (w.colBlocked[c] || w.nodeAtCol(x + i, z + j))) ok = false;
+              }
+              if (!ok) continue;
+              for (let i = -edge; i < n + edge; i++) for (let j = -edge; j < m + edge; j++) {
+                used.add(colOf(x + i, z + j));
+                const node = w.nodeAtCol(x + i, z + j);
+                if (node) w.removeNode(node);
+              }
+              return [x, H, z];
+            }
+          }
+        }
+      }
+      throw new Error(`no level ground of ${n} by ${m}`);
+    };
+    /** Run, and see every event go by. */
+    const watch = (seconds: number, on: (e: (typeof w.events)[number], time: number) => void, each?: () => void): void => {
+      const steps = Math.round(seconds / TICK);
+      for (let i = 0; i < steps; i++) {
+        gr.update(TICK);
+        for (const e of w.events) on(e, (i + 1) * TICK);
+        w.events.length = 0;
+        if (each) each();
+        if (gr.clock > 150) gr.clock = 0; // keep it day
+      }
+    };
+    const logsLying = (): number => gr.phys.debris.filter((d) => d.kind === DK_LOG && !d.dead).length;
+    const blocksLying = (): number => gr.phys.debris.filter((d) => d.keep && d.kind !== DK_LOG).length;
+    const put = (u: Unit, x: number, y: number, z: number): void => {
+      u.task = null; u.path = null; u.seg = null; u.target = 0; u.forced = false;
+      u.cell = idx(x, y, z);
+      u.ox = 0; u.oz = 0;
+      u.x = x + 0.5; u.y = y; u.z = z + 0.5;
+      u.station = u.cell; u.posted = true;
+      u.spawnT = 0; u.stun = 0; u.spare = 0; u.wait = 0; u.vx = 0; u.vz = 0;
+      u.hp = u.maxHp;
+    };
+
+    // Stone is set from gravel, and a stockpile holds one material.
+    {
+      const [x, y, z] = level(2);
+      const pile = w.addBuilt(BT.Depot, x, y, z)!;
+      const six = gr.putIn(pile, 'gravel', 6);
+      const one = pile.store === 'gravel' && pile.stock === 6 && !gr.pileTakes(pile, 'ore') && gr.putIn(pile, 'ore', 3) === 0;
+      const stone0 = gr.res.stone, gravel0 = gr.res.gravel;
+      const four = gr.putIn(pile, 'gravel', 10);
+      check('a stockpile holds one material, and ten gravel on it are set into four blocks of stone', six === 6 && one && four === 4 && pile.store === 'stone' && pile.stock === GRAVEL.makes && gr.res.stone === stone0 + GRAVEL.makes && gr.res.gravel === gravel0 - 6 && !gr.pileTakes(pile, 'gravel'), `took ${six} then ${four}; holds ${pile.stock} ${pile.store}; stone ${stone0} -> ${gr.res.stone}`);
+      const [x2, y2, z2] = level(2);
+      const forLogs = w.addBuilt(BT.Depot, x2, y2, z2)!;
+      const in4 = gr.putIn(forLogs, 'logs', 9);
+      const [x3, y3, z3] = level(2);
+      const forOre = w.addBuilt(BT.Depot, x3, y3, z3)!;
+      const in10 = gr.putIn(forOre, 'ore', 25);
+      check('a stockpile holds four logs, or ten of ore, brimstone or gravel', in4 === 4 && in10 === 10 && PILE_CAPS.logs === 4 && PILE_CAPS.gravel === 10 && PILE_CAPS.ore === 10 && PILE_CAPS.brim === 10 && PILE_CAPS.stone === 4, `logs ${in4}, ore ${in10}`);
+      const s1 = gr.res.stone;
+      const atCamp = gr.putIn(null, 'gravel', 10);
+      check('ten gravel at the camp are set into four stone as well', atCamp === 10 && gr.res.stone === s1 + GRAVEL.makes && gr.camp.gravel === 0, `stone ${s1} -> ${gr.res.stone}, gravel left at the camp ${gr.camp.gravel}`);
+      for (const b of [pile, forLogs, forOre]) {
+        gr.takeOut(b, b.store!, b.stock);
+        w.removeBlock(b, 'vanish');
+      }
+    }
+
+    // A tree: three strokes, three logs, each carried home by itself.
+    gr.grant('wood', 120);
+    gr.grant('stone', 120); // nobody lends a hand at the trees
+    for (const u of crew()) gr.setRole(u, 'forager');
+    const cutter = crew()[0];
+    gr.setRole(cutter, 'woodcutter');
+    gr.clock = 0;
+    {
+      const logs0 = gr.res.logs, felled0 = gr.stats.felled;
+      let strokes = 0, fellAt = -1, atFall = 0, byAxe = 0;
+      watch(110, (e, time) => {
+        if (e.t === 'gather' && e.kind === 'tree' && fellAt < 0) strokes++;
+        if (e.t === 'treeFall') {
+          if (e.n === 1) byAxe++;
+          if (fellAt < 0) {
+            fellAt = time;
+            atFall = logsLying();
+          }
+        }
+      });
+      const felled = gr.stats.felled - felled0;
+      const carried = crew().reduce((a, u) => a + (u.carry === 'logs' ? u.carryN : 0), 0);
+      const home = gr.res.logs - logs0;
+      console.log(`trees: first one down after ${fellAt.toFixed(1)} s and ${strokes} strokes, ${atFall} logs where it stood; ${felled} trees down in 110 s (${byAxe} by the axe, ${felled - byAxe} brought down by falling logs), logs home ${home}, lying ${logsLying()}, in hand ${carried}`);
+      check('a tree takes three strokes of the axe and comes down as three logs', fellAt > 0 && strokes === TREE.chops && atFall === TREE.logs, `${strokes} strokes, ${atFall} logs`);
+      check('every log is a load of its own, and all of them are accounted for', felled >= 1 && home >= 3 && home + logsLying() + carried === felled * TREE.logs, `${felled} trees: ${home} logs home, ${logsLying()} lying, ${carried} in hand`);
+    }
+    gr.setRole(cutter, 'forager');
+
+    // A log that comes at a tree brings it down; a slow one does not; one that comes at a person knocks them over.
+    {
+      const lone = (skip: Set<number>): NonNullable<ReturnType<typeof w.nodeAtCol>> => {
+        for (const n of w.nodes) {
+          if (!n || !n.alive || n.kind !== 'tree' || skip.has(n.id) || tr.reach[colOf(n.x, n.z)] !== 1) continue;
+          const H = tr.h[colOf(n.x, n.z)];
+          let ok = true;
+          for (let i = 1; i <= 3 && ok; i++) {
+            const c = colOf(n.x - i, n.z);
+            if (tr.h[c] !== H || w.colBlocked[c] || w.cellBlock[idx(n.x - i, H, n.z)]) ok = false;
+          }
+          // No other tree where the log flies in, or beside this one.
+          for (let i = 0; i <= 3 && ok; i++) for (const j of [-1, 1]) if (w.nodeAtCol(n.x - i, n.z + j)?.kind === 'tree') ok = false;
+          if (ok) return n;
+        }
+        throw new Error('no tree standing by itself');
+      };
+      const seen = new Set<number>();
+      const slowAt = lone(seen);
+      seen.add(slowAt.id);
+      const f0 = gr.stats.felled;
+      gr.phys.spawnLog(slowAt.x - 1.2, slowAt.y + 0.5, slowAt.z + 0.5, 1.3, 0, 0, false, 0.31).power = 1;
+      run(gr, 1.5);
+      const stood = slowAt.alive && gr.stats.felled === f0;
+      const fastAt = lone(seen);
+      const lying0 = logsLying();
+      // From far enough off to be on its way for a moment, as a falling trunk is.
+      gr.phys.spawnLog(fastAt.x - 2.3, fastAt.y + 1.4, fastAt.z + 0.5, 6, 1, 0, false, 0.57).power = 1;
+      run(gr, 1.0);
+      const down1 = !fastAt.alive && gr.stats.felled === f0 + 1 && logsLying() === lying0 + 1 + TREE.logs;
+      // A log that is not part of a falling trunk - one that rolls off a heap, say - brings nothing down, however fast.
+      seen.add(fastAt.id);
+      const spentAt = lone(seen);
+      gr.phys.spawnLog(spentAt.x - 2.3, spentAt.y + 1.4, spentAt.z + 0.5, 6, 1, 0, false, 0.77);
+      run(gr, 1.0);
+      check('a log of a falling trunk that comes fast at a standing tree brings it down; a slow one, or any other log, does not', stood && down1 && spentAt.alive, `slow: tree stands ${stood}; fast: felled ${gr.stats.felled - f0}, logs ${lying0} -> ${logsLying()}; other log: tree stands ${spentAt.alive}`);
+
+      // Felled with the axe, the whole trunk goes over: no log of it is left standing on end like a stump.
+      {
+        seen.add(spentAt.id);
+        const cutAt = lone(seen);
+        const before = new Set(gr.phys.debris.map((d) => d.id));
+        gr.fellTree(cutAt, -1, 0, true);
+        run(gr, 6);
+        const ends = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0 };
+        let fresh = 0, standing = 0;
+        for (const d of gr.phys.debris) {
+          if (d.kind !== DK_LOG || d.dead || before.has(d.id)) continue;
+          fresh++;
+          gr.phys.logEnds(d, ends);
+          if (Math.abs(ends.by - ends.ay) > 2 * d.size * 0.8) standing++;
+        }
+        check('a trunk felled with the axe goes over whole: none of its logs is left standing on end', fresh >= TREE.logs && standing === 0, `${fresh} logs, ${standing} on end`);
+      }
+
+      const [px, py, pz] = level(3);
+      const man = gr.spawnWorker()!;
+      gr.setRole(man, 'guard');
+      put(man, px + 1, py, pz + 1);
+      const hp0 = man.hp;
+      gr.phys.spawnLog(px + 0.2, py + 0.6, pz + 1.5, 6, 0.3, 0, false, 0.25);
+      let down = false;
+      run(gr, 0.6, () => {
+        if (man.rag) down = true;
+      });
+      const hurt = hp0 - man.hp;
+      run(gr, 7);
+      check('a log that comes at one of the crew knocks them down, and they get up again', down && hurt > 0 && man.alive && !man.rag, `knocked down ${down}, hurt ${hurt.toFixed(1)}, up again ${!man.rag}`);
+      gr.kill(man);
+      run(gr, 4);
+    }
+
+    // Blocks that fall off a wall stay, and are carried home.
+    {
+      // (The logs of the tests above are cleared away first: the nearest thing lying about is fetched first.)
+      for (const d of [...gr.phys.debris]) if (d.kind === DK_LOG) gr.phys.take(d);
+      const [x0, y, z0] = level(1);
+      const x = x0 - 1, z = z0 - 1;
+      for (let k = 0; k < 3; k++) w.addBuilt(BT.Stone, x + 1, y + k, z + 1);
+      run(gr, 0.5);
+      const b0 = blocksLying();
+      gr.damageBlock(w.blockAt(x + 1, y, z + 1)!, 9999, 2, 0, 0, false);
+      run(gr, 4);
+      const fallen = blocksLying() - b0;
+      gr.clock = 0;
+      run(gr, 45);
+      const still = blocksLying() - b0;
+      gr.take('stone', gr.res.stone - 20); // room for them in the stores
+      const stone0 = gr.res.stone;
+      gr.setRole(crew().find((u) => u.role === 'forager')!, 'builder');
+      gr.clock = 0;
+      let time = 0, goneAt = -1;
+      run(gr, 120, () => {
+        time += TICK;
+        if (goneAt < 0 && blocksLying() - b0 === 0) goneAt = time;
+        if (gr.clock > 150) gr.clock = 0;
+      });
+      check('blocks that fall off a wall lie where they fell until they are fetched', fallen >= 2 && still === fallen, `${fallen} fell, ${still} still lying after 45 s`);
+      check('a builder carries the fallen blocks back to the stores', goneAt > 0 && gr.res.stone >= stone0 + fallen, `all fetched after ${goneAt.toFixed(0)} s, stone ${stone0} -> ${gr.res.stone}`);
+    }
+
+    // A lamp is taken up and set down somewhere else.
+    {
+      const lit = (x: number, z: number): boolean => w.inLight(x, z);
+      const [ax, ay, az] = level(1, 4, lit);
+      const [nx, ny, nz] = level(1, 4, lit);
+      const ward = w.addBuilt(BT.Ward, ax, ay, az)!;
+      ward.hp -= 9;
+      const hp = ward.hp;
+      run(gr, 0.5);
+      const mats = (): string => [gr.res.iron, gr.res.brim, gr.res.glass, gr.res.rope].join();
+      const mats0 = mats();
+      const bad = applyCommand(gr, { k: 'moveLamp', block: ward.id, x: ax + 1, y: ay - 1, z: az }); // into the ground
+      const stone = w.addBuilt(BT.Stone, ax, ay, az + 1 === nz && ax === nx ? az - 1 : az + 1)!;
+      const notLamp = applyCommand(gr, { k: 'moveLamp', block: stone.id, x: nx, y: ny, z: nz });
+      w.removeBlock(stone, 'vanish');
+      const res = applyCommand(gr, { k: 'moveLamp', block: ward.id, x: nx, y: ny, z: nz });
+      const bp = w.blockAt(nx, ny, nz);
+      const marked = res.n === 1 && bad.n === 0 && notLamp.n === 0 && !!bp && !bp.built && bp.from === ward.id && ward.to === bp.id && ward.on;
+      gr.clock = 0;
+      let time = 0, at = -1, inHand = false;
+      // While it is on someone's back, its new place asks the stores for nothing.
+      let asked = '';
+      const need0 = JSON.stringify(gr.blueprintNeed());
+      run(gr, 90, () => {
+        time += TICK;
+        if (crew().some((u) => u.kit === BT.Ward)) {
+          inHand = true;
+          const need = JSON.stringify(gr.blueprintNeed());
+          if (need !== need0) asked = need;
+        }
+        const nb = w.blockAt(nx, ny, nz);
+        if (at < 0 && nb && nb.built) at = time;
+      });
+      const moved = w.blockAt(nx, ny, nz);
+      check('a lamp is marked to be moved, and goes on working where it stands until it is fetched', marked, `order taken ${res.n}, into the ground refused ${bad.n === 0}, a stone block refused ${notLamp.n === 0}, still lit ${ward.on}`);
+      check('a lamp on its way asks the stores for nothing', inHand && asked === '', `wanted before ${need0}, while carried ${asked || need0}`);
+      check('a builder takes the lamp up, carries it over and sets it down as it was', at > 0 && inHand && !w.blockAt(ax, ay, az) && !!moved && moved.built && moved.type === BT.Ward && moved.hp === hp && mats() === mats0, `set down after ${at.toFixed(0)} s, carried ${inHand}, health ${hp} -> ${moved?.hp}, materials ${mats0} -> ${mats()}`);
+    }
+
+    // The crew pass each other in a narrow way, and go down when they do run into each other.
+    {
+      const a = gr.spawnWorker()!, b = gr.spawnWorker()!;
+      gr.setRole(a, 'guard');
+      gr.setRole(b, 'guard');
+      const [x, y, z] = level(4, 4, undefined, 3, 0);
+      const end = 3;
+      for (let i = 0; i <= end; i++) for (const dz of [0, 2]) for (let k = 0; k < 2; k++) w.addBuilt(BT.Stone, x + i, y + k, z + dz);
+      put(a, x, y, z + 1);
+      put(b, x + end, y, z + 1);
+      a.station = idx(x + end, y, z + 1);
+      b.station = idx(x, y, z + 1);
+      const bumps0 = gr.stats.bumps;
+      let nearest = 9;
+      run(gr, 6, () => {
+        nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.z - b.z));
+      });
+      check('two who meet in a way one cell wide pass each other', a.cell === idx(x + end, y, z + 1) && b.cell === idx(x, y, z + 1) && gr.stats.bumps === bumps0, `passed ${nearest.toFixed(2)} apart, tumbles ${gr.stats.bumps - bumps0}`);
+      // Now straight at each other, down the middle.
+      put(a, x, y, z + 1);
+      put(b, x + 2, y, z + 1);
+      a.station = b.station = idx(x + 1, y, z + 1);
+      stepInto(gr.nav, a, idx(x + 1, y, z + 1));
+      stepInto(gr.nav, b, idx(x + 1, y, z + 1));
+      let both = false;
+      run(gr, 0.6, () => {
+        if (a.rag && b.rag) both = true;
+      });
+      const hpSum = a.hp + b.hp;
+      run(gr, 7);
+      check('two who run into each other both go down, and get up again', both && gr.stats.bumps === bumps0 + 1 && a.alive && b.alive && !a.rag && !b.rag && hpSum === a.maxHp + b.maxHp, `both down ${both}, tumbles ${gr.stats.bumps - bumps0}, up again ${!a.rag && !b.rag}`);
+
+      // Someone standing in the middle of a way one cell wide is not squeezed past: whoever must get by waits a
+      // moment, goes all the same, and both go down.
+      put(a, x, y, z + 1);
+      put(b, x + 2, y, z + 1);
+      a.station = idx(x + end, y, z + 1);
+      const bumps1 = gr.stats.bumps;
+      let pushed = -1;
+      {
+        let time = 0;
+        run(gr, 4, () => {
+          time += TICK;
+          if (pushed < 0 && a.rag && b.rag) pushed = time;
+        });
+      }
+      check('whoever must get past someone standing in the way waits a moment, then runs into them', pushed >= BUMP.wait && gr.stats.bumps === bumps1 + 1, `both down after ${pushed.toFixed(2)} s, tumbles ${gr.stats.bumps - bumps1}`);
+      run(gr, 7);
+
+      // One who walks close behind another does not walk into their back when the one in front stops.
+      put(b, x + 1, y, z + 1);
+      put(a, x, y, z + 1);
+      b.station = idx(x + 2, y, z + 1);
+      a.station = idx(x + end, y, z + 1);
+      const bumps2 = gr.stats.bumps;
+      run(gr, 5);
+      check('one who walks close behind another does not walk into their back when they stop', a.cell === idx(x + end, y, z + 1) && b.cell === idx(x + 2, y, z + 1) && gr.stats.bumps === bumps2, `the one in front stopped ${b.cell === idx(x + 2, y, z + 1)}, the one behind got by ${a.cell === idx(x + end, y, z + 1)}, tumbles ${gr.stats.bumps - bumps2}`);
+
+      // On open ground there is a way round whoever stands in the way, and it is taken.
+      {
+        const [ox, oy, oz] = level(5, 4, undefined, 3);
+        const there = idx(ox + 4, oy, oz + 1), mid = idx(ox + 2, oy, oz + 1);
+        put(b, ox + 2, oy, oz + 1);
+        put(a, ox, oy, oz + 1);
+        a.station = there;
+        const bumps3 = gr.stats.bumps;
+        let off = false;
+        run(gr, 6, () => {
+          if (cellZ(a.cell) !== oz + 1) off = true;
+        });
+        check('on open ground whoever finds someone standing in the way walks round them', a.cell === there && b.cell === mid && off && gr.stats.bumps === bumps3, `got there ${a.cell === there}, left the straight way ${off}, the one standing stayed ${b.cell === mid}, tumbles ${gr.stats.bumps - bumps3}`);
+
+        // Someone with nothing to do steps aside when asked.
+        const idler = gr.spawnWorker();
+        if (idler) {
+          put(idler, ox + 2, oy, oz + 1);
+          idler.think = 99;
+          put(b, x, y, z + 1);
+          put(a, ox, oy, oz + 1);
+          a.station = there;
+          const bumps4 = gr.stats.bumps;
+          let straight = true;
+          run(gr, 5, () => {
+            if (cellZ(a.cell) !== oz + 1) straight = false;
+          });
+          check('an idle hand standing in the way steps aside', a.cell === there && idler.cell !== mid && straight && gr.stats.bumps === bumps4, `stepped aside ${idler.cell !== mid}, the other went straight on ${straight} and got there ${a.cell === there}, tumbles ${gr.stats.bumps - bumps4}`);
+          idler.think = 0;
+        } else check('an idle hand standing in the way steps aside', false, 'no room for another of the crew to try it with');
+
+        // Two who stand in one cell: the one who leaves steps out past the other at a careful pace.
+        put(b, ox, oy, oz + 1);
+        put(a, ox, oy, oz + 1);
+        for (const [u, sx] of [[a, -1], [b, 1]] as const) {
+          u.ox = sx * BUMP.lane;
+          u.oz = -BUMP.lane;
+          u.x += u.ox;
+          u.z += u.oz;
+        }
+        a.station = there;
+        const bumps5 = gr.stats.bumps;
+        let first = 0, nearest = 9;
+        run(gr, 5, () => {
+          if (a.cell === idx(ox + 1, oy, oz + 1) && a.seg) first = Math.max(first, Math.hypot(a.vx, a.vz));
+          nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.z - b.z));
+        });
+        check('whoever leaves a cell past someone standing in it steps out carefully', a.cell === there && gr.stats.bumps === bumps5 && first > 0 && first <= BUMP.pace + 1e-6 && nearest >= BUMP.edge, `first step at ${first.toFixed(2)} a second (a walk is ${a.speed}), passed ${nearest.toFixed(2)} from the other, tumbles ${gr.stats.bumps - bumps5}`);
+        put(b, x, y, z + 1);
+        put(a, x + 2, y, z + 1);
+      }
+
+      // A fall hurts.
+      const [tx0, ty, tz0] = level(1);
+      const tx = tx0 - 1, tz = tz0 - 1;
+      for (let k = 0; k < 4; k++) w.addBuilt(BT.Stone, tx + 1, ty + k, tz + 1);
+      put(a, tx + 1, ty + 4, tz + 1);
+      put(b, x, y, z + 1);
+      const falls0 = gr.stats.falls;
+      gr.ragdoll(a, 2.4, 1, 0);
+      run(gr, 8);
+      const fell = ty + 4 - cellY(a.cell);
+      const lost = a.maxHp - a.hp;
+      check('a fall hurts: nine for every cell beyond the first one and a half', a.alive && !a.rag && fell >= 3 && Math.abs(lost - (fell - FALL.free) * FALL.dmg) < 1e-6 && gr.stats.falls === falls0 + 1, `fell ${fell} cells, lost ${lost.toFixed(1)} of ${a.maxHp}`);
+      put(a, x + end, y, z + 1);
+      // A raider that has no way off a wall but to jump is hurt by it too.
+      const e = gr.spawnEnemy('scuttler', idx(tx + 1, ty + 4, tz + 1));
+      e.spawnT = 0;
+      const hpE = e.hp;
+      let jumped = false, after = -1;
+      run(gr, 8, () => {
+        if (e.seg && e.seg.kind === SEG_DROP) jumped = true;
+        else if (jumped && after < 0) after = e.alive ? e.hp : 0;
+      });
+      const want = (4 - FALL.free) * FALL.dmg;
+      check('a raider that jumps off a wall is hurt by the landing', jumped && after >= 0 && after <= hpE - Math.min(want, hpE) + 1e-6, `jumped ${jumped}, health ${hpE} -> ${after.toFixed(1)} (a fall of 4 costs ${want})`);
+      if (e.alive) gr.kill(e);
+      gr.kill(a);
+      gr.kill(b);
+      run(gr, 4);
+      void UNITS;
+    }
+
+    // A mine: a drift down from the surface to below the tide line, and a gallery at its foot.
+    {
+      for (const u of crew()) gr.setRole(u, 'miner');
+      let x0 = -1, z0 = -1;
+      const floor = SEA - 2;
+      for (let r = 9; r < 30 && x0 < 0; r++) {
+        for (let k = -r; k <= r && x0 < 0; k++) {
+          for (const [x, z] of [[hx + k, hz + r], [hx + k, hz - r], [hx - r, hz + k], [hx + r, hz + k]] as const) {
+            const H = tr.h[colOf(x, z)];
+            const run2 = H - 1 - floor + 4;
+            if (x < 6 || z < 6 || x + run2 >= MAP - 6 || z >= MAP - 6 || H < SEA + 4) continue;
+            let ok = true;
+            for (let i = -1; i <= run2 && ok; i++) for (let j = -2; j <= 2 && ok; j++) {
+              const c = colOf(x + i, z + j);
+              if (tr.reach[c] !== 1 || tr.low[c] !== 1 || tr.h[c] < H - 1 || tr.h[c] > H + 3 || w.colBlocked[c] === 2 || w.cellBlock[idx(x + i, tr.h[c], z + j)] || used.has(c)) ok = false;
+            }
+            if (ok) {
+              x0 = x;
+              z0 = z;
+              break;
+            }
+          }
+        }
+      }
+      check('found ground inland for a mine', x0 >= 0);
+      if (x0 >= 0) {
+        const path: { x: number; z: number; f: number }[] = [];
+        let x = x0, f = tr.h[colOf(x0, z0)] - 1;
+        path.push({ x, z: z0, f });
+        while (f > floor) {
+          x++;
+          f--;
+          path.push({ x, z: z0, f });
+        }
+        const foot = x;
+        for (let j = -1; j <= 1; j++) for (let i = 1; i <= 3; i++) path.push({ x: foot + i, z: z0 + j, f: floor });
+        // Trees on the way are in the way: fell them first, as the player would.
+        for (const p of path) {
+          const n = w.nodeAtCol(p.x, p.z);
+          if (n) w.removeNode(n);
+        }
+        const res = applyCommand(gr, { k: 'mine', path });
+        let deepRock = 0, least = 99, most = 0, ores = 0, deeper = 0, baseMin = 99, baseMax = 0;
+        for (let i = 0; i < 70 && (w.boreSet.size > 0 || path.some((c) => w.digMark[colOf(c.x, c.z)])); i++) {
+          gr.clock = 0;
+          watch(10, (e) => {
+            if (e.t !== 'dug' || e.n === undefined || e.n < 0 || e.y === undefined || e.y > SEA) return;
+            const kind = DUG_RES[e.n];
+            if (!kind) return;
+            deepRock++;
+            if (kind !== 'gravel') ores++;
+            least = Math.min(least, e.a ?? 0);
+            most = Math.max(most, e.a ?? 0);
+            // How far under the ground as it first lay: every four levels give one more.
+            const bonus = Math.min(YIELD.extra, Math.floor(tr.depthOf(Math.floor(e.x!), Math.floor(e.y), Math.floor(e.z!)) / YIELD.per));
+            if (bonus > 0) deeper++;
+            baseMin = Math.min(baseMin, (e.a ?? 0) - bonus);
+            baseMax = Math.max(baseMax, (e.a ?? 0) - bonus);
+          });
+        }
+        const open = path.filter((c) => gr.nav.standable(c.x, c.f, c.z)).length;
+        // From the ground beside the mouth of the drift, down to the far corner of the gallery.
+        const far = idx(foot + 3, floor, z0 + 1);
+        const mouth = idx(x0 - 1, tr.h[colOf(x0 - 1, z0)], z0);
+        const way = gr.nav.findPath(mouth, [far], 80000, foot + 3, z0 + 1);
+        const dry = path.every((c) => !tr.wet(colOf(c.x, c.z)));
+        console.log(`mine: ${res.n} cells marked, ${open}/${path.length} floors open, foot of the drift at level ${floor} (tide line ${SEA}); below the tide line ${deepRock} cells of rock gave ${least} to ${most} each (${ores} of them ore or brimstone); bumps so far ${gr.stats.bumps}`);
+        check('the crew drives a mine down below the tide line and opens a gallery there', res.n > 0 && open === path.length && w.boreSet.size === 0 && floor < SEA && dry, `${open}/${path.length} floors open, ${w.boreSet.size} marks left, dry ${dry}`);
+        check('the gallery can be walked to from the surface', !!way, way ? `${way.length} steps` : `no way from the mouth at ${x0 - 1},${z0} to ${foot + 3},${z0 + 1}`);
+        check('deep rock gives more than rock at the surface: one more for every four levels down', deepRock > 0 && deeper > 0 && baseMin >= YIELD.min && baseMax <= YIELD.max && most > YIELD.min + 1, `${least} to ${most} a cell, ${deeper} of ${deepRock} cells with a bonus, ${baseMin} to ${baseMax} without it`);
+        // By the sea the ground may only be dug down to the tide line.
+        let coast = -1;
+        for (let i = 0; i < MAP * MAP && coast < 0; i++) if (tr.reach[i] === 1 && tr.low[i] === SEA && tr.h[i] > SEA + 1 && i % MAP > 3 && i % MAP < MAP - 4 && ((i / MAP) | 0) > 3 && ((i / MAP) | 0) < MAP - 4) coast = i;
+        const wetMine = coast >= 0 ? gr.markMine([{ x: coast % MAP, z: (coast / MAP) | 0, f: SEA - 2 }]) : -1;
+        check('by the sea a mine may not go below the tide line', wetMine === 0, `marked ${wetMine}`);
+      }
+      console.log(`the island of the new rules: ${JSON.stringify(gr.stats)}`);
+    }
+  }
+
   // ---- 6. a night raid ------------------------------------------------------------------------
   g.clock = 0;
   g.grant('iron', 30);
   g.grant('wood', 60);
   g.grant('rope', 10);
-  check('the ballista looses a quarter as often as it did', Math.abs(BALLISTA.cd - 9.6) < 1e-9, `every ${BALLISTA.cd} s`);
+  check('the ballista looses slower still', Math.abs(BALLISTA.cd - 14.4) < 1e-9, `every ${BALLISTA.cd} s`);
   for (let i = 0; i < 2; i++) g.adjustRole('archer', 1);
   g.adjustRole('guard', 1);
   check('fighters armed', g.countRole('archer') === 2 && g.countRole('guard') === 1);
@@ -930,6 +1497,7 @@ async function main(): Promise<void> {
   check('the game is still on', g.state === 'playing', g.state);
   run(g, 10);
   check('daylight clears the raid', g.enemies === 0, `${g.enemies} left`);
+  console.log(`the first island's tally: ${JSON.stringify(g.stats)}`);
 
   // ---- 7. a long soak with a fortified hold and heavier raids ---------------------------------
   g = new Game(seed + 1);

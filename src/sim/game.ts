@@ -1,16 +1,16 @@
 import {
-  MAP, SEA, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
+  MAP, MAXY, SEA, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
   UNITS, GUARD, ARCHER, MAX_WORKERS, ARRIVALS_PER_DAWN, KIT_COST, START_RES, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD,
-  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAP, LOOSE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, TUNNEL,
-  DROWNED, ALL_RES, idx, colOf, cellX, cellY, cellZ, costText,
+  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAPS, GRAVEL, LOOSE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, MINE,
+  DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, sizeOf, idx, colOf, cellX, cellY, cellZ, costText,
   type Cost, type NodeKind, type ResKind, type Role, type UnitKind,
 } from './config';
 import { RNG, clamp, smoothstep } from './rng';
 import { Terrain } from './terrain';
 import { World, type Block, type Cairn, type ResNode, type PlanCell } from './world';
 import { Nav } from './nav';
-import { Physics, DK_BOULDER, DK_CHUNK, DK_TREE, DK_BLOCK, type Debris, type RagState } from './physics';
-import { makeUnit, type Unit } from './units';
+import { Physics, DK_BOULDER, DK_CHUNK, DK_LOG, DK_BLOCK, type Debris, type RagState } from './physics';
+import { makeUnit, SEG_WALK, type Unit } from './units';
 import { tickCrew, releaseTask } from './crew';
 import { tickRaider } from './raiders';
 
@@ -58,6 +58,26 @@ const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-we
 const LOOSE_DY: readonly number[] = [0, -1, 1];
 const CK_F = new Float64Array(1);
 const CK_U = new Uint32Array(CK_F.buffer);
+const w_add = (w: World, cell: number, kind: ResKind): void => {
+  w.addLoose(cellX(cell), cellY(cell), cellZ(cell), kind, 1);
+};
+
+/** The eight cells round a cell. */
+const ROUND_X = [1, -1, 0, 0, 1, 1, -1, -1];
+const ROUND_Z = [0, 0, 1, -1, 1, -1, 1, -1];
+
+/** How near two straight ways on the ground come to each other, from (ax, az) to (bx, bz) and from (cx, cz) to (dx, dz). */
+function waysApart(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): number {
+  const ux = bx - ax, uz = bz - az, vx = dx - cx, vz = dz - cz, wx = ax - cx, wz = az - cz;
+  const a = ux * ux + uz * uz, b = ux * vx + uz * vz, c = vx * vx + vz * vz, d = ux * wx + uz * wz, e = vx * wx + vz * wz;
+  const den = a * c - b * b;
+  let s = den > 1e-9 ? clamp((b * e - c * d) / den, 0, 1) : 0;
+  let t = c > 1e-9 ? clamp((b * s + e) / c, 0, 1) : 0;
+  // With the second way's nearest point fixed, the first way's own nearest point to it.
+  s = a > 1e-9 ? clamp((b * t - d) / a, 0, 1) : 0;
+  t = c > 1e-9 ? clamp((b * s + e) / c, 0, 1) : 0;
+  return Math.hypot(wx + ux * s - vx * t, wz + uz * s - vz * t);
+}
 
 export class Game {
   readonly rng: RNG;
@@ -75,7 +95,7 @@ export class Game {
   readonly kits = { guard: 0, archer: 0 };
   readonly projs: Proj[] = [];
   readonly turrets = new Map<number, Turret>();
-  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0 };
+  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0 };
 
   time = 0;
   day = 1;
@@ -118,6 +138,7 @@ export class Game {
   private readonly rs: RagState = { x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1, speed: 0 };
   private readonly tp = { x: 0, y: 0, z: 0 };
   private readonly tq = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly ends = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0 };
   private sweepT = 0;
   private nextUnitId = 1;
   private looseNavV = -1;
@@ -318,13 +339,19 @@ export class Game {
 
   // ---- stores ---------------------------------------------------------------------------------
   // Materials lie in real places: at the camp by the beacon, which holds a little of everything, and
-  // on stockpile pallets, each of which holds one kind. The crew carries to the nearest store with
-  // room and fetches from the nearest that has what is wanted; when there is no room, gathering stops.
+  // on stockpiles, each of which holds one kind and only as much as fits in its two-by-two-by-two stack.
+  // The crew carries to the nearest store with room and fetches from the nearest that has what is wanted.
+  // Gravel is the one thing that changes where it lies: ten of it in one store are set into four blocks of stone.
+
+  /** Is this material one a stockpile set aside for `want` takes? A stack for stone is where the gravel goes. */
+  private pileWants(want: ResKind | null, kind: ResKind): boolean {
+    return !want || want === kind || (want === 'stone' && kind === 'gravel');
+  }
 
   /** May this stockpile take (more of) this material? Not if it is set aside for another, or holds another, or is full. */
   pileTakes(b: Block, kind: ResKind): boolean {
-    if (b.demolish || (b.want && b.want !== kind)) return false;
-    return b.stock === 0 || (b.store === kind && b.stock < PILE_CAP);
+    if (b.demolish || !this.pileWants(b.want, kind)) return false;
+    return b.stock === 0 || (b.store === kind && b.stock < PILE_CAPS[kind]);
   }
 
   /** Free room for a material in all the stores together. */
@@ -333,26 +360,55 @@ export class Game {
     let room = Math.max(0, CAMP_CAP - this.camp[kind]);
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (this.pileTakes(b, kind)) room += PILE_CAP - b.stock;
+      if (this.pileTakes(b, kind)) room += PILE_CAPS[kind] - b.stock;
     }
     return room;
   }
 
-  /** How much of a material the stores could hold as they stand (empty pallets not set aside for another count for every kind). */
+  /** How much of a material the stores could hold as they stand (empty stockpiles not set aside for another count for every kind). */
   capacityFor(kind: ResKind): number {
     const w = this.world;
     let cap = CAMP_CAP;
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (!b.demolish && (!b.want || b.want === kind) && (b.stock === 0 || b.store === kind)) cap += PILE_CAP;
+      if (!b.demolish && this.pileWants(b.want, kind) && (b.stock === 0 || b.store === kind)) cap += PILE_CAPS[kind];
     }
     return cap;
+  }
+
+  /**
+   * Gravel is set into stone wherever enough of it lies together: GRAVEL.per of it in one store become
+   * GRAVEL.makes blocks. On a stockpile that is the whole stack; at the camp it goes on for as long as
+   * there is room for the stone.
+   */
+  private setStone(store: Block | null): void {
+    const w = this.world;
+    if (!store) {
+      const bc = w.beacon;
+      while (this.camp.gravel >= GRAVEL.per && this.camp.stone + GRAVEL.makes <= CAMP_CAP) {
+        this.camp.gravel -= GRAVEL.per;
+        this.camp.stone += GRAVEL.makes;
+        this.res.gravel -= GRAVEL.per;
+        this.res.stone += GRAVEL.makes;
+        this.stats.set += GRAVEL.makes;
+        w.ev({ t: 'stoneSet', x: bc.x + 1, y: bc.y + 0.6, z: bc.z + 1, n: GRAVEL.makes });
+      }
+      return;
+    }
+    if (store.store !== 'gravel' || store.stock < GRAVEL.per) return;
+    store.store = 'stone';
+    store.stock = GRAVEL.makes;
+    this.res.gravel -= GRAVEL.per;
+    this.res.stone += GRAVEL.makes;
+    this.stats.set += GRAVEL.makes;
+    w.ev({ t: 'stoneSet', x: store.x + 1, y: store.y + 1, z: store.z + 1, n: GRAVEL.makes });
   }
 
   /** Set stockpiles aside for one material (null = whatever is set down first). What lies on them of another kind is carried off. */
   setPileKind(ids: readonly number[], kind: ResKind | null): number {
     const w = this.world;
     let n = 0;
+    if (kind === 'gravel') kind = 'stone'; // gravel is only on its way to being stone
     for (const id of ids) {
       const b = w.blocks[id];
       if (!b || b.type !== BT.Depot || b.want === kind) continue;
@@ -370,14 +426,16 @@ export class Game {
       const k = Math.min(n, Math.max(0, CAMP_CAP - this.camp[kind]));
       this.camp[kind] += k;
       this.res[kind] += k;
+      if (kind === 'gravel') this.setStone(null);
       return k;
     }
-    if ((store.stock > 0 && store.store !== kind) || (store.want && store.want !== kind)) return 0;
-    const k = Math.min(n, PILE_CAP - store.stock);
+    if (!this.pileTakes(store, kind)) return 0;
+    const k = Math.min(n, PILE_CAPS[kind] - store.stock);
     if (k <= 0) return 0;
     store.store = kind;
     store.stock += k;
     this.res[kind] += k;
+    if (kind === 'gravel') this.setStone(store);
     this.world.storeVersion++;
     this.world.ev({ t: 'pile', block: store });
     return k;
@@ -389,6 +447,7 @@ export class Game {
       const k = Math.min(n, this.camp[kind]);
       this.camp[kind] -= k;
       this.res[kind] -= k;
+      if (kind === 'stone' && k > 0) this.setStone(null); // room again for the gravel that was waiting
       return k;
     }
     if (store.store !== kind) return 0;
@@ -428,10 +487,18 @@ export class Game {
 
   /**
    * Set goods down on the ground at or near a cell, a heap of LOOSE_CAP to a cell. Nothing is lost:
-   * what will not fit in the cells around goes on the first heap all the same. Earth just becomes ground again.
+   * what will not fit in the cells around goes on the first heap all the same. Logs are not heaped:
+   * each one is a body of its own, and lies where it is dropped.
    */
   dropLoose(x: number, y: number, z: number, kind: ResKind, n: number): void {
-    if (n <= 0 || kind === 'earth') return;
+    if (n <= 0) return;
+    if (kind === 'logs' && this.phys.kept + n <= MAX_KEPT) {
+      for (let i = 0; i < n; i++) {
+        const a = this.rand() * Math.PI * 2;
+        this.phys.spawnLog(x + 0.5 + Math.cos(a) * 0.1, y + LOG.r + 0.1 + i * (LOG.r * 2 + 0.05), z + 0.5 + Math.sin(a) * 0.1, Math.cos(a) * 0.6, 0, Math.sin(a) * 0.6, false, this.rand());
+      }
+      return;
+    }
     const w = this.world;
     const nav = this.nav;
     let cx = x, cy = y, cz = z;
@@ -552,10 +619,10 @@ export class Game {
       if (b.stock === 0) {
         if (aside && !b.want) continue;
         let near = false;
-        for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 6) near = true;
+        for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 8) near = true;
         if (near) continue;
       }
-      for (const c of this.nav.besideColumn(b.x, b.z, b.y)) out.push(c);
+      for (const c of this.nav.besideBlock(b)) out.push(c);
     }
     return out;
   }
@@ -570,7 +637,7 @@ export class Game {
     for (const id of w.depots) {
       const b = w.blocks[id]!;
       if (b.stock <= 0 || !b.store || !kinds.includes(b.store)) continue;
-      for (const c of this.nav.besideColumn(b.x, b.z, b.y)) out.push(c);
+      for (const c of this.nav.besideBlock(b)) out.push(c);
     }
     return out;
   }
@@ -620,7 +687,7 @@ export class Game {
   noRoom(kind: ResKind): void {
     if (this.time - this.lastRoomNote < 30) return;
     this.lastRoomNote = this.time;
-    this.note(`The stores are full of ${RES_NAME[kind]}: the gatherers have stopped. Build stockpiles - each pallet holds ${PILE_CAP} of one material.`, 'warn');
+    this.note(`The stores are full of ${RES_NAME[kind]}: the gatherers have stopped. Lay out stockpiles - each stack holds ${PILE_CAPS[kind]} ${RES_NAME[kind]}.`, 'warn');
   }
 
   /** Material from a digging was tipped out because no store had room for it. */
@@ -639,12 +706,11 @@ export class Game {
     if (c) for (const k of SPEND) if ((c[k] ?? 0) > this.res[k]) { what = RES_NAME[k]; break; }
     const how: Record<string, string> = {
       planks: this.res.logs > 0 ? ' Logs are waiting at the sawhorse: put a crafter on it.' : ' Planks are sawn from logs: send woodcutters out.',
-      stone: ' Quarriers break it from boulders, or dig it out of rock.',
+      stone: this.res.gravel > 0 ? ' Stone is set from gravel: ten gravel in one store make four blocks. Give the gravel a stockpile.' : ' Stone is set from gravel, ten to four blocks. Quarriers break gravel from boulders; digging and mining rock gives far more.',
       iron: ' Iron is smelted from ore and brimstone at a furnace.',
       rope: ' Rope is made from flax at a loom.',
       brimglass: ' Brimglass is cast from iron and brimstone at a lamp bench.',
-      brimstone: ' Brimstone lies in the rock under the yellow vents: dig for it.',
-      earth: ' Earth comes out of the ground: mark some soil to dig.',
+      brimstone: ' Brimstone shows yellow in the rock, and lies under the vents: dig it out, or mine for it.',
     };
     this.note(`Not enough ${what} for the blueprints - the builders are waiting.${how[what] ?? ''}`, 'warn');
   }
@@ -672,7 +738,7 @@ export class Game {
     // Brimglass is only cast when a blueprint is waiting for it.
     if (type === BT.Bench && (this.blueprintNeed().glass ?? 0) <= this.res.glass) return false;
     if (type === BT.Furnace) {
-      // Brimstone is too scarce to burn for iron nobody is waiting for.
+      // No sense in burning brimstone for iron nobody is waiting for.
       const need = this.blueprintNeed();
       const wanted = need.iron ?? 0;
       if (this.res.iron >= wanted + IRON_AHEAD) return false;
@@ -791,7 +857,17 @@ export class Game {
   ragdoll(u: Unit, vx: number, vy: number, vz: number): void {
     if (u.rag) return;
     const def = UNITS[u.kind];
+    // Whoever was sent somewhere still means to go there after getting back up.
+    const order = u.alive && u.task && u.task.t === 'goto' ? u.task : null;
     if (u.alive) releaseTask(this, u);
+    if (order) u.task = order;
+    // Nobody keeps hold of a log while going head over heels: it goes its own way.
+    if (u.alive && u.team === 0 && u.carry === 'logs' && u.carryN > 0 && this.phys.kept < MAX_KEPT) {
+      for (let i = 0; i < u.carryN; i++) this.phys.spawnLog(u.x, u.y + 1.2 + i * 0.9, u.z, vx * 0.6, 1.5, vz * 0.6, false, this.rand());
+      u.carry = null;
+      u.carryN = 0;
+      u.spoil = false;
+    }
     u.seg = null;
     u.path = null;
     u.rag = true;
@@ -799,6 +875,254 @@ export class Game {
     u.ragFromY = u.y;
     u.breakId = 0;
     this.phys.startRagdoll(u.id, u.x, u.y, u.z, vx, vy, vz, def.radius, Math.max(def.height, def.radius * 2 + 0.05));
+  }
+
+  /** `lane`, as a function to hand to `walk`. */
+  readonly laneFn = (u: Unit, to: number, last: boolean, dt: number): boolean => this.lane(u, to, last, dt);
+
+  /** What a fall of so many cells does to a unit that lands on its feet or its head. The maw is too heavy to care. */
+  fallHurt(u: Unit, fell: number): void {
+    if (fell < 2 || u.kind === 'maw' || !u.alive) return;
+    this.stats.falls++;
+    this.world.ev({ t: 'fall', id: u.id, x: u.x, y: u.y, z: u.z, n: fell, a: u.team });
+    this.hurt(u, (fell - FALL.free) * FALL.dmg);
+  }
+
+  /**
+   * The crew get in each other's way. Two of them that come together fast enough both go down, and roll
+   * where the ground takes them - off a wall top or over a cliff edge, if that is where they were.
+   */
+  private bumps(): void {
+    const units = this.units;
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i];
+      if (!u.alive || u.team !== 0 || u.rag || u.spare > 0 || u.spawnT > 0 || u.stun > 0) continue;
+      const uvx = u.seg ? u.vx : 0, uvz = u.seg ? u.vz : 0;
+      let hit: Unit | null = null;
+      this.forNear(0, u.x, u.z, BUMP.dist, (o, d2) => {
+        if (hit || o.id <= u.id || o.rag || o.spare > 0 || o.spawnT > 0 || o.stun > 0) return;
+        if (Math.abs(o.y - u.y) > 0.7) return;
+        const ovx = o.seg ? o.vx : 0, ovz = o.seg ? o.vz : 0;
+        const d = Math.sqrt(d2);
+        // How fast the two are closing along the line between them.
+        const sx = d > 1e-3 ? (o.x - u.x) / d : 1, sz = d > 1e-3 ? (o.z - u.z) / d : 0;
+        const closing = (uvx - ovx) * sx + (uvz - ovz) * sz;
+        if (closing > BUMP.speed) hit = o;
+      });
+      if (!hit) continue;
+      const o = hit as Unit;
+      const d = Math.hypot(o.x - u.x, o.z - u.z);
+      const sx = d > 1e-3 ? (o.x - u.x) / d : 1, sz = d > 1e-3 ? (o.z - u.z) / d : 0;
+      const ovx = o.seg ? o.vx : 0, ovz = o.seg ? o.vz : 0;
+      this.stats.bumps++;
+      this.world.ev({ t: 'bump', x: (u.x + o.x) * 0.5, y: u.y + 0.6, z: (u.z + o.z) * 0.5 });
+      // Each keeps some of its own way and some of the other's, and is thrown a little apart.
+      this.ragdoll(u, uvx * 0.45 + ovx * 0.35 - sx * 0.9, 1.9, uvz * 0.45 + ovz * 0.35 - sz * 0.9);
+      this.ragdoll(o, ovx * 0.45 + uvx * 0.35 + sx * 0.9, 1.9, ovz * 0.45 + uvz * 0.35 + sz * 0.9);
+    }
+  }
+
+  /**
+   * Where in the next cell one of the crew will walk. Everyone keeps to the right of their way, so that
+   * two can pass each other in one cell, and everyone looks where they are going: a place is only taken
+   * if the way to it runs into nobody - neither someone standing there, nor someone coming the other
+   * way. With the right-hand side taken it is the middle or the left, and whoever is about to stop takes
+   * any free corner of the cell. With no way free they wait (false) - but not for long: then they go
+   * all the same, and whoever is in the way finds out.
+   */
+  lane(u: Unit, to: number, last: boolean, dt: number): boolean {
+    const ax = cellX(u.cell), az = cellZ(u.cell);
+    const bx = cellX(to), by = cellY(to), bz = cellZ(to);
+    let hx = bx - ax, hz = bz - az;
+    const len = Math.hypot(hx, hz) || 1;
+    hx /= len;
+    hz /= len;
+    const L = BUMP.lane;
+    // To the right of the way, seen from above with x to the right and z towards the viewer: (-hz, hx).
+    const rx = -hz * L, rz = hx * L;
+    const near = this.laneNear;
+    near.length = 0;
+    const low = Math.min(u.y, by) - 1.2, high = Math.max(u.y, by) + 1.2;
+    this.forNear(0, (u.x + bx + 0.5) * 0.5, (u.z + bz + 0.5) * 0.5, 2.4, (o) => {
+      if (o !== u && !o.rag && o.spawnT <= 0 && o.y > low && o.y < high) near.push(o);
+    });
+    const speed = Math.max(0.2, u.speed * (u.carryN > 0 || u.kit ? 0.88 : 1));
+    const R = BUMP.dist + 0.05;
+    // A step up or down with no stairs is a jump, a hop or a drop: its pace is not a walk's.
+    const leap = by !== cellY(u.cell) && !this.nav.flightMove(u.cell, to);
+    // Whoever was found in the way last.
+    let inWay: Unit | null = null;
+    // `soft`: at a careful pace, which takes one close past whoever is standing in this same cell.
+    const clear = (ox: number, oz: number, soft = false): boolean => {
+      const tx = bx + 0.5 + ox, tz = bz + 0.5 + oz;
+      const dx = tx - u.x, dz = tz - u.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 1e-4) return true;
+      const T = d / (soft ? Math.min(speed, BUMP.pace) : speed);
+      const vx = dx / T, vz = dz / T;
+      for (let i = 0; i < near.length; i++) {
+        const o = near[i];
+        const s = o.seg;
+        if (soft && !s && o.cell === u.cell) {
+          // Room enough to get by, and no more is asked.
+          const px = o.x - u.x, pz = o.z - u.z;
+          const t = clamp((px * dx + pz * dz) / (d * d), 0, 1);
+          const cx = px - dx * t, cz = pz - dz * t;
+          if (cx * cx + cz * cz < BUMP.edge * BUMP.edge) {
+            inWay = o;
+            return false;
+          }
+          continue;
+        }
+        if (s && (leap || s.kind !== SEG_WALK)) {
+          // One of the two is in the air, or about to be, and there is no telling when it is where:
+          // the two ways must keep apart from end to end.
+          if (waysApart(u.x, u.z, tx, tz, o.x, o.z, s.tx, s.tz) < R) {
+            inWay = o;
+            return false;
+          }
+          continue;
+        }
+        // The other, as seen from here, and how it moves as seen from here - for as long as its step lasts.
+        const px = o.x - u.x, pz = o.z - u.z;
+        const left = s ? Math.max(0, s.dur - s.t) : T;
+        const wx = (s ? o.vx : 0) - vx, wz = (s ? o.vz : 0) - vz;
+        const ww = wx * wx + wz * wz;
+        if (ww > 1e-6) {
+          // When the two are nearest each other. Never, if they are moving apart: no harm in standing close.
+          let t = -(px * wx + pz * wz) / ww;
+          if (t > 0) {
+            if (t > T) t = T;
+            if (t > left) t = left;
+            const cx = px + wx * t, cz = pz + wz * t;
+            if (cx * cx + cz * cz < R * R) {
+              inWay = o;
+              return false;
+            }
+          }
+        }
+        if (!s || left >= T) continue;
+        // Its step ends before this one does, and for all anyone can tell it stops there: the one walking
+        // behind somebody must not walk into their back when they stop.
+        const ex = s.tx - (u.x + vx * left), ez = s.tz - (u.z + vz * left);
+        let t = (ex * vx + ez * vz) / (vx * vx + vz * vz);
+        if (t <= 0) continue;
+        if (t > T - left) t = T - left;
+        const cx = ex - vx * t, cz = ez - vz * t;
+        if (cx * cx + cz * cz < R * R) {
+          inWay = o;
+          return false;
+        }
+      }
+      return true;
+    };
+    const take = (ox: number, oz: number, soft = false): boolean => {
+      u.ox = ox;
+      u.oz = oz;
+      u.wait = 0;
+      u.careful = soft;
+      return true;
+    };
+    const jig = (u.seed - 0.5) * 0.06;
+    // On a stair that turns a corner the middle is the even way up: the inside of the turn is steep.
+    const sc = this.nav.stairAt(to);
+    const turning = sc >= 0 && (sc & 3) !== ((sc >> 2) & 3);
+    if (turning && clear(0, 0)) return take(0, 0);
+    if (clear(rx + hx * jig, rz + hz * jig)) return take(rx + hx * jig, rz + hz * jig);
+    if (!turning && !last && clear(0, 0)) return take(0, 0);
+    if (clear(-rx, -rz)) return take(-rx, -rz);
+    if (last) {
+      // Stopping here: any corner of the cell will do - and the middle last, where one stands in everybody's way.
+      for (let k = 0; k < 4; k++) {
+        const ox = k & 1 ? L : -L, oz = k & 2 ? L : -L;
+        if (clear(ox, oz)) return take(ox, oz);
+      }
+      if (clear(0, 0)) return take(0, 0);
+    }
+    // Nobody runs into the one they have been standing beside: the way out past whoever shares this cell
+    // is taken at a careful pace, where there is room to get by at all.
+    let beside = false;
+    for (let i = 0; i < near.length && !beside; i++) beside = !near[i].seg && near[i].cell === u.cell;
+    if (beside) {
+      const blocked = inWay;
+      if (turning && clear(0, 0, true)) return take(0, 0, true);
+      if (clear(rx, rz, true)) return take(rx, rz, true);
+      if (!turning && !last && clear(0, 0, true)) return take(0, 0, true);
+      if (clear(-rx, -rz, true)) return take(-rx, -rz, true);
+      if (last) {
+        for (let k = 0; k < 4; k++) {
+          const ox = k & 1 ? L : -L, oz = k & 2 ? L : -L;
+          if (clear(ox, oz, true)) return take(ox, oz, true);
+        }
+        if (clear(0, 0, true)) return take(0, 0, true);
+      }
+      // Still nothing: whoever is in the way of a careful step is the one to wait for.
+      if (!inWay) inWay = blocked;
+    }
+    const o = inWay as Unit | null;
+    // Somebody on the move will be out of the way in a moment: that is not waiting yet.
+    if (o && o.seg) return false;
+    const waited = u.wait;
+    u.wait += dt;
+    // Somebody is standing there, and stays. An idle hand steps aside when asked. Failing that: is there
+    // a way round? On open ground there is. On a wall top, a stair, a bridge or in a drift there is not.
+    if (waited < BUMP.look && u.wait >= BUMP.look) {
+      if (o && this.makeWay(o, u, to)) return false;
+      if (this.goRound(u, to, last)) return false;
+    }
+    if (u.wait < BUMP.wait) return false;
+    // Waited long enough: go, and never mind who is standing there - straight at them, across the cell
+    // where they stand in it, so that it is a collision and not a lucky squeeze past.
+    this.stats.shoves++;
+    if (!o) return take(rx, rz);
+    const side = Math.max(-L, Math.min(L, (o.x - (bx + 0.5)) * -hz + (o.z - (bz + 0.5)) * hx));
+    return take(-hz * side, hx * side);
+  }
+  private readonly laneNear: Unit[] = [];
+
+  /**
+   * One of the crew with nothing to do, standing in the way of `u` who is bound for the cell `to`, steps
+   * into a free cell beside its own - the one farthest from whoever is coming. Fighters keep their posts.
+   */
+  private makeWay(o: Unit, u: Unit, to: number): boolean {
+    if (o.task || o.seg || o.path || o.rag || o.stun > 0 || o.role === 'guard' || o.role === 'archer') return false;
+    const x = cellX(o.cell), y = cellY(o.cell), z = cellZ(o.cell);
+    let best = -1, bestD = -1;
+    for (let k = 0; k < 8; k++) {
+      const nx = x + ROUND_X[k], nz = z + ROUND_Z[k];
+      const n = idx(nx, y, nz);
+      if (n === to || n === u.cell || !this.nav.standable(nx, y, nz) || !this.nav.canStep(o.cell, n)) continue;
+      let free = true;
+      this.forNear(0, nx + 0.5, nz + 0.5, 0.75, (q) => {
+        if (q.cell === n) free = false;
+      });
+      if (!free) continue;
+      const ddx = nx + 0.5 - u.x, ddz = nz + 0.5 - u.z;
+      const d = ddx * ddx + ddz * ddz;
+      if (d > bestD) {
+        bestD = d;
+        best = n;
+      }
+    }
+    if (best < 0) return false;
+    o.task = { t: 'goto', cell: best, hold: 1, shelter: false };
+    o.repath = 0;
+    return true;
+  }
+
+  /**
+   * Another way to where one of the crew is going, that does not lead through the cell `not`: taken if
+   * it is not much longer than what is left of the way they had. The time spent waiting is not forgotten:
+   * if the new way is no better, the wait runs out all the same.
+   */
+  private goRound(u: Unit, not: number, last: boolean): boolean {
+    const path = u.path;
+    if (!path || last || u.pi >= path.length - 1) return false;
+    const way = this.nav.findPath(u.cell, [path[path.length - 1]], 400, -1, -1, not);
+    if (!way || way.length === 0 || way.length > path.length - u.pi + BUMP.round) return false;
+    u.path = way;
+    u.pi = 0;
+    return true;
   }
 
   kill(u: Unit, kx = 0, ky = 0, kz = 0): void {
@@ -820,7 +1144,9 @@ export class Game {
       }
       u.carry = null;
       u.carryN = 0;
+      if (u.kit) this.world.costVersion++;
       u.kit = BT.None;
+      u.kitHp = 0;
     } else {
       this.stats.kills++;
       this.enemies--;
@@ -850,7 +1176,7 @@ export class Game {
         return true;
       }
       const H = w.terrain.h[colOf(x, z)];
-      if (y >= H && y - H <= 1 && !w.colBlocked[colOf(x, z)] && H >= SEA - (enemy ? 1 : 0)) {
+      if (y >= H && y - H <= 1 && !w.colBlocked[colOf(x, z)] && !(w.terrain.sea[colOf(x, z)] && H < SEA - (enemy ? 1 : 0))) {
         u.cell = idx(x, H, z);
         u.y = H;
         u.path = null;
@@ -902,13 +1228,20 @@ export class Game {
       }
       const fell = u.ragFromY - cellY(cell);
       u.cell = cell;
+      // It gets up where it came to lie, as near as the cell allows.
+      u.ox = clamp(rs.x - cellX(cell) - 0.5, -0.3, 0.3);
+      u.oz = clamp(rs.z - cellZ(cell) - 0.5, -0.3, 0.3);
       u.x = cellX(cell) + 0.5 + u.ox;
       u.z = cellZ(cell) + 0.5 + u.oz;
       u.y = this.nav.footY(cell, u.x, u.z);
       u.stun = 0.7;
+      u.spare = BUMP.spare;
+      u.wait = 0;
+      u.vx = 0;
+      u.vz = 0;
       u.qx = 0; u.qy = 0; u.qz = 0; u.qw = 1;
       u.navV = this.world.navVersion;
-      if (fell > 2.5 && u.kind !== 'maw') this.hurt(u, (fell - 2) * 9);
+      this.fallHurt(u, fell);
     }
   }
 
@@ -959,12 +1292,16 @@ export class Game {
     }
     const r = Math.ceil(radius);
     const cx = Math.floor(x), cy = Math.floor(y), cz = Math.floor(z);
+    const done = new Set<number>();
     for (let dy = -r; dy <= r; dy++) {
       for (let dz = -r; dz <= r; dz++) {
         for (let dx = -r; dx <= r; dx++) {
           const b = w.blockAt(cx + dx, cy + dy, cz + dz);
-          if (!b || !b.built) continue;
-          const ox = b.x + 0.5 - x, oy = b.y + 0.5 - y, oz = b.z + 0.5 - z;
+          if (!b || !b.built || done.has(b.id)) continue;
+          done.add(b.id);
+          // The nearest point of the piece: a stack two cells wide is as near as its nearest cell.
+          const n = sizeOf(b.type);
+          const ox = clamp(x, b.x + 0.5, b.x + n - 0.5) - x, oy = clamp(y, b.y + 0.5, b.y + n - 0.5) - y, oz = clamp(z, b.z + 0.5, b.z + n - 0.5) - z;
           const d = Math.hypot(ox, oy, oz);
           if (d > radius) continue;
           const f = 1 - d / radius;
@@ -1104,12 +1441,15 @@ export class Game {
     });
     const cx = Math.floor(x + p.vx * 0.02), cy = Math.floor(y), cz = Math.floor(z + p.vz * 0.02);
     const sp = Math.hypot(p.vx, p.vz) || 1;
+    const done = new Set<number>();
     for (let dy = -1; dy <= 1; dy++) {
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
           const b = w.blockAt(cx + dx, cy + dy, cz + dz);
-          if (!b || !b.built) continue;
-          const d = Math.hypot(b.x + 0.5 - x, b.y + 0.5 - y, b.z + 0.5 - z);
+          if (!b || !b.built || done.has(b.id)) continue;
+          done.add(b.id);
+          const n = sizeOf(b.type);
+          const d = Math.hypot(clamp(x, b.x + 0.5, b.x + n - 0.5) - x, clamp(y, b.y + 0.5, b.y + n - 0.5) - y, clamp(z, b.z + 0.5, b.z + n - 0.5) - z);
           if (d > 1.5) continue;
           this.damageBlock(b, UNITS.lobber.blockDmg * (1.15 - d * 0.55), (p.vx / sp) * 3, 1, (p.vz / sp) * 3, true);
         }
@@ -1385,13 +1725,15 @@ export class Game {
     return n;
   }
 
-  /** Loose masonry, boulders and falling trees hurt whoever they land on. */
+  /** Loose masonry, boulders and falling logs hurt whoever they land on; a log that comes at a standing tree brings it down. */
   private debrisHits(): void {
     const tp = this.tp;
     const tq = this.tq;
+    const e = this.ends;
+    const w = this.world;
     for (const d of this.phys.landings) {
       this.phys.read(d, tp, tq);
-      this.world.ev({ t: 'boulder', x: tp.x, y: tp.y, z: tp.z });
+      w.ev({ t: 'boulder', x: tp.x, y: tp.y, z: tp.z });
       this.forNear(1, tp.x, tp.z, CATAPULT.splash, (u, d2) => {
         if (Math.abs(u.y - tp.y) > 2.5) return;
         const dist = Math.sqrt(d2);
@@ -1400,25 +1742,74 @@ export class Game {
         this.hurt(u, CATAPULT.dmg * (0.35 + 0.65 * f), (u.x - tp.x) * inv * 7, 5, (u.z - tp.z) * inv * 7, true);
       });
     }
+    let fell: { n: ResNode; vx: number; vz: number }[] | null = null;
     for (const d of this.phys.debris) {
-      if (d.kind === DK_CHUNK || d.hitCd > 0 || d.age < 0.1 || d.wet) continue;
+      if (d.kind === DK_CHUNK || d.age < 0.1 || d.wet) continue;
+      if (d.kind === DK_LOG) {
+        // A log is long: what matters is what its length runs into, not where its middle is.
+        const over = d.pvx * d.pvx + d.pvz * d.pvz;
+        const v = this.phys.velOf(d);
+        const sp = Math.hypot(v.x, v.y, v.z);
+        const fells = d.power > 0 && over >= LOG.fell * LOG.fell;
+        const hurts = sp >= LOG.hurt && d.hitCd <= 0;
+        if (!fells && !hurts) continue;
+        this.phys.logEnds(d, e);
+        const abx = e.bx - e.ax, aby = e.by - e.ay, abz = e.bz - e.az;
+        const flat2 = abx * abx + abz * abz;
+        // The point of the log nearest to an upright thing standing at (x, z), as a share of its length.
+        const along = (x: number, z: number): number => (flat2 > 1e-6 ? clamp(((x - e.ax) * abx + (z - e.az) * abz) / flat2, 0, 1) : 0.5);
+        if (fells) {
+          const x0 = Math.floor(Math.min(e.ax, e.bx) - 0.9), x1 = Math.floor(Math.max(e.ax, e.bx) + 0.9);
+          const z0 = Math.floor(Math.min(e.az, e.bz) - 0.9), z1 = Math.floor(Math.max(e.az, e.bz) + 0.9);
+          const reach = LOG.r + TREE_BODY.r + 0.14;
+          for (let z = z0; z <= z1; z++) {
+            for (let x = x0; x <= x1; x++) {
+              const n = w.nodeAtCol(x, z);
+              if (!n || !n.alive || n.kind !== 'tree') continue;
+              const cx = n.x + 0.5, cz = n.z + 0.5;
+              const t = along(cx, cz);
+              const px = e.ax + abx * t, py = e.ay + aby * t, pz = e.az + abz * t;
+              if (py < n.y - 0.3 || py > n.y + TREE_BODY.h + 0.3) continue;
+              if ((cx - px) * (cx - px) + (cz - pz) * (cz - pz) > reach * reach) continue;
+              // It has to be coming at the trunk, not rolling away from it.
+              if (d.pvx * (cx - px) + d.pvz * (cz - pz) <= 0) continue;
+              if (d.power <= 0) continue;
+              if (!fell) fell = [];
+              if (fell.some((f) => f.n === n)) continue;
+              fell.push({ n, vx: d.pvx, vz: d.pvz });
+              d.power--; // it has done what it can
+            }
+          }
+        }
+        if (hurts) {
+          const mx = (e.ax + e.bx) * 0.5, mz = (e.az + e.bz) * 0.5;
+          // Everybody it rolls into goes down, not only the first of them.
+          for (let team = 0; team < 2; team++) {
+            this.forNear(team, mx, mz, LOG.half + LOG.r + 1, (u) => {
+              if (u.rag || !u.alive || d.hitCd > 0 || u.spawnT > 0.3) return;
+              const def = UNITS[u.kind];
+              const t = along(u.x, u.z);
+              const px = e.ax + abx * t, py = e.ay + aby * t, pz = e.az + abz * t;
+              const r = LOG.r + def.radius;
+              if ((u.x - px) * (u.x - px) + (u.z - pz) * (u.z - pz) > r * r) return;
+              if (Math.abs(py - (u.y + def.height * 0.5)) > def.height * 0.5 + LOG.r) return;
+              this.hurt(u, (sp - 2.4) * 1.6, v.x * 0.6, 2.5, v.z * 0.6, true);
+              // What is too heavy to be knocked over is not struck again at once.
+              if (u.alive && !u.rag) d.hitCd = 0.5;
+            });
+          }
+        }
+        continue;
+      }
+      if (d.hitCd > 0) continue;
       const v = this.phys.velOf(d);
       const sp = Math.hypot(v.x, v.y, v.z);
       if (sp < 3.4) continue;
       const vx = v.x, vz = v.z;
       this.phys.read(d, tp, tq);
-      let px = tp.x, py = tp.y, pz = tp.z;
-      let reach = 0.62;
-      let weight = d.kind === DK_BOULDER ? 9 : d.type === BT.Stone ? 6 : 2.6;
-      if (d.kind === DK_TREE) {
-        // The trunk's middle, in world space.
-        const l = d.size * 0.6;
-        px += 2 * (tq.x * tq.y - tq.w * tq.z) * l;
-        py += (1 - 2 * (tq.x * tq.x + tq.z * tq.z)) * l;
-        pz += 2 * (tq.y * tq.z + tq.w * tq.x) * l;
-        reach = 0.9;
-        weight = 4;
-      }
+      const px = tp.x, py = tp.y, pz = tp.z;
+      const reach = 0.62;
+      const weight = d.kind === DK_BOULDER ? 9 : d.type === BT.Stone ? 6 : 2.6;
       for (let team = d.kind === DK_BOULDER ? 1 : 0; team < 2; team++) {
         this.forNear(team, px, pz, reach + 0.6, (u, d2) => {
           if (u.rag || d.hitCd > 0) return;
@@ -1430,6 +1821,59 @@ export class Game {
           d.hitCd = 0.5;
         });
       }
+    }
+    if (fell) for (const f of fell) if (f.n.alive) this.fellTree(f.n, f.vx, f.vz, false);
+  }
+
+  /**
+   * A tree comes down, and falls apart into its logs: bodies of their own, which lie where they come to
+   * rest until someone carries them off. Felled with the axe, the trunk stands for a moment as three logs
+   * on end and goes over away from the cut - into the next tree, if one is in the way, and that one comes
+   * down too: each log of the falling trunk can bring down one tree. A tree brought down like that has
+   * less far to fall: its logs drop where it stood, and bring down nothing more.
+   */
+  fellTree(n: ResNode, dx: number, dz: number, byAxe: boolean): void {
+    const w = this.world;
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    w.removeNode(n, dx, dz);
+    this.stats.felled++;
+    const cx = n.x + 0.5, cz = n.z + 0.5;
+    for (let i = 0; i < TREE.logs; i++) {
+      if (this.phys.kept >= MAX_KEPT + 40) break;
+      if (byAxe) {
+        // On end, one on the other; the higher, the harder it is pushed, so that the whole trunk goes over one way.
+        // Each is also set turning the way it falls - the lowest most of all, or it would be left standing like a stump.
+        const push = 0.9 + i * 0.75;
+        const tip = 1.75 - i * 0.25;
+        this.phys.spawnLog(cx, n.y + LOG.half + 0.02 + i * (LOG.half * 2 + 0.02), cz, ux * push, 0, uz * push, true, n.seed + i * 0.31, uz * tip, -ux * tip).power = 1;
+      } else {
+        // Lying across the way it was pushed, in a low stack that rolls apart.
+        const push = Math.min(1.4, len * 0.35);
+        this.phys.spawnLog(cx + ux * 0.12 * i, n.y + LOG.r + 0.04 + i * (LOG.r * 2 + 0.04), cz + uz * 0.12 * i, ux * push, 0, uz * push, false, n.seed + i * 0.31);
+      }
+    }
+    w.ev({ t: 'treeFall', x: cx, y: n.y, z: cz, a: ux, b: uz, n: byAxe ? 1 : 0 });
+    // The wood comes back, in time.
+    const wait = 1.2 + this.rand() * 0.8;
+    w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * wait, kind: 'tree' });
+    w.regrow.sort((a, b) => a.at - b.at);
+  }
+
+  /** With more fallen blocks and logs lying about than the island can keep track of, the oldest are swept into heaps. */
+  private sweepKept(): void {
+    if (this.phys.kept <= MAX_KEPT) return;
+    const list = this.phys.debris.filter((d) => d.keep && d.rest > 3 && !d.claim).sort((a, b) => a.id - b.id);
+    for (const d of list) {
+      if (this.phys.kept <= MAX_KEPT) break;
+      this.phys.read(d, this.tp, this.tq);
+      const kind = d.res!;
+      this.phys.take(d);
+      const x = clamp(Math.floor(this.tp.x), 1, MAP - 2), z = clamp(Math.floor(this.tp.z), 1, MAP - 2);
+      const y = Math.max(1, Math.round(this.tp.y - 0.4));
+      // (Straight onto a heap: `dropLoose` would only make a body of a log again.)
+      const c = this.nav.standable(x, y, z) ? idx(x, y, z) : this.nav.nearestStandable(x, y, z, 5);
+      if (c >= 0) w_add(this.world, c, kind);
     }
   }
 
@@ -1737,6 +2181,7 @@ export class Game {
         continue;
       }
       if (u.slow > 0) u.slow -= dt;
+      if (u.spare > 0) u.spare -= dt;
       if (u.navV !== w.navVersion && !u.seg) {
         u.navV = w.navVersion;
         if (!this.checkFooting(u)) continue;
@@ -1745,6 +2190,7 @@ export class Game {
       else tickRaider(this, u, dt);
     }
 
+    this.bumps();
     this.tickTurrets(dt);
     this.tickWards(dt);
     this.tickLamps(dt);
@@ -1774,6 +2220,7 @@ export class Game {
         this.looseNavV = w.navVersion;
         this.settleLoose();
       }
+      this.sweepKept();
       this.unreachable = 0;
       for (const id of w.blueprints) if (w.blocks[id]!.badUntil > this.time) this.unreachable++;
       this.hints();
@@ -1802,15 +2249,15 @@ export class Game {
     else if (r.flax >= 3 && !has(BT.Loom)) this.hint('loom', 'Flax is lying unused. A loom works it into rope, for bows and war machines.');
     else if (r.ore >= 3 && !has(BT.Furnace)) this.hint('furnace', 'Ore is no use raw. A furnace smelts it into iron, burning one brimstone for every three ore.');
     else if (r.ore >= 3 && r.brim < 1 && has(BT.Furnace)) {
-      this.hint('brim', 'The furnace is cold: it needs brimstone. Look for vents crusted with yellow, work them, then dig under them.');
+      this.hint('brim', 'The furnace is cold: it needs brimstone. It shows yellow in the bare rock, and lies under the vents: dig it out, or sink a mine for it.');
     } else if (this.day >= 2 && r.rope < 2 && r.flax === 0 && this.countRole('forager') === 0 && w.nodes.some((n) => n && n.kind === 'flax')) {
       this.hint('forager', 'Rope is running low. Send a forager to the blue-flowered flax, and build a loom to work it.');
     } else if (this.day >= 2 && r.iron < 4 && r.ore === 0 && this.countRole('miner') === 0) {
-      this.hint('miner', 'Iron is running low. Miners work the rust-red outcrops; the ore lies in the rock beneath, so mark the ground there to dig.');
+      this.hint('miner', 'Iron is running low. Miners work the rust-red outcrops; the ore lies in the rock beneath, so mark the ground there to dig - or drive a mine down: the deep rock is the rich rock.');
     }
     if (this.hinted.size === before) {
       let tight: ResKind | null = null;
-      for (const k of ['stone', 'wood', 'logs', 'ore'] as const) if (this.res[k] >= CAMP_CAP - 6 && this.roomFor(k) <= 6) tight = k;
+      for (const k of ['stone', 'wood', 'logs', 'ore', 'gravel', 'brim'] as const) if (this.res[k] >= CAMP_CAP - 6 && this.roomFor(k) <= 4) tight = k;
       let dark = false;
       for (const id of w.lamps) {
         const b = w.blocks[id]!;
@@ -1819,7 +2266,7 @@ export class Game {
       let spans = false;
       for (const id of w.structs) if (w.blocks[id]!.type === BT.Span) spans = true;
       if (tight) {
-        this.hint('stock', `The camp is nearly full of ${RES_NAME[tight]}, and it only holds ${CAMP_CAP} of each. Lay out stockpiles: each pallet takes ${PILE_CAP} of one material, and the gatherers stop when there is no room.`);
+        this.hint('stock', `The camp is nearly full of ${RES_NAME[tight]}, and it only holds ${CAMP_CAP} of each. Lay out stockpiles: each stack takes one material (${PILE_CAPS[tight]} ${RES_NAME[tight]}), and what finds no room is left lying where it was got.`);
       } else if (dark) {
         this.hint('dark', 'A ward stands outside the beacon\'s light and is dark. Carry the light to it with relay lamps: each must stand in the light of the beacon, a lit cairn or another lit relay.');
       } else if (this.day >= 2 && !spans && this.clock > 20 && !this.night) {
@@ -1844,7 +2291,7 @@ export class Game {
       this.forNear(0, x + 0.5, z + 0.5, 1.2, () => { busy = true; });
       if (busy) continue;
       if (r.kind === 'flax') this.world.addNode('flax', x, z, this.rng.int(4, 6));
-      else this.world.addNode('tree', x, z, this.rng.int(5, 8));
+      else this.world.addNode('tree', x, z, TREE.chops);
       return;
     }
   }
@@ -1854,10 +2301,13 @@ export class Game {
     const w = this.world;
     const dx = n.x + 0.5 - by.x;
     const dz = n.z + 0.5 - by.z;
+    if (n.kind === 'tree') {
+      this.fellTree(n, dx, dz, true);
+      return;
+    }
     w.removeNode(n, dx, dz);
-    if (n.kind === 'tree' || n.kind === 'flax') {
-      if (n.kind === 'tree') this.phys.spawnTree(n.x + 0.5, n.y, n.z + 0.5, dx, dz, 2.6 + n.seed * 1.0, n.seed);
-      const wait = n.kind === 'tree' ? 1.2 + this.rand() * 0.8 : 0.9 + this.rand() * 0.5;
+    if (n.kind === 'flax') {
+      const wait = 0.9 + this.rand() * 0.5;
       w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * wait, kind: n.kind });
       w.regrow.sort((a, b) => a.at - b.at);
     } else {
@@ -1866,8 +2316,8 @@ export class Game {
         this.hint(
           n.kind,
           n.kind === 'ore'
-            ? 'That outcrop is worked out, but it only marked the place: the lode lies in the rock below. Mark the ground there to dig.'
-            : 'The vent is worked out, but the brimstone itself lies a few cells down in the rock. Mark the ground there to dig.',
+            ? 'That outcrop is worked out, but it only marked the place: the lode lies in the rock below. Mark the ground there to dig, or mine into it.'
+            : 'The vent is worked out, but the brimstone itself lies a few cells down in the rock. Mark the ground there to dig, or mine into it.',
         );
       }
     }
@@ -1893,10 +2343,37 @@ export class Game {
       if (!sup[i]) continue;
       const b = w.addBlueprint(ok[i].type, ok[i].x, ok[i].y, ok[i].z, ok[i].dir ?? 0);
       if (!b) continue;
-      if (b.type === BT.Depot && ok[i].want) b.want = ok[i].want!;
+      if (b.type === BT.Depot && ok[i].want) b.want = ok[i].want === 'gravel' ? 'stone' : ok[i].want!;
       placed++;
     }
     return { placed, refused: cells.length - placed };
+  }
+
+  /**
+   * Have the crew take a lamp up and set it down somewhere else. Its new place is marked like a
+   * blueprint, but costs nothing: a builder fetches the lamp itself. Until then it goes on working
+   * where it stands. Returns false if it cannot stand in the new place.
+   */
+  moveLamp(id: number, x: number, y: number, z: number): boolean {
+    const w = this.world;
+    const old = w.blocks[id];
+    if (!old || !old.built || !MOVABLE.includes(old.type) || old.demolish) return false;
+    if (old.to) {
+      // It was already on its way somewhere: the new order replaces the old.
+      const prev = w.blocks[old.to];
+      if (prev && !prev.built) w.removeBlock(prev, 'cancel');
+      old.to = 0;
+    }
+    if (!w.canPlace(old.type, x, y, z)) return false;
+    if (old.type === BT.Kindler && !w.cairnNear(x, z)) return false;
+    if (!w.planSupport([{ x, y, z, type: old.type }])[0]) return false;
+    const bp = w.addBlueprint(old.type, x, y, z, old.dir);
+    if (!bp) return false;
+    bp.from = old.id;
+    old.to = bp.id;
+    w.costVersion++;
+    w.ev({ t: 'blockMark', block: old });
+    return true;
   }
 
   /** Withdraw a blueprint, or mark a finished block to be taken down (toggle). */
@@ -1909,6 +2386,12 @@ export class Game {
     b.demolish = !b.demolish;
     if (b.demolish) w.demolish.add(b.id);
     else w.demolish.delete(b.id);
+    if (b.demolish && b.to) {
+      // Taken down instead of moved.
+      const bp = w.blocks[b.to];
+      if (bp && !bp.built) w.removeBlock(bp, 'cancel');
+      b.to = 0;
+    }
     w.ev({ t: 'blockMark', block: b });
   }
 
@@ -1928,7 +2411,7 @@ export class Game {
         n++;
       }
       const H = w.terrain.h[col];
-      for (let y = H; y < H + 30 && y < 38; y++) {
+      for (let y = H; y < H + 30 && y < MAXY - 2; y++) {
         const b = w.blockAt(c.x, y, c.z);
         if (!b) continue;
         if (!b.built) w.removeBlock(b, 'cancel');
@@ -1945,7 +2428,8 @@ export class Game {
 
   /**
    * Mark columns to be dug `depth` levels further down, on top of what is already marked there
-   * (never below the sea, and at most DIG_DEPTH at a time). Returns how many columns took a mark.
+   * (down to the bedrock inland, only to the tide line near the sea, and at most DIG_DEPTH at a time).
+   * Returns how many columns took a mark.
    */
   markDig(cols: { x: number; z: number }[], depth = 1): number {
     const w = this.world;
@@ -1956,7 +2440,7 @@ export class Game {
       if (!w.canDig(c.x, c.z)) continue;
       if (c.x >= bc.x - 2 && c.x <= bc.x + 3 && c.z >= bc.z - 2 && c.z <= bc.z + 3) continue;
       const col = colOf(c.x, c.z);
-      const want = Math.min(DIG_DEPTH, w.terrain.h[col] - SEA, w.digMark[col] + add);
+      const want = Math.min(DIG_DEPTH, w.terrain.h[col] - w.terrain.low[col], w.digMark[col] + add);
       if (want <= w.digMark[col]) continue;
       w.setDig(c.x, c.z, want);
       n++;
@@ -1965,27 +2449,30 @@ export class Game {
   }
 
   /**
-   * Mark a passage to be dug: cells in a row, each with the level of its floor. It is two cells
-   * high, three where the floor steps (so that there is room to jump). Where too little ground
-   * lies over it for a roof, it becomes an open cutting instead. Returns how many cells were marked.
+   * Mark a mine: cells in a row, each with the level of its floor - a drift, or row after row of a
+   * gallery. It is two cells high, three where the floor steps (so that there is room to jump). Where too
+   * little ground lies over it for a roof, it becomes an open cutting instead. Returns how many cells were marked.
    */
-  markTunnel(path: { x: number; z: number; f: number }[]): number {
+  markMine(path: { x: number; z: number; f: number }[]): number {
     const w = this.world;
     const t = w.terrain;
     const bc = w.beacon;
     let n = 0;
     for (let i = 0; i < path.length; i++) {
       const p = path[i];
-      if (p.x < 2 || p.z < 2 || p.x >= MAP - 2 || p.z >= MAP - 2 || p.f < SEA) continue;
+      if (p.x < 2 || p.z < 2 || p.x >= MAP - 2 || p.z >= MAP - 2) continue;
       if (p.x >= bc.x - 3 && p.x <= bc.x + 4 && p.z >= bc.z - 3 && p.z <= bc.z + 4) continue;
       const col = colOf(p.x, p.z);
+      if (p.f < t.low[col]) continue; // too near the sea to go below the tide, or into the bedrock
       const H = t.h[col];
       if (H <= p.f) continue; // open already at this level
       let top = p.f;
-      if (i > 0) top = Math.max(top, path[i - 1].f);
-      if (i + 1 < path.length) top = Math.max(top, path[i + 1].f);
+      // Headroom over a step: only between two cells that are next to each other (a gallery's rows are not).
+      const next = (q: { x: number; z: number; f: number }): boolean => Math.abs(q.x - p.x) + Math.abs(q.z - p.z) === 1;
+      if (i > 0 && next(path[i - 1])) top = Math.max(top, path[i - 1].f);
+      if (i + 1 < path.length && next(path[i + 1])) top = Math.max(top, path[i + 1].f);
       top += 1;
-      if (top > H - 1 - TUNNEL.roof) {
+      if (top > H - 1 - MINE.roof) {
         if (!w.canDig(p.x, p.z)) continue;
         const depth = Math.min(DIG_DEPTH, H - p.f);
         if (w.digMark[col] < depth) {
@@ -2092,12 +2579,23 @@ export class Game {
   blueprintNeed(): Cost {
     const w = this.world;
     // Blueprints come and go with events; the count and the newest id together are a cheap fingerprint.
-    const v = w.blueprints.size * 100003 + w.blocks.length;
+    const v = w.blueprints.size * 100003 + w.blocks.length + w.costVersion * 7919;
     if (v !== this.needV) {
       this.needV = v;
       const total: Cost = {};
+      // A kit already in someone's hands - paid for, or a lamp taken up to be set down elsewhere - is all that one
+      // blueprint of its kind still needs. (`costVersion` moves whenever a kit is taken up or put down.)
+      const held = new Map<BT, number>();
+      for (const u of this.units) if (u.alive && u.team === 0 && u.kit) held.set(u.kit, (held.get(u.kit) ?? 0) + 1);
       for (const id of w.blueprints) {
-        const k = BLOCKS[w.blocks[id]!.type].cost;
+        const b = w.blocks[id]!;
+        if (b.from) continue; // the new place of a lamp that is being moved: the lamp itself is all it needs
+        const inHand = held.get(b.type) ?? 0;
+        if (inHand > 0) {
+          held.set(b.type, inHand - 1);
+          continue;
+        }
+        const k = BLOCKS[b.type].cost;
         for (const r of SPEND) if (k[r]) total[r] = (total[r] ?? 0) + k[r]!;
       }
       this.needCache = total;
@@ -2151,6 +2649,7 @@ export class Game {
       mixF(c.progress);
     }
     mix(this.phys.bodyCount);
+    mix(this.phys.kept);
     mix(this.projs.length);
     return h >>> 0;
   }

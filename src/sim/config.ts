@@ -2,10 +2,12 @@
 // The simulation is deliberately free of DOM / rendering code so it can run headless (see scripts/simtest.ts).
 
 export const MAP = 128; // columns per side
-export const MAXY = 40; // build ceiling (cells)
-export const SEA = 3; // lowest terrain height that stays dry
-export const WATER_HIGH = 2.55; // water surface by day
-export const WATER_LOW = 2.12; // water surface at night (ebb)
+/** Levels of rock under the sea floor. The whole island stands on them, so that a mine can go down below the tide. */
+export const DEEP = 12;
+export const MAXY = 40 + DEEP; // build ceiling (cells)
+export const SEA = 3 + DEEP; // lowest terrain height that stays dry
+export const WATER_HIGH = SEA - 0.45; // water surface by day
+export const WATER_LOW = SEA - 0.88; // water surface at night (ebb)
 export const GRID_N = MAP * MAP * MAXY;
 export const TICK = 1 / 60;
 
@@ -36,20 +38,22 @@ export const M_ORE = 5;
 export const M_BRIM = 6;
 
 // ---- materials --------------------------------------------------------------------------------------
-// Three things come out of the island raw and are worked up in a workshop before anything can be
-// made of them: logs into planks, flax into rope, ore (with brimstone) into iron.
-// In the code `wood` is always planks and `iron` is always smelted iron.
-// A fourth thing is made from two that were already worked: brimglass, the lit heart of every ward,
+// Four things come out of the island raw and are worked up before anything can be made of them:
+// logs into planks, flax into rope, ore (with brimstone) into iron - each in a workshop - and gravel,
+// the broken rock of the diggings, which is set into blocks of stone wherever ten of it are stored together.
+// In the code `wood` is always planks, `stone` is always dressed blocks and `iron` is always smelted iron.
+// A fifth thing is made from two that were already worked: brimglass, the lit heart of every ward,
 // cast from iron and brimstone at a lamp bench (`glass` in the code).
-export type ResKind = 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'earth' | 'logs' | 'ore' | 'flax';
+// Soil is not a material at all: what is dug out of it is thrown aside.
+export type ResKind = 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'gravel' | 'logs' | 'ore' | 'flax';
 /** What blueprints and weapons are paid for with. */
-export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth'] as const;
+export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass'] as const;
 export type SpendKind = (typeof SPEND)[number];
-export const ALL_RES: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth', 'logs', 'ore', 'flax'];
+export const ALL_RES: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax'];
 export type Cost = Partial<Record<SpendKind, number>>;
 
 export const RES_NAME: Record<ResKind, string> = {
-  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimstone', glass: 'brimglass', earth: 'earth', logs: 'logs', ore: 'ore', flax: 'flax',
+  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimstone', glass: 'brimglass', gravel: 'gravel', logs: 'logs', ore: 'ore', flax: 'flax',
 };
 
 export function costText(c: Cost): string {
@@ -75,7 +79,7 @@ export enum BT {
   Loom = 12,
   Furnace = 13,
   Ward = 14,
-  /** Not a block: a load of earth that becomes ground when it is tipped out. */
+  /** Not a block: spoil from the diggings, which becomes ground where it is tipped out. */
   Earth = 15,
   Span = 16,
   Bench = 17,
@@ -149,6 +153,8 @@ export interface BlockDef {
   /** May be dragged out as a wall / floor. */
   drag: boolean;
   buildTime: number;
+  /** The edge of the cube of cells it fills, when that is more than one. Its place (x, y, z) is the lowest corner. */
+  size?: number;
 }
 
 const STRUCT = F_SOLID_P | F_SOLID_E | F_SUPPORT | F_STRUCT;
@@ -197,12 +203,12 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Depot]: {
     type: BT.Depot, key: 'depot', name: 'Stockpile',
-    desc: 'A pallet that holds 20 of one material - whatever is set down on it first. The camp at the beacon only holds 50 of each: without stockpiles the gatherers stop. Drag out a yard; the crew leaves aisles.',
-    cost: { wood: 2 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: true, buildTime: 0.4,
+    desc: 'A stack two cells square and two high, for one material - whatever is set down on it first: 4 logs, 12 planks, 10 gravel (which is set into 4 blocks of stone as soon as it is all there), or 10 of anything else. The camp at the beacon only holds 50 of each. Drag out a yard; aisles are left between the stacks.',
+    cost: { wood: 4 }, hp: 80, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: true, buildTime: 0.5, size: 2,
   },
   [BT.Sawhorse]: {
     type: BT.Sawhorse, key: 'sawhorse', name: 'Sawhorse',
-    desc: 'A crafter saws logs into planks here: two planks from every log. Nothing is built from raw logs.',
+    desc: 'A crafter saws logs into planks here: three planks from every log. Nothing is built from raw logs.',
     cost: { wood: 4 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.5,
   },
   [BT.Loom]: {
@@ -217,7 +223,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Ballista]: {
     type: BT.Ballista, key: 'ballista', name: 'Ballista',
-    desc: 'Fires a heavy bolt on its own, then takes a long time to wind back. Needs a clear line of fire - put it up high.',
+    desc: 'Fires a heavy bolt on its own, then takes a very long time to wind back. Needs a clear line of fire - put it up high.',
     cost: { wood: 8, iron: 6, rope: 2 }, hp: 70, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8,
   },
   [BT.Catapult]: {
@@ -247,7 +253,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Relay]: {
     type: BT.Relay, key: 'relay', name: 'Relay lamp',
-    desc: 'Carries the beacon\'s light on. Wards only work in that light: within 14 cells of the beacon, or 8 of a lit relay or cairn. Relays light each other in a chain.',
+    desc: 'Carries the beacon\'s light on. Wards only work in that light: within 14 cells of the beacon, or 8 of a lit relay or cairn. Relays light each other in a chain; a thread of light shows where each takes its light from and what it feeds.',
     cost: { stone: 2, glass: 1 }, hp: 50, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.5,
   },
   [BT.Ward]: {
@@ -271,11 +277,16 @@ export const BLOCKS: Record<number, BlockDef> = {
     cost: { stone: 4, glass: 3 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.8,
   },
   [BT.Earth]: {
-    type: BT.Earth, key: 'earth', name: 'Earth',
-    desc: 'Tip earth you have dug back out, and the ground rises one level.',
-    cost: { earth: 1 }, hp: 10, flags: F_DEVICE, span: 0, density: 1.5, breakCost: 0, stack: 1, drag: true, buildTime: 0.35,
+    type: BT.Earth, key: 'earth', name: 'Fill',
+    desc: 'Raise the ground one level with spoil from the diggings. It costs nothing but the work.',
+    cost: {}, hp: 10, flags: F_DEVICE, span: 0, density: 1.5, breakCost: 0, stack: 1, drag: true, buildTime: 0.9,
   },
 };
+
+/** The edge of the cube of cells a piece fills: 2 for a stockpile, 1 for everything else. */
+export const sizeOf = (type: BT): number => BLOCKS[type]?.size ?? 1;
+/** The lamps the crew can take up and set down somewhere else. */
+export const MOVABLE: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
 
 /** The build toolbar, left to right, group by group. Within the open group the pieces have the keys 1-9. */
 export const BUILD_ORDER: BT[] = [
@@ -313,13 +324,13 @@ export interface Recipe {
 }
 
 export const RECIPES: Partial<Record<number, Recipe>> = {
-  [BT.Sawhorse]: { in: { logs: 1 }, out: 'wood', n: 2, time: 2.2 },
+  [BT.Sawhorse]: { in: { logs: 1 }, out: 'wood', n: 3, time: 2.6 },
   [BT.Loom]: { in: { flax: 1 }, out: 'rope', n: 1, time: 3.0 },
   [BT.Furnace]: { in: { ore: 3, brim: 1 }, out: 'iron', n: 3, time: 6.0 },
   [BT.Bench]: { in: { iron: 1, brim: 3 }, out: 'glass', n: 1, time: 5.0 },
 };
-/** The furnace stops when there is this much iron beyond what the blueprints ask for: brimstone is too scarce to burn for nothing. */
-export const IRON_AHEAD = 8;
+/** The furnace stops when there is this much iron beyond what the blueprints ask for. */
+export const IRON_AHEAD = 24;
 
 // ---- units -----------------------------------------------------------------------------------------
 export type UnitKind = 'worker' | 'scuttler' | 'breaker' | 'lobber' | 'maw';
@@ -351,26 +362,39 @@ export const ARCHER = { hp: 46, dmg: 12, cd: 1.5, range: 10.5 };
 /** Getting up a level without stairs: seconds lost to one jump, and how much worse it is with a load. */
 export const JUMP = { time: 0.45, loaded: 1.5, down: 0.12 };
 
+/** What one of the crew carries at a time: three of anything worked... */
 export const CARRY_CAP = 3;
-/** Earth is loose and light work: a basket takes more of it. A log is a shoulder-load: two at most. */
-export const EARTH_CAP = 5;
-export const LOG_CAP = 2;
-export const carryCap = (kind: ResKind | null): number => (kind === 'earth' ? EARTH_CAP : kind === 'logs' ? LOG_CAP : CARRY_CAP);
+/** ...a basket of what comes out of the ground, or a single log (which is two cells long). */
+export const BASKET: Partial<Record<ResKind, number>> = { gravel: 10, ore: 5, brim: 5, logs: 1 };
+export const carryCap = (kind: ResKind | null): number => (kind && BASKET[kind]) || CARRY_CAP;
 
 export type NodeKind = 'tree' | 'rock' | 'ore' | 'flax' | 'brim';
-// A log is two planks, so felling one takes a good while and two are a full load.
-export const GATHER_TIME: Record<NodeKind, number> = { tree: 2.8, rock: 1.5, ore: 3.0, flax: 1.4, brim: 3.0 };
-export const NODE_RES: Record<NodeKind, ResKind> = { tree: 'logs', rock: 'stone', ore: 'ore', flax: 'flax', brim: 'brim' };
+/** Seconds for one stroke of work at a tree, a boulder, an outcrop, a stand of flax, a vent. */
+export const GATHER_TIME: Record<NodeKind, number> = { tree: 2.2, rock: 1.5, ore: 3.0, flax: 1.4, brim: 3.0 };
+export const NODE_RES: Record<NodeKind, ResKind> = { tree: 'logs', rock: 'gravel', ore: 'ore', flax: 'flax', brim: 'brim' };
+/** What one stroke brings in. A tree gives nothing until it falls: then it lies there as logs. */
+export const NODE_YIELD: Record<NodeKind, number> = { tree: 0, rock: 3, ore: 2, flax: 1, brim: 2 };
+/** A tree comes down after this many strokes of the axe, and falls apart into this many logs. */
+export const TREE = { chops: 3, logs: 3 };
 
 /** Seconds to dig one cell of ground, and what comes out of it. */
 export const DIG_TIME: Record<number, number> = {
   [M_SAND]: 1.0, [M_GRASS]: 1.0, [M_DIRT]: 1.0, [M_SEABED]: 1.0, [M_ROCK]: 1.5, [M_ORE]: 2.4, [M_BRIM]: 2.4,
 };
-export const DUG_RES: Record<number, ResKind> = {
-  [M_SAND]: 'earth', [M_GRASS]: 'earth', [M_DIRT]: 'earth', [M_SEABED]: 'earth', [M_ROCK]: 'stone', [M_ORE]: 'ore', [M_BRIM]: 'brim',
+/** What a cell of ground gives: rock breaks into gravel, a lode gives its ore, a pocket its brimstone. Soil gives nothing worth keeping. */
+export const DUG_RES: Record<number, ResKind | null> = {
+  [M_SAND]: null, [M_GRASS]: null, [M_DIRT]: null, [M_SEABED]: null, [M_ROCK]: 'gravel', [M_ORE]: 'ore', [M_BRIM]: 'brim',
 };
+/**
+ * How much: `min` to `max` from every cell, and one more for every `per` levels the cell lay below the
+ * ground as it first was (`extra` at most). The deep rock is the rich rock.
+ */
+export const YIELD = { min: 2, max: 4, per: 4, extra: 4 };
+/** `roll` is a number in [0, 1) that belongs to the cell (so that every player's game gives the same). */
+export const dugYield = (depth: number, roll: number): number =>
+  YIELD.min + Math.min(YIELD.max - YIELD.min, Math.floor(roll * (YIELD.max - YIELD.min + 1))) + Math.min(YIELD.extra, Math.floor(Math.max(0, depth) / YIELD.per));
 /** How deep one column may be marked for digging at a time (the dig tool marks 1 to this many levels at a stroke). */
-export const DIG_DEPTH = 8;
+export const DIG_DEPTH = 12;
 /** How far the ground may be raised above where it lay when the island was new. */
 export const FILL_RISE = 4;
 
@@ -382,24 +406,24 @@ export const KIT_COST: Record<'guard' | 'archer', Cost> = {
   archer: { wood: 2, rope: 1 },
 };
 
-export const START_RES: Record<ResKind, number> = { wood: 30, stone: 30, iron: 8, rope: 6, brim: 6, glass: 0, earth: 0, logs: 8, ore: 0, flax: 0 };
+export const START_RES: Record<ResKind, number> = { wood: 30, stone: 30, iron: 8, rope: 6, brim: 6, glass: 0, gravel: 0, logs: 6, ore: 0, flax: 0 };
 export const START_WORKERS = 6;
 
-// The ballista looses a quarter as often as it first did (every 9.6 s, was 2.4 s).
-export const BALLISTA = { range: 15, minRange: 2.2, cd: 9.6, dmg: 46, speed: 30, knock: 9 };
+// The ballista is slow to wind: a bolt every 14.4 s (it was 9.6 s, and 2.4 s before that).
+export const BALLISTA = { range: 15, minRange: 2.2, cd: 14.4, dmg: 46, speed: 30, knock: 9 };
 export const CATAPULT = { range: 24, minRange: 8, cd: 6.5, dmg: 40, splash: 2.2, flight: 1.9 };
 export const KEG = { radius: 3.3, dmg: 120, blockDmg: 460, trigger: 1.6 };
 export const SPIKES = { dmg: 14, uses: 14 };
-/** A ward sears every raider its light reaches, a few times a second, and slows all but the largest. */
-export const WARD = { range: 6, dps: 9, slow: 0.65, tick: 0.5 };
+/** A ward sears every raider its light reaches, several times a second, and slows all but the largest. */
+export const WARD = { range: 6, dps: 11, slow: 0.65, tick: 0.3 };
 /** The beacon's light, in which wards work: how far it reaches from the beacon, from a relay lamp and from a lit cairn. */
 export const LIGHT = { beacon: 14, relay: 8, cairn: 9 };
 /** A spark ward: sparks follow their mark; `burst` in a row and it must cool. */
-export const SPARK = { range: 9, dmg: 13, cd: 0.75, speed: 13, burst: 6, cool: 7, life: 2.2 };
+export const SPARK = { range: 9, dmg: 13, cd: 0.45, speed: 15, burst: 6, cool: 5, life: 2.2 };
 /** A mend ward heals the crew around it. */
-export const MEND = { range: 5, hps: 3, tick: 0.5 };
+export const MEND = { range: 5, hps: 4, tick: 0.3 };
 /** A kindling ward wakes a cairn light within `range` cells in `time` seconds. */
-export const KINDLE = { range: 3, time: 55 };
+export const KINDLE = { range: 3, time: 45 };
 /** What a lit cairn is worth: islanders guided ashore each dawn. */
 export const CAIRN_ARRIVALS = 1;
 /**
@@ -410,20 +434,50 @@ export const CAIRN_ARRIVALS = 1;
 export const DROWNED = { share: 0.2, gloom: 8, slow: 2, every: 18, call: 2, max: 7 };
 
 // ---- stores ------------------------------------------------------------------------------------------
-/** The camp at the beacon holds this much of every material; a stockpile pallet holds this much of one. */
+/** The camp at the beacon holds this much of every material. */
 export const CAMP_CAP = 50;
-export const PILE_CAP = 20;
+/** A stockpile holds one material, and this much of it: what fits in a stack two cells square and two high. */
+export const PILE_CAPS: Record<ResKind, number> = { logs: 4, wood: 12, gravel: 10, stone: 4, ore: 10, brim: 10, iron: 10, rope: 10, flax: 10, glass: 10 };
+/** Gravel is set into stone wherever this much of it lies in one store: `per` gravel make `makes` blocks. */
+export const GRAVEL = { per: 10, makes: 4 };
 /** Goods with no store to go to lie loose on the ground, this much of one material to a cell, until they are carried in. */
 export const LOOSE_CAP = 12;
 
-// ---- tunnels -----------------------------------------------------------------------------------------
-/** How long one drag of the tunnel tool may be, and how much rock must stay overhead for it to be a tunnel and not a cutting. */
-export const TUNNEL = { max: 40, roof: 1 };
+// ---- mines -------------------------------------------------------------------------------------------
+/**
+ * The mine tool: how long one drift may be, how much rock must stay overhead for it to be a drift and not
+ * a cutting, the longest side of a gallery, and the most cells one stroke may mark.
+ */
+export const MINE = { max: 40, roof: 1, room: 16, cells: 600 };
+
+// ---- bodies ------------------------------------------------------------------------------------------
+/**
+ * A log is a body of its own once the tree is down: this thick and this long, until someone carries it off.
+ * One that comes at a standing tree faster than `fell` (over the ground) brings that tree down as well;
+ * faster than `hurt`, it knocks down whoever is in its way.
+ */
+export const LOG = { r: 0.4, half: 0.92, fell: 2.4, hurt: 3.4 };
+/** The trunk of a standing tree, as the logs and tumbling bodies meet it: its radius and its height. */
+export const TREE_BODY = { r: 0.39, h: 5.5 };
+/**
+ * The crew get in each other's way. Two of them closer than `dist`, coming together faster than `speed`,
+ * both go down. They keep `lane` to the right of their way to pass each other. Past whoever stands in
+ * the same cell they step out at `pace`, a careful walk, if that leaves `edge` between the two. Where
+ * somebody stands in the way farther on they look for a way round after `look` seconds - one at most
+ * `round` cells longer - and with none to be had they wait `wait` seconds in all and then go regardless.
+ * They are let be for `spare` seconds after getting back up.
+ */
+export const BUMP = { dist: 0.3, speed: 1.2, lane: 0.26, pace: 1.1, edge: 0.15, look: 0.3, round: 5, wait: 1.0, spare: 2.5 };
+/** A fall hurts everyone but the maw: this much for every cell fallen beyond `free`. */
+export const FALL = { free: 1.5, dmg: 9 };
 
 export const BEACON_HP = 700;
 /** Share of a raider's block damage that lands on the beacon per blow. */
 export const BEACON_DMG = 0.35;
 /** How far a lobber throws: at the crew, at war machines, at the beacon. */
 export const LOBBER = { crew: 11, machine: 13, beacon: 10.5 };
+/** Rubble that flies and is gone again. */
 export const MAX_DEBRIS = 240;
+/** Fallen blocks and logs, which stay until they are carried off: beyond this many the oldest are swept into heaps. */
+export const MAX_KEPT = 360;
 export const GRAVITY = 22;

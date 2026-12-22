@@ -5,6 +5,7 @@
 import type { Role } from '../sim/config';
 import { type Geo, type Skin, ball, box, cone, cyl, ico, lathe, model, prism, taper, torus, tube } from './kit';
 import { P, TRADE } from './palette';
+import { logParts } from './goods';
 
 export const RIG = {
   hipY: 0.3,
@@ -314,15 +315,29 @@ export function shield(): Geo {
 // Sitting on the basket's mouth (the origin). The view scales the height by how much is carried.
 
 export const LOAD = {
-  // Logs, as they come from the tree.
+  // One whole log, as it comes from the tree: 0.8 thick and 1.84 long, the same log that lies in a
+  // stockpile. It rides overhead in a cradle on a pack frame that stands in the basket, lashed down,
+  // with its length along the way the figure walks. Its middle is straight above the basket's
+  // mouth, so it sits right whichever way the load is turned; drawn unturned and at its true size
+  // it clears every hat and passes under a two-block ceiling.
   logs: (): Geo => {
+    const frame: Skin = { c: P.woodDark, rough: 0.9, vary: 0.08 };
+    const cord: Skin = { c: P.rope, rough: 1 };
     const parts: Geo[] = [];
-    const spots: [number, number, number, number][] = [[-0.05, 0.02, 0.24, 0.12], [0.045, 0.03, 0.29, -0.1], [0.0, -0.045, 0.2, 0.04]];
-    for (const [x, z, h, lean] of spots) {
-      parts.push(cyl(0.04, 0.04, h, 6, { c: P.trunk, rough: 1, vary: 0.1 }, true).translate(0, h / 2 - 0.08, 0).rotateZ(lean).translate(x, 0, z));
-      parts.push(cyl(0.039, 0.039, 0.004, 6, { c: P.endGrain, rough: 1 }).translate(0, h - 0.08, 0).rotateZ(lean).translate(x, 0, z));
+    // Two posts up out of the basket, braced, and a cradle on them: two bearers with chocks.
+    for (const x of [-0.085, 0.085]) {
+      parts.push(box(0.036, 0.62, 0.036, frame).translate(x, 0.2, 0));
+      parts.push(box(0.03, 0.03, 0.74, frame).translate(x, 0.47, 0));
+      for (const sz of [-1, 1]) parts.push(box(0.026, 0.4, 0.026, frame).rotateX(sz * 0.72).translate(x, 0.34, sz * 0.15));
     }
-    return model(parts, false);
+    for (const z of [-0.33, 0.33]) {
+      parts.push(box(0.6, 0.05, 0.06, frame).translate(0, 0.5, z));
+      for (const sx of [-1, 1]) parts.push(box(0.1, 0.1, 0.06, frame).rotateZ(sx * 0.6).translate(sx * 0.27, 0.56, z));
+      // The lashing round the log, over the bearer.
+      parts.push(torus(0.41, 0.016, 12, 4, cord).rotateX(X90).translate(0, 0.9, z + 0.06));
+    }
+    for (const g of logParts(977)) parts.push(g.rotateX(X90).rotateZ(0.5).translate(0, 0.9, 0.1));
+    return model(parts, { ground: null, dist: 0.2, strength: 0.5 });
   },
   // Sawn planks, standing on end: pale, flat and square where logs are dark and round.
   wood: (): Geo => {
@@ -333,15 +348,18 @@ export const LOAD = {
     }
     return model(parts, false);
   },
-  stone: (): Geo =>
-    model(
+  // Dressed stone: two squared pale blocks, one on the other. Gravel is the broken rock; this is
+  // what the mason has made of it.
+  stone: (): Geo => {
+    const dressed: Skin = { c: [P.stone, P.stoneLight], rough: 0.96, vary: 0.06 };
+    return model(
       [
-        ico(0.07, 0, { c: P.rock, rough: 1, vary: 0.14 }).scale(1.2, 0.8, 1).translate(-0.035, 0.0, 0.01),
-        ico(0.06, 0, { c: P.rockLight, rough: 1, vary: 0.14 }).translate(0.05, 0.005, -0.015),
-        ico(0.055, 0, { c: P.rock, rough: 1, vary: 0.14 }).translate(0.0, 0.065, 0.005),
+        box(0.17, 0.085, 0.13, dressed, 0.012).rotateY(0.12).translate(0, -0.005, 0),
+        box(0.13, 0.075, 0.115, dressed, 0.012).rotateY(-0.5).translate(0.01, 0.075, 0.005),
       ],
-      false,
-    ),
+      { ground: null, dist: 0.08, strength: 0.5 },
+    );
+  },
   // Raw ore: rust-red lumps with a glint.
   ore: (): Geo =>
     model(
@@ -385,16 +403,13 @@ export const LOAD = {
     const b = lens().map((g) => g.rotateX(1.2).rotateY(0.6).translate(0.045, 0.03, -0.01));
     return model([...a, ...b], false);
   },
-  // Loose earth, heaped.
-  earth: (): Geo =>
-    model(
-      [
-        ball(0.115, { c: [P.dirtDark, P.dirt], rough: 1, smooth: false, vary: 0.1 }, 7, 4).scale(1, 0.62, 0.86).translate(0, -0.02, 0),
-        ico(0.03, 0, { c: P.dirtDark, rough: 1 }).translate(0.05, 0.045, 0.02),
-        ico(0.022, 0, { c: P.rock, rough: 1 }).translate(-0.04, 0.05, -0.02),
-      ],
-      false,
-    ),
+  // Gravel: a basket heaped with broken rock - dark, sharp and many, nothing in it square.
+  gravel: (): Geo => {
+    const bits: Geo[] = [ball(0.112, { c: [P.rockDark, P.rock], rough: 1, smooth: false, vary: 0.14 }, 7, 4).scale(1, 0.56, 0.86).translate(0, -0.025, 0)];
+    const spots: [number, number, number, number][] = [[0.05, 0.035, 0.02, 0.036], [-0.045, 0.04, -0.02, 0.032], [0.0, 0.062, -0.03, 0.03], [-0.01, 0.05, 0.045, 0.028], [0.07, 0.01, -0.035, 0.026], [-0.075, 0.012, 0.03, 0.026]];
+    spots.forEach(([x, y, z, r], i) => bits.push(ico(r, 0, { c: i % 2 ? P.rock : P.rockLight, rough: 1, vary: 0.16 }).scale(1.25, 0.8, 1).rotateY(i * 1.3).translate(x, y, z)));
+    return model(bits, false);
+  },
   // A sheaf of flax, tied, flowers still on it.
   flax: (): Geo => {
     const parts: Geo[] = [];

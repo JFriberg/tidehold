@@ -1,7 +1,7 @@
 import { BEACON_DMG, BT, DROWNED, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
 import type { Game } from './game';
 import { PK_TAR } from './game';
-import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, type Unit } from './units';
+import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, SEG_DROP, type Unit } from './units';
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
 
@@ -61,7 +61,12 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
   }
 
   if (e.seg) {
-    if (advanceSeg(e, dt)) onArrive(g, e);
+    const s = e.seg;
+    if (advanceSeg(e, dt)) {
+      // A jump off a wall is a fall like any other.
+      if (s.kind === SEG_DROP) g.fallHurt(e, s.fy - s.ty);
+      if (e.alive) onArrive(g, e);
+    }
     return;
   }
   e.vx = 0;

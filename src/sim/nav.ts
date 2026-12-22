@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, idx, cellX, cellY, cellZ,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, sizeOf, idx, cellX, cellY, cellZ,
 } from './config';
 import { World } from './world';
 
@@ -78,8 +78,12 @@ export interface EnemyMove {
  *
  * The crew gets up one cell at a time. On a flight of stairs that is a walk; anywhere else it is a
  * jump, which costs time (more with a load). Down is easier: a hop for one cell, a drop for two.
- * Raiders can also scale bare rock faces (slowly) and jump down any height, but never climb
- * masonry - so walls have to be broken, while cliffs and ditches only slow them down.
+ * Raiders can also scale bare rock faces, up and down (slowly), but never climb masonry - so walls
+ * have to be broken, while cliffs and ditches only slow them down. Off masonry they can only jump,
+ * and a long way down hurts them as it hurts anyone: they would sooner find another way.
+ *
+ * Ground that lies below the tide is only under water where the sea was to begin with: a pit or a
+ * mine sunk inland is dry all the way down.
  */
 export class Nav {
   private readonly g = new Float32Array(GRID_N);
@@ -113,7 +117,7 @@ export class Nav {
       if (!cave[i] || !cave[i + LAYER]) return false;
       if (cave[i - LAYER] && !(w.flags[i - LAYER] & F_SUPPORT)) return false;
     } else if (y === H) {
-      if (H < (enemy ? SEA - 1 : SEA)) return false;
+      if (H < SEA && w.terrain.sea[c] && H < (enemy ? SEA - 1 : SEA)) return false;
       if (w.colBlocked[c]) return false;
     } else if (!(w.flags[i - LAYER] & F_SUPPORT)) return false;
     const mask = enemy ? F_SOLID_E : F_SOLID_P;
@@ -258,14 +262,33 @@ export class Nav {
     return -1;
   }
 
-  /** Cells from which a builder can work on block cell (bx, by, bz): next to it, feet within reach. */
-  reachCells(bx: number, by: number, bz: number): number[] {
+  /**
+   * Cells from which a builder can work on a piece whose lowest corner is (bx, by, bz): next to it, feet
+   * within reach. `n` is the edge of the square of cells it stands on (2 for a stockpile).
+   */
+  reachCells(bx: number, by: number, bz: number, n = 1): number[] {
     const out: number[] = [];
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dx === 0 && dz === 0) continue;
+    for (let dz = -1; dz <= n; dz++) {
+      for (let dx = -1; dx <= n; dx++) {
+        if (dx >= 0 && dx < n && dz >= 0 && dz < n) continue;
         for (let fy = by + 1; fy >= by - 2; fy--) {
           if (this.standable(bx + dx, fy, bz + dz)) out.push(idx(bx + dx, fy, bz + dz));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Cells beside a built piece, about level with its foot (for handing things to a stockpile). */
+  besideBlock(b: { type: BT; x: number; y: number; z: number }): number[] {
+    const n = sizeOf(b.type);
+    if (n === 1) return this.besideColumn(b.x, b.z, b.y);
+    const out: number[] = [];
+    for (let dz = -1; dz <= n; dz++) {
+      for (let dx = -1; dx <= n; dx++) {
+        if (dx >= 0 && dx < n && dz >= 0 && dz < n) continue;
+        for (let fy = b.y + 1; fy >= b.y - 1; fy--) {
+          if (this.standable(b.x + dx, fy, b.z + dz)) out.push(idx(b.x + dx, fy, b.z + dz));
         }
       }
     }
@@ -323,7 +346,7 @@ export class Nav {
     const out = this.beaconCells(2, false);
     for (const id of w.depots) {
       const d = w.blocks[id]!;
-      for (const c of this.besideColumn(d.x, d.z, d.y)) out.push(c);
+      for (const c of this.besideBlock(d)) out.push(c);
     }
     this.dropCache = out;
     return out;
@@ -350,9 +373,10 @@ export class Nav {
    * Shortest walk from `start` to the nearest of `goals`. Returns the cells to step through
    * (without `start`), [] if already there, or null if there is no way within the search budget.
    * With (aimX, aimZ) the search leans towards that point: quicker when the goals lie around it,
-   * and the walk it finds may then be a little longer than the shortest.
+   * and the walk it finds may then be a little longer than the shortest. `avoid` is a cell the walk must
+   * not lead through.
    */
-  findPath(start: number, goals: readonly number[], maxExpand = 9000, aimX = -1, aimZ = -1): number[] | null {
+  findPath(start: number, goals: readonly number[], maxExpand = 9000, aimX = -1, aimZ = -1, avoid = -1): number[] | null {
     if (goals.length === 0) return null;
     const gen = ++this.gen;
     const { g, parent, openStamp, closedStamp, goalStamp, heap } = this;
@@ -415,7 +439,7 @@ export class Nav {
           const cost = this.stepCost(cx, cy, cz, nx, ny, nz);
           if (cost < 0) continue;
           const n = idx(nx, ny, nz);
-          if (closedStamp[n] === gen) continue;
+          if (closedStamp[n] === gen || n === avoid) continue;
           const ng = Math.fround(cg + cost);
           if (openStamp[n] !== gen || ng < g[n]) {
             g[n] = ng;
@@ -443,11 +467,16 @@ export class Nav {
       return cave[i] !== 0 && cave[i + LAYER] !== 0 && cave[i - LAYER] === 0;
     }
     if (y === H) {
-      if (H < SEA - 1) return false;
+      if (H < SEA - 1 && w.terrain.sea[c]) return false;
       if (w.colBlocked[c]) return false;
       return true;
     }
     return (w.flags[idx(x, y - 1, z)] & F_SUPPORT) !== 0;
+  }
+
+  /** Is a raider in this cell standing on the island's own ground (which it can climb down from), not on masonry or a mine floor? */
+  onBareGround(x: number, y: number, z: number): boolean {
+    return y === this.w.terrain.h[z * MAP + x];
   }
 
   /** Cost of breaking into a cell: the blocks standing where the raider's body would be. */
@@ -484,7 +513,10 @@ export class Nav {
     }
     if (dy < -14) return -1;
     for (let y = by + 2; y <= ay + 1; y++) if (w.solid(bx, y, bz, F_SOLID_E)) return -1; // a roof in the way
-    return 1.6;
+    // Down a face of the island's own rock it climbs, as it climbs up one: slow, and safe.
+    if (this.onBareGround(ax, ay, az)) return 1 + 1.2 * -dy;
+    // Off a wall it can only jump, and the landing hurts: the longer the drop, the more it would rather not.
+    return 1.6 + Math.max(0, -dy - FALL.free) * 3;
   }
 
   private eNodes: number[] = [];
@@ -497,14 +529,14 @@ export class Nav {
     const c = z * MAP + x;
     const H = w.terrain.h[c];
     if (w.terrain.caveN[c]) {
-      // Tunnel floors under this column.
+      // Mine floors under this column.
       const cave = w.terrain.cave;
-      for (let y = SEA; y < H - 1; y++) {
+      for (let y = 1; y < H - 1; y++) {
         const i = idx(x, y, z);
         if (cave[i] && cave[i + LAYER] && !cave[i - LAYER]) out.push(y);
       }
     }
-    if (H >= SEA - 1 && !w.colBlocked[c] && H >= 1) out.push(H);
+    if ((H >= SEA - 1 || !w.terrain.sea[c]) && !w.colBlocked[c] && H >= 1) out.push(H);
     const top = w.colTop[c];
     for (let y = H + 1; y <= top && y < MAXY - 2; y++) {
       if (w.flags[idx(x, y - 1, z)] & F_SUPPORT) out.push(y);
@@ -593,7 +625,7 @@ export class Nav {
         if (total < best) {
           best = total;
           const dy = by - ay;
-          out = { to: b, kind: dy >= 2 ? 1 : dy <= -2 ? 2 : 0, enter };
+          out = { to: b, kind: dy >= 2 ? 1 : dy <= -2 ? (this.onBareGround(ax, ay, az) ? 1 : 2) : 0, enter };
         }
       }
     }

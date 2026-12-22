@@ -6,7 +6,7 @@
 // keeps their games the same game. A command may come from another machine, so it is checked before
 // it is trusted: anything malformed is dropped, by everyone alike.
 
-import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, MAP, MAXY, ROLES, TUNNEL, type ResKind, type Role } from './config';
+import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, MAP, MAXY, MINE, ROLES, type ResKind, type Role } from './config';
 import type { Game } from './game';
 import type { PlanCell } from './world';
 
@@ -15,8 +15,10 @@ export type Command =
   | { k: 'plan'; cells: PlanCell[] }
   /** Mark columns to be dug `depth` levels down. */
   | { k: 'dig'; cols: { x: number; z: number }[]; depth: number }
-  /** Mark a passage to be bored: cells in a row, each with the level of its floor. */
-  | { k: 'tunnel'; path: { x: number; z: number; f: number }[] }
+  /** Mark a mine: cells in a row (a drift), or row after row (a gallery), each with the level of its floor. */
+  | { k: 'mine'; path: { x: number; z: number; f: number }[] }
+  /** Have the crew take a lamp up and set it down in another place. */
+  | { k: 'moveLamp'; block: number; x: number; y: number; z: number }
   /** Withdraw a blueprint, or mark a finished block to be taken down (and again to keep it). */
   | { k: 'erase'; block: number }
   /** Clear everything marked or built in these columns. */
@@ -73,11 +75,13 @@ export function saneCommand(c: unknown): c is Command {
     }
     case 'dig':
       return cols(o.cols) && int(o.depth, 1, DIG_DEPTH);
-    case 'tunnel': {
+    case 'mine': {
       const path = o.path;
-      if (!Array.isArray(path) || path.length === 0 || path.length > TUNNEL.max + 2) return false;
+      if (!Array.isArray(path) || path.length === 0 || path.length > MINE.cells) return false;
       return path.every((p) => p !== null && typeof p === 'object' && int((p as { x: unknown }).x, 0, MAP - 1) && int((p as { z: unknown }).z, 0, MAP - 1) && int((p as { f: unknown }).f, 0, MAXY - 1));
     }
+    case 'moveLamp':
+      return int(o.block, 1, 1e9) && int(o.x, 0, MAP - 1) && int(o.z, 0, MAP - 1) && int(o.y, 0, MAXY - 1);
     case 'erase':
       return int(o.block, 1, 1e9);
     case 'eraseCols':
@@ -119,8 +123,12 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     }
     case 'dig':
       return { n: g.markDig(c.cols, c.depth), refused: 0 };
-    case 'tunnel':
-      return { n: g.markTunnel(c.path), refused: 0 };
+    case 'mine':
+      return { n: g.markMine(c.path), refused: 0 };
+    case 'moveLamp': {
+      const ok = g.moveLamp(c.block, c.x, c.y, c.z);
+      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
+    }
     case 'erase': {
       const b = w.blocks[c.block];
       if (!b) return NONE;

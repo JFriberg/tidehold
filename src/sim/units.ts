@@ -1,4 +1,4 @@
-import { BT, UNITS, JUMP, stairLift, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
+import { BT, BUMP, UNITS, JUMP, stairLift, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
 import type { Nav } from './nav';
 
 export type Task =
@@ -12,6 +12,8 @@ export type Task =
   | { t: 'craft'; block: number; phase: number; timer: number }
   /** Fetching goods that lie loose on the ground (`loose`), or on a stockpile now set aside for something else (`block`). */
   | { t: 'haul'; loose: number; block: number }
+  /** Fetching one thing that lies where it fell: a log, or a block that came off a wall (`piece` is its id in the physics). */
+  | { t: 'collect'; piece: number; timer: number; tries: number }
   | { t: 'goto'; cell: number; hold: number; shelter: boolean };
 
 export const SEG_WALK = 0;
@@ -46,7 +48,10 @@ export interface Unit {
   vx: number; vz: number;
   /** The cell this unit occupies (the destination while it is mid-step). */
   cell: number;
-  /** Fixed small offset inside the cell so that units sharing a cell do not overlap exactly. */
+  /**
+   * Where in its cell the unit stands or is heading, measured from the middle. Raiders keep the one they
+   * were given. The crew change theirs at every step: they keep to the right of their way.
+   */
   ox: number; oz: number;
   yaw: number;
   hp: number; maxHp: number;
@@ -95,6 +100,14 @@ export interface Unit {
   slow: number;
   /** A warden: the drowned light (cairn id) it came out of the water to defend. 0 for everyone else. */
   gloom: number;
+  /** Seconds for which a crew member that has just got back up cannot be knocked over by another. */
+  spare: number;
+  /** Seconds it has stood waiting for a place in the next cell to come free. */
+  wait: number;
+  /** The step it is about to take leads close past somebody standing beside it: at a careful pace. */
+  careful: boolean;
+  /** The health of the lamp it is carrying to a new place (0 when the kit in hand is a new one). */
+  kitHp: number;
 }
 
 export function makeUnit(id: number, kind: UnitKind, team: number, cell: number, rand: () => number): Unit {
@@ -109,7 +122,7 @@ export function makeUnit(id: number, kind: UnitKind, team: number, cell: number,
     path: null, pi: 0, seg: null, task: null, carry: null, carryN: 0, spoil: false, kit: BT.None,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
-    work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0,
+    work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0, spare: 0, wait: 0, careful: false, kitHp: 0,
   };
 }
 
@@ -171,8 +184,9 @@ export function advanceSeg(u: Unit, dt: number): boolean {
   let hx = k; // horizontal progress
   let y: number;
   if (s.kind === SEG_CLIMB) {
-    // scale a rock face: up to the wall, straight up, then over the edge
-    hx = k < 0.15 ? (k / 0.15) * 0.3 : k < 0.85 ? 0.3 : 0.3 + ((k - 0.85) / 0.15) * 0.7;
+    // scale a rock face: up to the wall, straight up, then over the edge (and the same the other way round, coming down)
+    const edge = s.ty >= s.fy ? 0.3 : 0.7;
+    hx = k < 0.15 ? (k / 0.15) * edge : k < 0.85 ? edge : edge + ((k - 0.85) / 0.15) * (1 - edge);
     y = s.fy + (s.ty - s.fy) * smooth(0.12, 0.88, k);
   } else if (s.kind === SEG_DROP) {
     // jump down: out over the edge, then fall
@@ -241,8 +255,9 @@ export const BLOCKED = 2;
 /**
  * Walk a crew member along its path, one cell at a time.
  * WALKING while under way, ARRIVED when the path is used up, BLOCKED if the next step has become impossible.
+ * `lane` chooses where in the next cell it will walk (it sets the unit's offset), or says to wait a moment.
  */
-export function walk(nav: Nav, u: Unit, dt: number): number {
+export function walk(nav: Nav, u: Unit, dt: number, lane?: (u: Unit, to: number, last: boolean, dt: number) => boolean): number {
   if (u.seg) {
     advanceSeg(u, dt);
     if (u.seg) return WALKING;
@@ -260,7 +275,14 @@ export function walk(nav: Nav, u: Unit, dt: number): number {
     u.vz = 0;
     return BLOCKED;
   }
-  stepInto(nav, u, next, SEG_WALK, u.carryN > 0 || u.kit ? 0.88 : 1);
+  if (lane && !lane(u, next, u.pi === u.path.length - 1, dt)) {
+    // Someone is in the way: stand a moment.
+    u.vx = 0;
+    u.vz = 0;
+    return WALKING;
+  }
+  const pace = u.carryN > 0 || u.kit ? 0.88 : 1;
+  stepInto(nav, u, next, SEG_WALK, lane && u.careful ? Math.min(pace, BUMP.pace / u.speed) : pace);
   u.pi++;
   return WALKING;
 }

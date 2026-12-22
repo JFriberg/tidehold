@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAP, SEA, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM } from '../sim/config';
+import { MAP, M_SAND, M_GRASS, M_ROCK, M_SEABED, M_DIRT, M_ORE, M_BRIM } from '../sim/config';
 import { Terrain, CHUNK, CHUNKS } from '../sim/terrain';
 import { hash2 } from '../sim/rng';
 import { PAL } from '../art/palette';
@@ -207,8 +207,8 @@ export class TerrainView {
         const cave = t.cave;
         const mine = t.caveN[z * MAP + x] > 0;
         if (mine) {
-          // A tunnel through this column: its floor and its roof.
-          for (let y = SEA; y < h - 1; y++) {
+          // A mine through this column: its floor and its roof. (It may lie below the tide line.)
+          for (let y = 1; y < h - 1; y++) {
             if (!cave[(y * MAP + z) * MAP + x]) continue;
             if (!cave[((y - 1) * MAP + z) * MAP + x]) {
               this.layerColor(x, z, y - 1, t.materialAt(x, z, y - 1), col).multiplyScalar(0.78);
@@ -227,7 +227,7 @@ export class TerrainView {
           const nh = H(nx, nz);
           const theirs = nx >= 0 && nz >= 0 && nx < MAP && nz < MAP && t.caveN[nz * MAP + nx] > 0;
           if (nh >= h && !theirs) continue;
-          for (let y = theirs ? Math.min(nh, SEA) : nh; y < h; y++) {
+          for (let y = theirs ? 1 : nh; y < h; y++) {
             if (mine && cave[(y * MAP + z) * MAP + x]) continue; // this cell is itself dug out
             const inside = y < nh;
             if (inside && !cave[(y * MAP + nz) * MAP + nx]) continue; // ground against ground

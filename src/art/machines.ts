@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { BT } from '../sim/config';
 import { type Geo, type Skin, artMaterial, ball, boulder, box, cone, cyl, ico, jitter, lathe, model, prism, taper, tint, topTint, torus, tube } from './kit';
 import { P } from './palette';
+import { pileBase } from './goods';
 
 const WOOD: Skin = { c: P.wood, vary: 0.1, rough: 0.9 };
 const WOOD_L: Skin = { c: P.woodLight, vary: 0.1, rough: 0.9 };
@@ -42,27 +43,13 @@ function leg(len: number, thick: number, splay: number, turn: number, s: Skin): 
 }
 
 /**
- * A stockpile: a tarred pallet between four stakes, with a tally board on one of them. It is drawn
- * empty; what lies on it is drawn by the game from `goods.ts`, so the pallet says "store" and the
- * heap on it says of what, and how much.
+ * A stockpile: a timber staging two cells square with a post at each corner, as high as the stack
+ * it may hold (see `pileBase` in goods.ts). Its origin is the middle of its 2 x 2 footprint, on
+ * the ground. It is drawn empty; what lies on it is drawn by the game from `pileGoods`, so the
+ * staging says "store" and the stack on it says of what, and how much.
  */
 function depot(root: THREE.Group): void {
-  const parts: Geo[] = [];
-  for (const z of [-0.32, 0, 0.32]) parts.push(box(0.9, 0.055, 0.11, TAR).translate(0, 0.028, z));
-  for (let i = 0; i < 6; i++) {
-    const x = -0.375 + i * 0.15;
-    parts.push(box(0.13, 0.03, 0.9, i % 2 ? WOOD_D : WOOD, 0.006).translate(x, 0.07 + (i % 3) * 0.002, 0));
-  }
-  // Stakes at the corners, a little out of true, one with a rope coil hung on it and one with the tally board.
-  const stakes: [number, number, number, number][] = [[-0.43, -0.43, 0.46, 0.05], [0.43, -0.43, 0.4, -0.04], [-0.43, 0.43, 0.38, -0.03], [0.43, 0.43, 0.52, 0.04]];
-  for (const [x, z, h, lean] of stakes) {
-    parts.push(taper(box(0.06, h, 0.06, TAR), 0.8).translate(0, h / 2, 0).rotateZ(lean).translate(x, 0, z));
-  }
-  parts.push(torus(0.055, 0.016, 7, 4, ROPE).rotateX(X90 * 0.8).translate(-0.43, 0.3, -0.39));
-  parts.push(box(0.2, 0.13, 0.016, { c: P.endGrain, rough: 0.9, vary: 0.06 }).translate(0.43, 0.43, 0.468));
-  parts.push(box(0.12, 0.016, 0.018, { c: P.woodTar, rough: 0.9 }).translate(0.43, 0.455, 0.47));
-  parts.push(box(0.08, 0.016, 0.018, { c: P.woodTar, rough: 0.9 }).translate(0.41, 0.415, 0.47));
-  root.add(part(model(parts, { dist: 0.22, strength: 0.7 })));
+  root.add(part(pileBase()));
 }
 
 function ballista(root: THREE.Group): void {

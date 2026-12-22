@@ -766,7 +766,7 @@ export function model(parts: (Geo | null | undefined | false)[], ao: AOOpts | fa
 
 // ---- material ------------------------------------------------------------------------------------
 
-const shared = { uTime: { value: 0 }, uGlow: { value: 1 } };
+const shared = { uTime: { value: 0 }, uGlow: { value: 1 }, uPeek: { value: new THREE.Vector4(0, 0, 0, 0) } };
 
 let sharedMat: THREE.MeshStandardMaterial | null = null;
 /** The material shared by everything that does not need its own settings. */
@@ -780,9 +780,20 @@ export function setArtFrame(time: number, glow: number): void {
   shared.uGlow.value = glow;
 }
 
+/**
+ * Where the cursor is in the picture (in its own pixels, counted from the bottom left) and how wide
+ * a window round it is kept clear, or a radius of 0 for none. What stands tall and in the way -
+ * the crowns of trees - is thinned out to a faint stipple inside it, so that the ground shows.
+ */
+export function setArtPeek(x: number, y: number, radius: number): void {
+  shared.uPeek.value.set(x, y, radius, 0);
+}
+
 export interface ModelMaterialOpts {
   /** Sway in the wind: metres of travel per metre of height squared. Trees and grass. */
   wind?: number;
+  /** The model gives way round the cursor from this height (in its own metres) up. Trees. */
+  peek?: number;
   transparent?: boolean;
   opacity?: number;
   depthWrite?: boolean;
@@ -804,9 +815,11 @@ export function modelMaterial(o: ModelMaterialOpts = {}): THREE.MeshStandardMate
     side: o.side ?? THREE.FrontSide,
   });
   const wind = o.wind ?? 0;
+  const peek = o.peek ?? 0;
   m.onBeforeCompile = (sh): void => {
     sh.uniforms.uTime = shared.uTime;
     sh.uniforms.uGlow = shared.uGlow;
+    if (peek) sh.uniforms.uPeek = shared.uPeek;
     const sway = wind
       ? `
       #ifdef USE_INSTANCING
@@ -821,14 +834,29 @@ export function modelMaterial(o: ModelMaterialOpts = {}): THREE.MeshStandardMate
       transformed.z += wAmt * ${(wind * 0.55).toFixed(4)} * wH * wH;`
       : '';
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec3 surf;\nvarying vec3 vSurf;\nuniform float uTime;')
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSurf = surf;${sway}`);
+      .replace('#include <common>', `#include <common>\nattribute vec3 surf;\nvarying vec3 vSurf;\nuniform float uTime;${peek ? '\nvarying float vPeekH;' : ''}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvSurf = surf;${peek ? '\nvPeekH = position.y;' : ''}${sway}`);
+    // Inside the window round the cursor only a faint stipple of the model is left, thicker towards the rim.
+    const window = peek
+      ? `
+      if (uPeek.z > 0.0 && vPeekH > ${peek.toFixed(3)}) {
+        float pd = distance(gl_FragCoord.xy, uPeek.xy) / uPeek.z;
+        if (pd < 1.0) {
+          // Thinnest in the middle of the window; solid again at its rim, and where the model first rises past the line.
+          float keep = max(0.07, smoothstep(0.5, 1.0, pd));
+          keep = max(keep, 1.0 - (vPeekH - ${peek.toFixed(3)}) * 2.0);
+          float grain = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+          if (grain >= keep) discard;
+        }
+      }`
+      : '';
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vSurf;\nuniform float uGlow;')
+      .replace('#include <common>', `#include <common>\nvarying vec3 vSurf;\nuniform float uGlow;${peek ? '\nuniform vec4 uPeek;\nvarying float vPeekH;' : ''}`)
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>${window}`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * vSurf.x;')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * vSurf.y;')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vSurf.z * uGlow;');
   };
-  m.customProgramCacheKey = (): string => `tidehold-model-${wind.toFixed(4)}`;
+  m.customProgramCacheKey = (): string => `tidehold-model-${wind.toFixed(4)}-${peek.toFixed(3)}`;
   return m;
 }

@@ -3,6 +3,7 @@ import { BT, ROLES, UNITS, type ResKind, type Role } from '../sim/config';
 import type { Game } from '../sim/game';
 import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, type Unit } from '../sim/units';
 import { artMaterial } from '../art/kit';
+import { deviceObject } from '../art/machines';
 import { LOAD, RIG, TOOL, crewArm, crewBody, crewLeg, shield } from '../art/folk';
 import { TIDE_RIG, breakerArm, breakerBody, breakerClub, lobberBody, mawBody, mawJaw, scuttlerBody, stiltLeg, stumpLeg } from '../art/tideborn';
 import { Pool } from './worldView';
@@ -30,7 +31,7 @@ const HURT = new THREE.Color(2.0, 0.72, 0.66);
 const EMBER = new THREE.Color(1.7, 0.6, 0.22);
 /** A raider in a ward's light: bleached, as if seen at noon. */
 const SEARED = new THREE.Color(1.9, 1.75, 1.15);
-const LOADS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'earth', 'logs', 'ore', 'flax'];
+const LOADS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax'];
 
 /** A part's place on its parent: position, then rotation about x, y, z (applied z first), then scale. */
 function local(out: THREE.Matrix4, px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
@@ -73,6 +74,8 @@ export class UnitsView {
   private readonly ring: Pool;
   private readonly ringFoe: Pool;
   private last = 0;
+  /** Lamps on their way to another place: each rides on its carrier's back as itself, with no light in it. */
+  private readonly lamps = new Map<BT, { o: THREE.Group; used: boolean }[]>();
 
   constructor(private readonly game: Game) {
     const mat = artMaterial();
@@ -106,6 +109,27 @@ export class UnitsView {
     this.pools.push(this.ring, this.ringFoe);
   }
 
+  /** The model of a lamp that is being carried: one that no other carrier is using this frame. */
+  private lampOnBack(type: BT): THREE.Group {
+    let list = this.lamps.get(type);
+    if (!list) this.lamps.set(type, (list = []));
+    let e = list.find((q) => !q.used);
+    if (!e) {
+      const o = deviceObject(type);
+      // Taken up, it is out of the light: whatever glows in it is dark.
+      for (const name of ['light', 'hot', 'fire']) {
+        const glow = o.getObjectByName(name);
+        if (glow) glow.visible = false;
+      }
+      o.matrixAutoUpdate = false;
+      this.group.add(o);
+      list.push((e = { o, used: false }));
+    }
+    e.used = true;
+    e.o.visible = true;
+    return e.o;
+  }
+
   /** Draw a part: `L` is its place on the unit, `B` the unit's place in the world. */
   private put(p: Pool, part: THREE.Matrix4 = L): void {
     M.multiplyMatrices(B, part);
@@ -117,6 +141,7 @@ export class UnitsView {
     const dt = Math.min(0.1, Math.max(0, time - this.last));
     this.last = time;
     for (const p of this.pools) p.begin();
+    for (const list of this.lamps.values()) for (const e of list) e.used = false;
 
     for (const u of game.units) {
       const def = UNITS[u.kind];
@@ -253,6 +278,7 @@ export class UnitsView {
     }
 
     for (const p of this.pools) p.end();
+    for (const list of this.lamps.values()) for (const e of list) if (!e.used) e.o.visible = false;
     if (this.anims.size > game.units.length) {
       for (const id of this.anims.keys()) if (!game.byId.has(id)) this.anims.delete(id);
     }
@@ -371,10 +397,17 @@ export class UnitsView {
       this.put(this.tool.get(role)!, M.multiplyMatrices(H, L));
     }
     // What is in the basket.
-    if ((u.carryN > 0 || u.kit !== BT.None) && !u.rag) {
+    if (u.kit !== BT.None && u.kitHp > 0 && !u.rag) {
+      // A lamp taken up to be set down somewhere else: the lamp itself, leaning back in the basket.
+      const o = this.lampOnBack(u.kit);
+      o.matrix.multiplyMatrices(B, local(L, r.creel[0], r.creel[1] - 0.16, r.creel[2] - 0.05, -0.2, u.seed * 6, 0, 0.56));
+      o.matrixWorldNeedsUpdate = true;
+    } else if ((u.carryN > 0 || u.kit !== BT.None) && !u.rag) {
       const pool = u.kit !== BT.None ? this.load.kit : this.load[u.carry ?? 'stone'];
-      const n = u.kit !== BT.None ? 1 : Math.min(1.5, 0.75 + 0.25 * u.carryN);
-      this.put(pool, local(L, r.creel[0], r.creel[1], r.creel[2], 0, u.seed * 6, 0, 1, n, 1));
+      // A log is one whole log at its true size, carried lengthways; a basket shows how full it is.
+      const log = u.kit === BT.None && u.carry === 'logs';
+      const n = u.kit !== BT.None || log ? 1 : Math.min(1.5, 0.75 + 0.25 * Math.min(3, u.carryN));
+      this.put(pool, local(L, r.creel[0], r.creel[1], r.creel[2], 0, log ? 0 : u.seed * 6, 0, 1, n, 1));
     }
   }
 

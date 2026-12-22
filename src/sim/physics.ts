@@ -1,26 +1,44 @@
 import RAPIER from '@dimforge/rapier3d-compat';
-import { MAP, SEA, BT, BLOCKS, GRAVITY, MAX_DEBRIS, idx } from './config';
-import type { Block, PhysHooks, World } from './world';
+import { MAP, BT, BLOCKS, GRAVITY, MAX_DEBRIS, LOG, TREE_BODY, sizeOf, idx, type ResKind } from './config';
+import type { Block, PhysHooks, ResNode, World } from './world';
 import type { RNG } from './rng';
 
 const G_STATIC = 1;
 const G_DEBRIS = 2;
 const G_RAG = 4;
+/** The trunks of standing trees: nothing walks into them (they stand in columns of their own), but logs and tumbling bodies do. */
+const G_TREE = 8;
 const groups = (member: number, filter: number): number => ((member << 16) | filter) >>> 0;
 
 export const DK_BLOCK = 0; // a block knocked loose
 export const DK_CHUNK = 1; // small rubble
 export const DK_BOULDER = 2; // catapult shot
-export const DK_TREE = 3; // a felled tree
+export const DK_LOG = 3; // a log: a felled tree falls apart into them
 
 export interface Debris {
+  /** Counts up from 1; the crew keep track of the piece they are fetching by it. */
+  id: number;
   body: RAPIER.RigidBody;
   kind: number;
   type: BT;
-  /** Half extent (blocks, chunks) or radius (boulders); tree height for trees. */
+  /** Half extent (blocks, chunks), radius (boulders), half length (logs). */
   size: number;
   age: number;
+  /** Seconds it lasts before it fades. A piece that is kept lasts until someone carries it off. */
   life: number;
+  /** It stays where it comes to rest, and is worth one of `res` to whoever picks it up. */
+  keep: boolean;
+  res: ResKind | null;
+  /** The unit on its way to fetch it (0 = nobody), and the game time until which the crew leaves it be (nobody could get to it). */
+  claim: number;
+  badUntil: number;
+  /** Seconds it has lain still. */
+  rest: number;
+  /** How fast it was moving over the ground one step ago (what it hits, it hits with that). */
+  pvx: number;
+  pvz: number;
+  /** How many standing trees it can still bring down: one for each log of a trunk felled with the axe, none for any other. */
+  power: number;
   /** 1 while alive, shrinks to 0 as it fades out. */
   scale: number;
   wet: boolean;
@@ -49,8 +67,13 @@ export class Physics implements PhysHooks {
   readonly debris: Debris[] = [];
   /** Boulders that touched down this step (the game applies the splash). */
   readonly landings: Debris[] = [];
+  /** How many of the pieces are ones that stay (fallen blocks, logs). */
+  kept = 0;
+  private nextId = 1;
+  private readonly byId = new Map<number, Debris>();
   private readonly rowCols: RAPIER.Collider[][] = [];
   private readonly blockCols = new Map<number, RAPIER.Collider>();
+  private readonly treeCols = new Map<number, RAPIER.Collider>();
   private readonly rag = new Map<number, RAPIER.RigidBody>();
   private readonly tmpV = { x: 0, y: 0, z: 0 };
   private readonly tmpQ = { x: 0, y: 0, z: 0, w: 1 };
@@ -72,6 +95,7 @@ export class Physics implements PhysHooks {
       this.rowCols.push([]);
       this.buildRow(z);
     }
+    for (const n of w.nodes) if (n && n.alive && n.kind === 'tree') this.addTree(n);
   }
 
   // ---- fixed world --------------------------------------------------------------------------
@@ -133,15 +157,36 @@ export class Physics implements PhysHooks {
   addBlock(b: Block): void {
     const def = BLOCKS[b.type];
     if (b.type === BT.Spikes) return; // lies flat on the floor, nothing to bump into
-    const tall = def.flags & 16 ? 0.4 : 0.5; // devices are a little lower than a full cell
-    const half = def.flags & 1024 ? 0.2 : 0.5; // a pillar is slender
+    const n = sizeOf(b.type);
+    const tall = (def.flags & 16 ? 0.4 : 0.5) * n; // devices are a little lower than their cells
+    const half = def.flags & 1024 ? 0.2 : 0.5 * n; // a pillar is slender
     const col = this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(half, tall, half)
-        .setTranslation(b.x + 0.5, b.y + tall, b.z + 0.5)
+        .setTranslation(b.x + n * 0.5, b.y + tall, b.z + n * 0.5)
         .setFriction(0.85)
         .setCollisionGroups(groups(G_STATIC, 0xffff)),
     );
     this.blockCols.set(b.id, col);
+  }
+
+  /** The trunk of a standing tree. */
+  addTree(n: ResNode): void {
+    if (this.treeCols.has(n.id)) return;
+    const col = this.world.createCollider(
+      RAPIER.ColliderDesc.cylinder(TREE_BODY.h * 0.5, TREE_BODY.r)
+        .setTranslation(n.x + 0.5, n.y + TREE_BODY.h * 0.5, n.z + 0.5)
+        .setFriction(0.9)
+        .setCollisionGroups(groups(G_TREE, G_DEBRIS | G_RAG)),
+    );
+    this.treeCols.set(n.id, col);
+  }
+
+  removeTree(n: ResNode): void {
+    const col = this.treeCols.get(n.id);
+    if (!col) return;
+    this.world.removeCollider(col, true);
+    this.treeCols.delete(n.id);
+    this.wakeAll();
   }
 
   removeBlock(b: Block): void {
@@ -157,14 +202,22 @@ export class Physics implements PhysHooks {
 
   // ---- loose things -------------------------------------------------------------------------
 
-  private push(d: Debris): Debris {
+  private make(body: RAPIER.RigidBody, kind: number, type: BT, size: number, life: number, hitCd: number, seed: number, tint: number, res: ResKind | null = null): Debris {
+    const keep = res !== null;
+    const d: Debris = {
+      id: this.nextId++, body, kind, type, size, age: 0, life: keep ? Infinity : life, keep, res, claim: 0, badUntil: 0, rest: 0, pvx: 0, pvz: 0, power: 0,
+      scale: 1, wet: false, hitCd, landed: false, dead: false, seed, tint,
+    };
     this.debris.push(d);
-    if (this.debris.length > MAX_DEBRIS) {
-      // Retire the oldest pieces first.
-      let n = this.debris.length - MAX_DEBRIS;
+    this.byId.set(d.id, d);
+    if (keep) this.kept++;
+    const fleeting = this.debris.length - this.kept;
+    if (!keep && fleeting > MAX_DEBRIS) {
+      // Retire the oldest rubble first.
+      let n = fleeting - MAX_DEBRIS;
       for (const o of this.debris) {
         if (n <= 0) break;
-        if (o.kind === DK_BLOCK || o.kind === DK_CHUNK) {
+        if (!o.keep && (o.kind === DK_BLOCK || o.kind === DK_CHUNK)) {
           o.life = Math.min(o.life, o.age);
           n--;
         }
@@ -173,7 +226,32 @@ export class Physics implements PhysHooks {
     return d;
   }
 
-  /** A block comes loose at its old place, with an initial velocity. */
+  /** The piece with this id, if it still lies there. */
+  piece(id: number): Debris | undefined {
+    const d = this.byId.get(id);
+    return d && !d.dead ? d : undefined;
+  }
+
+  /** Take a piece out of the world (someone picked it up, or it was swept into a heap). */
+  take(d: Debris): void {
+    if (d.dead) return;
+    d.dead = true;
+    d.claim = 0;
+    this.byId.delete(d.id);
+    if (d.keep) this.kept--;
+    d.keep = false;
+    this.world.removeRigidBody(d.body);
+    const i = this.debris.indexOf(d);
+    if (i >= 0) {
+      this.debris[i] = this.debris[this.debris.length - 1];
+      this.debris.pop();
+    }
+  }
+
+  /**
+   * A block comes loose at its old place, with an initial velocity. It does not go away: it lies where it
+   * falls, worth a block of stone or a plank to whoever fetches it. (Worn-out spikes are only splinters.)
+   */
   spawnDebris(type: BT, x: number, y: number, z: number, vx: number, vy: number, vz: number): void {
     const def = BLOCKS[type];
     const r = (): number => this.rnd.next() - 0.5;
@@ -191,13 +269,11 @@ export class Physics implements PhysHooks {
         .setDensity(def.density)
         .setFriction(0.8)
         .setRestitution(0.06)
-        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG)),
+        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG | G_TREE)),
       body,
     );
-    this.push({
-      body, kind: DK_BLOCK, type, size: half, age: 0, life: 8 + this.rnd.next() * 3, scale: 1, wet: false, hitCd: 0,
-      landed: false, dead: false, seed: this.rnd.next(), tint: 0,
-    });
+    const res: ResKind | null = type === BT.Spikes || type === BT.Keg ? null : def.density >= 1.5 ? 'stone' : 'wood';
+    this.make(body, DK_BLOCK, type, half, 8 + this.rnd.next() * 3, 0, this.rnd.next(), 0, res);
   }
 
   /** A burst of small rubble. tint: 0 stone, 1 wood, 2 ore, 3 dark (raider), 4 earth, 5 brimstone. */
@@ -221,10 +297,7 @@ export class Physics implements PhysHooks {
           .setCollisionGroups(groups(G_DEBRIS, G_STATIC)),
         body,
       );
-      this.push({
-        body, kind: DK_CHUNK, type: BT.None, size: half, age: 0, life: 2.2 + this.rnd.next() * 1.6, scale: 1, wet: false,
-        hitCd: 99, landed: false, dead: false, seed: this.rnd.next(), tint,
-      });
+      this.make(body, DK_CHUNK, BT.None, half, 2.2 + this.rnd.next() * 1.6, 99, this.rnd.next(), tint);
     }
   }
 
@@ -243,49 +316,48 @@ export class Physics implements PhysHooks {
         .setDensity(2.6)
         .setFriction(0.75)
         .setRestitution(0.18)
-        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG)),
+        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG | G_TREE)),
       body,
     );
-    return this.push({
-      body, kind: DK_BOULDER, type: BT.None, size: 0.42, age: 0, life: 7, scale: 1, wet: false, hitCd: 0, landed: false,
-      dead: false, seed: this.rnd.next(), tint: 0,
-    });
+    return this.make(body, DK_BOULDER, BT.None, 0.42, 7, 0, this.rnd.next(), 0);
   }
 
-  /** A felled tree: trunk and crown as one body, tipped over away from the axe. */
-  spawnTree(x: number, y: number, z: number, dirX: number, dirZ: number, height: number, seed: number): void {
-    const len = Math.hypot(dirX, dirZ) || 1;
-    const dx = dirX / len;
-    const dz = dirZ / len;
-    const body = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(x, y + 0.05, z)
-        .setAngvel({ x: dz * 1.5, y: 0, z: -dx * 1.5 })
-        .setLinvel(dx * 0.5, 0, dz * 0.5)
-        .setAngularDamping(0.5)
-        .setLinearDamping(0.2),
-    );
-    const r = 0.19;
+  /**
+   * One log, a body of its own. `upright` = standing on end, as it is the moment the tree is cut (the
+   * three of a tree stand on each other and come down together); otherwise lying along x.
+   */
+  spawnLog(x: number, y: number, z: number, vx: number, vy: number, vz: number, upright: boolean, seed: number, tipX = 0, tipZ = 0): Debris {
+    const r = (): number => this.rnd.next() - 0.5;
+    const desc = RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(x, y, z)
+      .setLinvel(vx, vy, vz)
+      // (`tip`: the turn it is given about a level axis, so that a log on end goes over and does not stay standing.)
+      .setAngvel({ x: r() * 0.8 + tipX, y: r() * 0.6, z: r() * 0.8 + tipZ })
+      .setLinearDamping(0.08)
+      .setAngularDamping(0.55);
+    if (!upright) desc.setRotation({ x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 });
+    const body = this.world.createRigidBody(desc);
     this.world.createCollider(
-      RAPIER.ColliderDesc.capsule(height * 0.5 - r, r)
-        .setTranslation(0, height * 0.5, 0)
-        .setDensity(1.4)
-        .setFriction(1.0)
-        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG)),
+      RAPIER.ColliderDesc.cylinder(LOG.half, LOG.r)
+        .setDensity(0.9)
+        .setFriction(0.95)
+        .setRestitution(0.05)
+        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS | G_RAG | G_TREE)),
       body,
     );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.ball(0.62)
-        .setTranslation(0, height * 0.82, 0)
-        .setDensity(0.25)
-        .setFriction(1.0)
-        .setCollisionGroups(groups(G_DEBRIS, G_STATIC | G_DEBRIS)),
-      body,
-    );
-    this.push({
-      body, kind: DK_TREE, type: BT.None, size: height, age: 0, life: 3.4, scale: 1, wet: false, hitCd: 0, landed: false,
-      dead: false, seed, tint: 0,
-    });
+    return this.make(body, DK_LOG, BT.None, LOG.half, 0, 0, seed, 0, 'logs');
+  }
+
+  /** The two ends of a log, in the world. */
+  logEnds(d: Debris, out: { ax: number; ay: number; az: number; bx: number; by: number; bz: number }): void {
+    const p = d.body.translation();
+    const q = d.body.rotation();
+    // The log's own long axis is y: where that points in the world.
+    const ux = 2 * (q.x * q.y - q.w * q.z);
+    const uy = 1 - 2 * (q.x * q.x + q.z * q.z);
+    const uz = 2 * (q.y * q.z + q.w * q.x);
+    out.ax = p.x - ux * d.size; out.ay = p.y - uy * d.size; out.az = p.z - uz * d.size;
+    out.bx = p.x + ux * d.size; out.by = p.y + uy * d.size; out.bz = p.z + uz * d.size;
   }
 
   // ---- units off their feet ----------------------------------------------------------------
@@ -308,7 +380,7 @@ export class Physics implements PhysHooks {
         .setDensity(1.2)
         .setFriction(0.9)
         .setRestitution(0.1)
-        .setCollisionGroups(groups(G_RAG, G_STATIC | G_DEBRIS)),
+        .setCollisionGroups(groups(G_RAG, G_STATIC | G_DEBRIS | G_RAG | G_TREE)),
       body,
     );
     this.rag.set(id, body);
@@ -357,10 +429,17 @@ export class Physics implements PhysHooks {
   // ---- step ---------------------------------------------------------------------------------
 
   step(dt: number, waterLevel: number): void {
+    for (const d of this.debris) {
+      if (d.kind !== DK_LOG) continue;
+      const v = d.body.linvel();
+      d.pvx = v.x;
+      d.pvz = v.z;
+    }
     this.world.timestep = dt;
     this.world.step();
     this.landings.length = 0;
     const h = this.w.terrain.h;
+    const sea = this.w.terrain.sea;
     const list = this.debris;
     for (let i = list.length - 1; i >= 0; i--) {
       const d = list[i];
@@ -371,11 +450,19 @@ export class Physics implements PhysHooks {
       const iz = Math.floor(p.z);
       const inMap = ix >= 0 && iz >= 0 && ix < MAP && iz < MAP;
       const ground = inMap ? h[iz * MAP + ix] : 0;
-      if (!d.wet && p.y < waterLevel - 0.15 && ground < SEA) {
+      const overSea = !inMap || sea[iz * MAP + ix] !== 0;
+      if (!d.wet && p.y < waterLevel - 0.15 && overSea && ground < waterLevel) {
         d.wet = true;
         d.body.setLinearDamping(3.5);
         d.body.setAngularDamping(3.5);
         if (d.kind !== DK_CHUNK) this.w.ev({ t: 'splash', x: p.x, y: waterLevel, z: p.z, n: d.size });
+        // What falls into the sea is lost: nobody can wade out for it.
+        if (d.keep) {
+          d.keep = false;
+          this.kept--;
+          d.claim = 0;
+          d.life = d.age + 3.5;
+        }
       }
       if (d.kind === DK_BOULDER && !d.landed && d.age > 0.2) {
         let top = ground;
@@ -385,6 +472,11 @@ export class Physics implements PhysHooks {
           this.landings.push(d);
         }
       }
+      if (d.keep) {
+        const v = d.body.linvel();
+        if (v.x * v.x + v.y * v.y + v.z * v.z < 0.09) d.rest += dt;
+        else d.rest = 0;
+      }
       if (p.y < -8) d.dead = true;
       if (d.age > d.life) {
         d.scale -= dt * 2.2;
@@ -392,6 +484,9 @@ export class Physics implements PhysHooks {
       }
       if (d.dead) {
         this.world.removeRigidBody(d.body);
+        this.byId.delete(d.id);
+        if (d.keep) this.kept--;
+        d.keep = false;
         list[i] = list[list.length - 1];
         list.pop();
       }
@@ -426,4 +521,4 @@ export class Physics implements PhysHooks {
   }
 }
 
-export { RAPIER, idx as _idx, G_STATIC, G_DEBRIS, G_RAG };
+export { RAPIER, idx as _idx, G_STATIC, G_DEBRIS, G_RAG, G_TREE };

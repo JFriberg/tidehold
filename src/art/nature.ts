@@ -4,55 +4,96 @@
 import { type Geo, type Skin, ball, boulder, box, cone, cyl, ico, jitter, mesh, model, topTint, tube } from './kit';
 import { P } from './palette';
 
-const BARK: Skin = { c: [P.trunk, P.trunkLight], rough: 1, vary: 0.1 };
+const BARK: Skin = { c: [P.trunk, P.trunkLight], rough: 1, vary: 0.1, smooth: false };
 const X90 = Math.PI / 2;
+
+/**
+ * The trunk every tree here has, before the game scales it: `r` is its radius at chest height and
+ * `h` the length of it that is stout enough to be worth sawing - three logs of 0.8 by 1.84. Up to
+ * two thirds of `h` the trunk stands nearly upright; from there to `h` it leans `lean` downwind
+ * (the model's +x).
+ */
+export const TREE_TRUNK = { r: 0.39, h: 5.5, lean: 0.75 };
 
 /** A pad of needles: a low faceted dome, darker underneath. */
 function pad(r: number, x: number, y: number, z: number, seed: number, light = false): Geo {
-  const g = ball(r, { c: [P.leafDark, light ? P.leafLight : P.leaf], rough: 1, smooth: false, vary: 0.1 }, 7, 4).scale(1, 0.42, 0.82);
-  jitter(g, r * 0.1, seed);
+  const g = ball(r, { c: [P.leafDark, light ? P.leafLight : P.leaf], rough: 1, smooth: false, vary: 0.1 }, 8, 5).scale(1, 0.4, 0.8);
+  jitter(g, r * 0.09, seed);
   return topTint(g, P.leafLight, 0.3).translate(x, y, z);
 }
 
+/** How thick a trunk is along its length: stout for the three logs, then running out fast through the crown. */
+const girth = (foot: number, top: number) => (t: number): number => (t < 0.72 ? foot - (foot - 0.3) * (t / 0.72) : 0.3 - (0.3 - top) * ((t - 0.72) / 0.28));
+
+/** The foot of a big tree: a flare into the ground and three roots running out along it. */
+function foot(skin: Skin, turn: number): Geo[] {
+  const out: Geo[] = [cone(0.7, 1.1, 7, skin).translate(0, 0.5, 0)];
+  for (let i = 0; i < 3; i++) {
+    const a = turn + i * 2.1 + (i === 1 ? 0.3 : 0);
+    out.push(tube([[0.26, 0.46, 0], [0.56, 0.2, 0.04], [0.86 + (i % 2) * 0.14, 0.0, 0.1]], (t) => 0.2 - t * 0.13, 5, skin, 4).rotateY(a));
+  }
+  return out;
+}
+
+/** A limb from the trunk out to where a pad of needles sits. */
+const limb = (from: [number, number, number], to: [number, number, number], r: number, skin: Skin): Geo =>
+  tube([from, [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2 + 0.12, (from[2] + to[2]) / 2], to], (t) => r * (1 - t * 0.6), 5, skin, 4);
+
+/** A dead branch, broken off short, on the side the wind comes from. */
+const snag = (y: number, len: number, z: number, skin: Skin): Geo =>
+  tube([[0.1, y, 0], [-0.3 - len * 0.4, y + 0.26, z * 0.5], [-0.38 - len, y + 0.2, z]], (t) => 0.085 - t * 0.06, 4, skin, 4);
+
 /**
- * A pine that has grown up in the wind: the trunk leans and the needles sit in flat pads on the
- * sheltered side. Two shapes. About 2.7 m tall; the wind comes from -x.
+ * A pine that has grown up in the wind: a stout bare trunk that stands for most of its height and
+ * then bends away, with the needles in flat pads on the sheltered side. Two shapes, about 7.2 and
+ * 7.5 m tall; the wind comes from -x. The crown is kept narrow and high so that what stands behind
+ * the tree is still seen under it.
  */
 export function pine(variant: number): Geo {
   const parts: Geo[] = [];
   if (variant === 0) {
-    parts.push(tube([[0, 0, 0], [0.04, 0.7, 0], [0.2, 1.45, 0.03], [0.5, 2.2, 0.06]], (t) => 0.17 - t * 0.12, 6, BARK, 7));
-    parts.push(cone(0.26, 0.2, 6, BARK).translate(0, 0.08, 0));
-    parts.push(pad(0.8, 0.5, 1.35, 0.05, 3), pad(0.68, 0.72, 1.82, -0.02, 5), pad(0.52, 0.82, 2.26, 0.08, 7, true), pad(0.3, 0.86, 2.56, 0.04, 9, true));
-    // A dead snag on the windward side.
-    parts.push(tube([[0.08, 1.0, 0], [-0.2, 1.22, 0.05], [-0.42, 1.2, 0.1]], (t) => 0.04 - t * 0.03, 4, BARK, 3));
+    parts.push(tube([[0, 0, 0], [0.03, 1.4, 0], [0.12, 2.8, 0.03], [0.34, 4.1, 0.07], [0.76, 5.4, 0.1], [1.24, 6.4, 0.1], [1.56, 7.0, 0.08]], girth(0.43, 0.06), 7, BARK, 12));
+    parts.push(...foot(BARK, 0.4));
+    parts.push(pad(1.72, 1.36, 4.42, 0.1, 3), pad(1.46, 1.84, 5.3, -0.06, 5), pad(1.14, 2.02, 6.1, 0.12, 7, true), pad(0.8, 1.98, 6.78, 0.04, 9, true), pad(0.46, 1.86, 7.24, 0.06, 11, true));
+    parts.push(limb([0.36, 4.1, 0.06], [1.3, 4.5, 0.1], 0.13, BARK), limb([0.8, 5.3, 0.1], [1.7, 5.36, -0.04], 0.1, BARK));
+    parts.push(snag(2.7, 0.5, 0.14, BARK), snag(3.72, 0.26, -0.18, BARK));
   } else {
-    parts.push(tube([[0, 0, 0], [0.1, 0.8, 0.04], [0.16, 1.7, 0.0], [0.34, 2.6, -0.05]], (t) => 0.16 - t * 0.11, 6, BARK, 7));
-    parts.push(cone(0.25, 0.2, 6, BARK).translate(0, 0.08, 0));
-    parts.push(tube([[0.12, 1.1, 0.02], [0.5, 1.4, 0.2], [0.8, 1.52, 0.34]], (t) => 0.06 - t * 0.035, 4, BARK, 3));
-    parts.push(pad(0.6, 0.78, 1.6, 0.34, 13), pad(0.72, 0.42, 2.1, -0.06, 15), pad(0.56, 0.58, 2.55, -0.04, 17, true), pad(0.34, 0.6, 2.9, -0.06, 19, true));
+    parts.push(tube([[0, 0, 0], [0.06, 1.5, 0.03], [0.1, 3.0, 0.02], [0.26, 4.4, -0.02], [0.58, 5.6, -0.08], [0.88, 6.7, -0.1], [1.04, 7.3, -0.1]], girth(0.42, 0.06), 7, BARK, 12));
+    parts.push(...foot(BARK, 1.3));
+    // One long low limb that carries a pad of its own, well out downwind.
+    parts.push(limb([0.2, 3.5, 0], [1.56, 4.12, 0.5], 0.15, BARK));
+    parts.push(pad(1.36, 1.76, 4.22, 0.56, 13), pad(1.6, 0.96, 5.06, -0.1, 15), pad(1.26, 1.34, 5.94, -0.04, 17, true), pad(0.9, 1.36, 6.72, -0.12, 19, true), pad(0.5, 1.22, 7.32, -0.1, 21, true));
+    parts.push(limb([0.6, 5.5, -0.08], [1.24, 5.9, -0.04], 0.1, BARK));
+    parts.push(snag(2.3, 0.34, -0.2, BARK), snag(4.0, 0.44, 0.12, BARK));
   }
-  return model(parts, { dist: 0.5, strength: 0.6, ground: null });
+  return model(parts, { dist: 0.9, strength: 0.6, ground: null });
 }
 
-/** A rowan: pale forked stem and a small round crown turned rust for the autumn. About 2 m. */
+/**
+ * A rowan grown old on the rock: a pale stout stem that forks high up, and a rust crown for the
+ * autumn. About 6.9 m; it leans less than the pines and its crown is rounder.
+ */
 export function rowan(): Geo {
-  const stem: Skin = { c: [0x8b8478, P.birch], rough: 1, vary: 0.08 };
+  const stem: Skin = { c: [0x7d766b, P.birch], rough: 1, vary: 0.08, smooth: false };
   const leafy = (r: number, x: number, y: number, z: number, seed: number, light: boolean): Geo => {
-    const g = ball(r, { c: [0x8a3f22, light ? P.rowanLight : P.rowan], rough: 1, smooth: false, vary: 0.12 }, 7, 5).scale(1, 0.8, 1);
-    jitter(g, r * 0.12, seed);
+    const g = ball(r, { c: [0x8a3f22, light ? P.rowanLight : P.rowan], rough: 1, smooth: false, vary: 0.12 }, 8, 5).scale(1, 0.72, 0.9);
+    jitter(g, r * 0.11, seed);
     return g.translate(x, y, z);
   };
-  return model(
-    [
-      tube([[0, 0, 0], [0.03, 0.6, 0.02], [-0.06, 1.2, 0.0]], (t) => 0.085 - t * 0.04, 5, stem, 4),
-      tube([[0.02, 0.7, 0.01], [0.24, 1.1, 0.1], [0.34, 1.45, 0.12]], (t) => 0.05 - t * 0.02, 4, stem, 3),
-      leafy(0.5, -0.1, 1.55, -0.02, 21, false),
-      leafy(0.42, 0.36, 1.68, 0.14, 23, true),
-      leafy(0.36, 0.06, 1.95, 0.06, 25, true),
-    ],
-    { dist: 0.45, strength: 0.6, ground: null },
-  );
+  const parts: Geo[] = [
+    tube([[0, 0, 0], [0.02, 1.5, 0.02], [0.08, 3.0, 0.0], [0.26, 4.4, -0.04], [0.6, 5.5, -0.06], [0.84, 6.1, -0.04]], girth(0.4, 0.09), 7, stem, 11),
+    ...foot(stem, 2.2),
+    // The fork: one limb carries on downwind, one goes back up into the wind.
+    limb([0.24, 4.3, -0.04], [-0.7, 5.3, 0.3], 0.16, stem),
+    limb([0.4, 4.9, -0.05], [1.5, 5.5, -0.3], 0.14, stem),
+    leafy(1.45, 0.86, 5.86, -0.08, 21, false),
+    leafy(1.12, -0.7, 5.5, 0.32, 23, false),
+    leafy(1.16, 1.84, 5.46, -0.34, 25, true),
+    leafy(0.95, 0.3, 6.56, 0.18, 27, true),
+    // Bark that has split dark near the foot, as old rowan does.
+    snag(3.1, 0.3, 0.16, stem),
+  ];
+  return model(parts, { dist: 0.9, strength: 0.6, ground: null });
 }
 
 /** A boulder with a smaller one against it, moss on top. About a metre across. */
@@ -238,8 +279,8 @@ export function tarBall(): Geo {
 }
 
 /** What a spark ward throws: a mote of pale light, one unit in radius, longer than it is wide. */
-export function sparkMote(): Geo {
-  return model([ico(1, 1, { c: [P.wardLight, 0xffffff], glow: 2.8, rough: 1 }).scale(0.7, 0.7, 1.5)], false);
+export function sparkMote(glow = 2.8): Geo {
+  return model([ico(1, 1, { c: [P.wardLight, 0xffffff], glow, rough: 1 }).scale(0.7, 0.7, 1.5)], false);
 }
 
 /** The stone a catapult throws: one unit in radius. */

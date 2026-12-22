@@ -316,7 +316,7 @@ async function boot(): Promise<void> {
   const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
-    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', earth: '#b89474', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
+    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', gravel: '#bdb6ab', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
   };
 
   function onEvent(ev: Ev, quiet = false): void {
@@ -416,11 +416,45 @@ async function boot(): Promise<void> {
         else if (m === M_ORE) effects.chips(x, y + 0.6, z, 7, 0.68, 0.42, 0.3, 2.6);
         else effects.chips(x, y + 0.6, z, 6, hard ? 0.55 : 0.5, hard ? 0.56 : 0.4, hard ? 0.58 : 0.3, 2.6);
         sfxAt(hard ? 'mine' : 'dig', x, z, 0.8, 0.1);
+        // What the cell gave: nothing from soil, and from rock the more the deeper it lay.
+        if ((ev.a ?? 0) > 0) {
+          const kind: ResKind = m === M_BRIM ? 'brim' : m === M_ORE ? 'ore' : 'gravel';
+          overlay.text(x, y + 0.9, z, `+${ev.a} ${RES_NAME[kind]}`, RES_INK[kind]);
+        }
         break;
       }
+      case 'stoneSet':
+        // Ten gravel in one store, set into four blocks of stone.
+        overlay.text(x, y + 0.4, z, `+${ev.n ?? 4} stone`, RES_INK.stone);
+        effects.dust(x, y, z, 5, 0.5, 0.6, 0.7);
+        sfxAt('place', x, z, 0.55, 0.1);
+        break;
+      case 'treeFall':
+        // The trunk goes over away from the cut: dust where it stood, and needles shaken loose along its fall.
+        effects.dust(x, y + 0.3, z, 8, 0.7, 0.9);
+        for (let i = 1; i <= 4; i++) effects.chips(x + (ev.a ?? 0) * i * 0.9, y + 1.2 + i * 0.5, z + (ev.b ?? 0) * i * 0.9, 3, 0.25, 0.4, 0.22, 1.6);
+        break;
+      case 'bump':
+        // Two of the crew ran into each other, and both went down.
+        effects.dust(x, y - 0.4, z, 5, 0.4, 0.6);
+        sfxAt('hitUnit', x, z, 0.45, 0.2);
+        break;
+      case 'fall':
+        // Someone landed hard after a fall.
+        effects.dust(x, y + 0.1, z, 6, 0.5, 0.7);
+        if (ev.a === 1) effects.chips(x, y + 0.3, z, 4, 0.2, 0.12, 0.26, 2.2);
+        else effects.chips(x, y + 0.3, z, 3, 0.85, 0.3, 0.25, 1.8);
+        sfxAt('debrisHit', x, z, 0.6, 0.15);
+        break;
+      case 'lampUp':
+        // A lamp taken up to be carried to another place.
+        effects.sparks(x, y + 0.4, z, 6, 1.0, 0.95, 0.7, 1.6);
+        sfxAt('lampOff', x, z, 0.55, 0.05);
+        break;
       case 'deposit': {
         const kind = (ev.kind ?? 'stone') as ResKind;
-        overlay.text(x, y, z, `+${ev.n ?? 1} ${RES_NAME[kind]}`, RES_INK[kind]);
+        // (One log is a log.)
+        overlay.text(x, y, z, `+${ev.n ?? 1} ${kind === 'logs' && (ev.n ?? 1) === 1 ? 'log' : RES_NAME[kind]}`, RES_INK[kind]);
         sfxAt('deposit', x, z, 0.5, 0.12);
         break;
       }
@@ -452,7 +486,7 @@ async function boot(): Promise<void> {
         break;
       }
       case 'spill':
-        // Earth nobody has room for is tipped out where the carrier stands.
+        // Spoil nobody has room for is tipped out where the carrier stands.
         effects.dust(x, y, z, 4, 0.35, 0.6, 0.5);
         sfxAt('fill', x, z, 0.4, 0.1);
         break;
@@ -640,7 +674,7 @@ async function boot(): Promise<void> {
     const g = session.game;
     g.note('Your crew is already felling trees, sawing planks and breaking stone. Night is a few minutes off.', 'info');
     g.note('Press 1 and drag a stone wall around the beacon. Three high keeps raiders out; they cannot climb masonry. Leave room for a gate (4) so your own crew can pass.', 'info');
-    g.note('Stone comes out of the ground: press G and drag over a patch to quarry it. Soil gives earth, the rock under it stone.', 'info');
+    g.note('Stone comes out of the ground: press G and drag over grey rock to quarry it. Every cell gives gravel, and ten gravel in one store are set into four blocks of stone. Soil gives nothing.', 'info');
     if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
   }
 

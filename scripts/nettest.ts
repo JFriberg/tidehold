@@ -47,6 +47,9 @@ interface Seat {
   closed: string[];
 }
 
+/** Done to every game as it begins, on every seat alike - a late joiner's too, so that all of them start the same. */
+let prep: ((g: Game) => void) | null = null;
+
 function seat(name: string): Seat {
   const s: Seat = { name, net: null as unknown as NetSession, game: null, ticks: 0, paces: [], applied: [], chats: [], marks: 0, desyncs: 0, closed: [] };
   const host: NetHost = {
@@ -54,6 +57,7 @@ function seat(name: string): Seat {
     begin: (seed) => {
       s.game = new Game(seed);
       s.ticks = 0;
+      prep?.(s.game);
       return s.game;
     },
     tick: () => {
@@ -148,6 +152,63 @@ function wall(g: Game, x0: number, z0: number, len: number, height: number): Pla
   return out;
 }
 
+/**
+ * Two open places within the beacon's light where a ward can stand, a few cells apart: found the same way in
+ * every game. (By distance: a game has not worked out its lit ground before its first tick.)
+ */
+function lampSpots(g: Game): [x: number, y: number, z: number][] {
+  const w = g.world;
+  const out: [number, number, number][] = [];
+  const bx = w.beacon.x, bz = w.beacon.z;
+  for (let dz = -3; dz >= -10 && out.length < 2; dz--) {
+    for (let dx = 5; dx <= 11 && out.length < 2; dx++) {
+      const x = bx + dx, z = bz + dz;
+      const y = g.terrain.h[colOf(x, z)];
+      if (Math.hypot(dx, dz) > 12 || !w.canPlace(BT.Ward, x, y, z)) continue;
+      if (out.length && Math.abs(out[0][0] - x) + Math.abs(out[0][2] - z) < 3) continue;
+      out.push([x, y, z]);
+    }
+  }
+  return out;
+}
+
+/** A straight run of level, open ground west of the beacon with nothing growing or standing on it: where a mine can start. */
+function openRun(g: Game, len: number): [x: number, z: number] | null {
+  const w = g.world;
+  const bx = w.beacon.x, bz = w.beacon.z;
+  for (let r = 0; r <= 14; r++) {
+    for (const z of r === 0 ? [bz] : [bz - r, bz + r]) {
+      for (let x0 = bx - 7; x0 >= bx - 16; x0--) {
+        const H = g.terrain.h[colOf(x0, z)];
+        let ok = true;
+        for (let i = 0; i < len && ok; i++) {
+          const x = x0 - i;
+          ok = g.terrain.h[colOf(x, z)] === H && !w.nodeAtCol(x, z) && w.canDig(x, z);
+        }
+        if (ok) return [x0, z];
+      }
+    }
+  }
+  return null;
+}
+
+/** A way down into the ground, one level a cell, and a short level drift at its foot. */
+function drift(g: Game, x0: number, z0: number, dx: number, down: number, along: number): { x: number; z: number; f: number }[] {
+  const path: { x: number; z: number; f: number }[] = [];
+  let x = x0, f = g.terrain.h[colOf(x0, z0)] - 1;
+  path.push({ x, z: z0, f });
+  for (let i = 0; i < down; i++) {
+    x += dx;
+    f--;
+    path.push({ x, z: z0, f });
+  }
+  for (let i = 0; i < along; i++) {
+    x += dx;
+    path.push({ x, z: z0, f });
+  }
+  return path;
+}
+
 const sums = (seats: Seat[]): string => seats.map((s) => `${s.name} ${s.game!.checksum()} at tick ${s.ticks}`).join(', ');
 const same = (seats: Seat[]): boolean => seats.every((s) => s.ticks === seats[0].ticks && s.game!.checksum() === seats[0].game!.checksum());
 
@@ -239,6 +300,12 @@ async function main(): Promise<void> {
   {
     const st = await stand(10);
     pageAt(st.port);
+    // A ward stands in every one of these games from the first morning, so that there is a lamp to move.
+    let ward = 0;
+    prep = (game) => {
+      const [at] = lampSpots(game);
+      if (at) ward = game.world.addBuilt(BT.Ward, at[0], at[1], at[2])?.id ?? 0;
+    };
     const p = seat('Pim'), q = seat('Quin');
     p.net.connect('hold-2', 'Pim');
     await until(() => p.net.state === 'lobby');
@@ -248,11 +315,17 @@ async function main(): Promise<void> {
     if (!(await until(() => p.net.active && q.net.active))) throw new Error('the long game did not begin');
     const g = p.game!;
     const bx = g.world.beacon.x, bz = g.world.beacon.z;
+    // Where the ward is to be carried: the second place found, now that the first is taken.
+    const to = lampSpots(g).find(([x, , z]) => !g.world.blockAt(x, g.terrain.h[colOf(x, z)], z)) ?? [0, 0, 0];
+    const mouth = openRun(g, 8) ?? [bx - 9, bz - 1];
+    const way = drift(g, mouth[0], mouth[1], -1, 4, 3);
 
     // Orders from both players, each given when the giver has come a certain way.
     const script: [turn: number, who: Seat, cmd: Command][] = [
       [3, p, { k: 'speed', s: 4 }],
+      [5, p, { k: 'mine', path: way }],
       [8, p, { k: 'plan', cells: wall(g, bx - 6, bz + 6, 7, 2) }],
+      [12, q, { k: 'moveLamp', block: ward, x: to[0], y: to[1], z: to[2] }],
       [20, q, { k: 'role', role: 'quarrier', delta: 1 }],
       [35, q, { k: 'dig', cols: [{ x: bx + 7, z: bz + 3 }, { x: bx + 8, z: bz + 3 }], depth: 2 }],
       [50, p, { k: 'plan', cells: [{ x: bx + 5, y: g.terrain.h[colOf(bx + 5, bz + 4)], z: bz + 4, type: BT.Depot, want: 'stone' }] }],
@@ -264,9 +337,11 @@ async function main(): Promise<void> {
     ];
     let next = 0;
     const t0 = performance.now();
+    const heard = new Map<string, number>(); // what each order's giver was told of it
     const far = await drainUntil([p, q], () => {
       while (next < script.length && script[next][1].net.turn >= script[next][0]) {
-        script[next][1].net.send(script[next][2]);
+        const cmd = script[next][2];
+        script[next][1].net.send(cmd, (r) => heard.set(cmd.k, r.n));
         next++;
       }
       return next === script.length && p.net.turn >= 300 && q.net.turn >= 300;
@@ -279,6 +354,21 @@ async function main(): Promise<void> {
     check('two players stay in step through a long game', far && same([p, q]) && p.ticks > 4000 && g.world.structs.size > 0,
       `${sums([p, q])}; ${(p.ticks * TICK).toFixed(0)} s of play in ${((performance.now() - t0) / 1000).toFixed(1)} s, ${g.world.structs.size} blocks built`);
     check('an order that makes no sense is passed over by everyone', nonsense !== null && (nonsense as CmdResult).n === 0 && same([p, q]));
+    {
+      // The new orders of this round: a mine marked by one player and a lamp moved by the other, in both games alike.
+      // The giver hears of its own order through the callback, the other player through the session.
+      const mined = [heard.get('mine') ?? -1, q.applied.find(([by, k]) => by === 1 && k === 'mine')?.[2] ?? -2];
+      const moved = [heard.get('moveLamp') ?? -1, p.applied.find(([by, k]) => by === 2 && k === 'moveLamp')?.[2] ?? -2];
+      const stands = (s: Seat): boolean => {
+        const b = s.game!.world.blockAt(to[0], to[1], to[2]);
+        return !!b && b.built && b.type === BT.Ward && !s.game!.world.blocks[ward];
+      };
+      const open = (s: Seat): number => way.filter((c) => !s.game!.terrain.ground(c.x, c.f, c.z)).length;
+      check('a mine marked by one player is dug in both games', mined[0] > 0 && mined[0] === mined[1] && open(p) >= 1 && open(p) === open(q),
+        `${mined[0]} cells marked, ${open(p)} of ${way.length} along the way open`);
+      check('a lamp one player orders moved is carried over in both games', ward > 0 && moved[0] === 1 && moved[1] === 1 && stands(p) && stands(q),
+        `ward ${ward} to ${to.join(',')}: ${stands(p) ? 'stands there' : 'not there yet'}`);
+    }
     check('no drift is reported between games that agree', p.desyncs === 0 && q.desyncs === 0 && !p.net.desynced && !q.net.desynced);
 
     // A third player comes late: the relay sends every order so far, and the game is run from its first morning.

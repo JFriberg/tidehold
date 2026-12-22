@@ -11,12 +11,11 @@ import { P } from './art/palette';
 import * as build from './art/build';
 import { BT } from './sim/config';
 import { beaconObject, cairnObject, deviceObject } from './art/machines';
-import { FILL_LEVELS, GOODS, goods, looseGoods, pileKerb } from './art/goods';
+import { FILL_LEVELS, GOODS, PILE_DECK, PILE_LEVELS, goods, logPiece, looseGoods, pileBase, pileGoods, pileKerb } from './art/goods';
 import * as nature from './art/nature';
-import { LOAD } from './art/folk';
+import { LOAD, RIG, crewArm, crewBody, crewLeg } from './art/folk';
 import { ROLES, UNITS, type ResKind, type Role, type UnitKind } from './sim/config';
-import { type Unit, makeUnit } from './sim/units';
-import { UnitsView } from './render/unitsView';
+import type { Unit } from './sim/units';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const stage = new Stage(canvas);
@@ -177,7 +176,7 @@ scenes.ground = {
     put(nature.pine(0), -5.6, 0, -2.2);
     // Every basket load, enlarged three times and set on a block each.
     const stone = build.stoneBlock(0);
-    (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'glass', 'stone', 'earth'] as ResKind[]).forEach((k, i) => {
+    (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'glass', 'stone', 'gravel'] as ResKind[]).forEach((k, i) => {
       put(stone, -4.95 + i * 1.1, 0.5, -2.6);
       put(LOAD[k](), -4.95 + i * 1.1, 1.24, -2.6, 0, 3);
     });
@@ -277,24 +276,31 @@ scenes.masonry = {
 };
 
 // A stockpile yard with every material at its five sizes, the same materials lying loose, and a bridge of spans with its rails.
+// What the game paints a kept stockpile's kerb with, one colour for each material.
+const PAINT: Record<ResKind, number> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, gravel: 0x8d939b, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc };
+// The order a yard is shown in: like beside like, so that what could be mistaken is side by side.
+const LOG_LEN = 1.84;
+const PILES: ResKind[] = ['logs', 'wood', 'stone', 'gravel', 'ore', 'brim', 'iron', 'rope', 'flax', 'glass'];
+
+/** One stockpile: its base, the kerb in the material's colour if it is kept for one, and the goods at a level. */
+function stockpile(kind: ResKind | null, level: number, x: number, z: number, ry = 0, kept = false): void {
+  put(pileBase(), x, 0, z, ry);
+  if (kind && kept) {
+    const m = put(pileKerb(), x, 0, z, ry);
+    m.material = (m.material as THREE.MeshStandardMaterial).clone();
+    (m.material as THREE.MeshStandardMaterial).color.setHex(PAINT[kind]);
+  }
+  if (kind && level > 0) put(pileGoods(kind, level), x, 0, z, ry);
+}
+
+// The camp's small heaps at their five sizes, the same materials lying loose, and a bridge.
 scenes.stores = {
   view: [0, 0.6, 0, 9.5],
   build() {
-    const kerb = pileKerb();
-    const paint: Partial<Record<ResKind, number>> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc };
     GOODS.forEach((k, i) => {
-      for (let level = 0; level < FILL_LEVELS; level++) {
-        const x = -4.95 + i * 1.1, z = -5.2 + level * 1.15;
-        add(deviceObject(BT.Depot), x, 0, z);
-        put(goods(k, level), x, 0.085, z);
-        if (level === 0 && paint[k]) {
-          const m = put(kerb, x, 0, z);
-          m.material = (m.material as THREE.MeshStandardMaterial).clone();
-          (m.material as THREE.MeshStandardMaterial).color.setHex(paint[k]!);
-        }
-      }
+      for (let level = 0; level < FILL_LEVELS; level++) put(goods(k, level), -4.95 + i * 1.1, 0, -5.2 + level * 1.15);
       // And lying loose, at its three sizes.
-      if (k !== 'earth') for (let level = 0; level < 3; level++) put(looseGoods(k, level), -4.95 + i * 1.1, 0, 5 + level * 1.1, i * 0.7);
+      for (let level = 0; level < 3; level++) put(looseGoods(k, level), -4.95 + i * 1.1, 0, 5 + level * 1.1, i * 0.7);
     });
     // A bridge: six spans in a row, the fourth one damaged, rails on both open sides.
     const span = [build.spanBlock(0), build.spanBlock(1)];
@@ -314,6 +320,101 @@ scenes.stores = {
   },
 };
 
+// Every stockpile: one row for each material, empty first and then every level up to full.
+scenes.piles = {
+  view: [0, 0.9, 0, 30],
+  build() {
+    PILES.forEach((k, row) => {
+      const z = -12.6 + row * 2.8;
+      stockpile(k, 0, -16.9, z, 0, true);
+      for (let level = 1; level <= PILE_LEVELS[k]; level++) stockpile(k, level, -16.9 + level * 2.6, z, 0, level === PILE_LEVELS[k]);
+      unit('worker', 'builder', -18.6, z + 0.2, Math.PI / 2);
+    });
+  },
+};
+
+// A yard as it stands in play: stacks at every stage side by side, with walking gaps, a wall and the crew.
+scenes.yard = {
+  view: [0, 0.9, 0, 13],
+  build() {
+    const full = (k: ResKind): number => PILE_LEVELS[k];
+    PILES.forEach((k, i) => stockpile(k, full(k), -6 + (i % 5) * 3, -1.6 + Math.floor(i / 5) * 3, 0, true));
+    // Behind them the same ten half full, and an empty one.
+    PILES.forEach((k, i) => stockpile(k, Math.ceil(full(k) / 2), -6 + (i % 5) * 3, -7.6 + Math.floor(i / 5) * 3, 0, i % 2 === 0));
+    stockpile(null, 0, 9, -1.6);
+    stockpile('logs', 1, 9, 1.4);
+    // A wall two blocks high behind, for scale, and a few of the crew.
+    const stone = build.stoneBlock(0);
+    for (let i = 0; i < 16; i++) for (let y = 0; y < 2; y++) put(stone, -7.5 + i, 0.5 + y, -9.6);
+    unit('worker', 'builder', -4.5, 3.4, 0.6);
+    unit('worker', 'woodcutter', 1.5, 3.3, -0.4);
+    unit('worker', 'miner', 7.4, 0, 1.2);
+    unit('worker', 'builder', -7.6, -1.4, 1.5);
+    put(logPiece(), 4.4, 0.4, 3.6, 0.4).rotation.x = Math.PI / 2;
+  },
+};
+
+// The trees, each at the three sizes the island grows them in, with the crew, a block, a wall and
+// a stockpile for scale, and the three logs a tree comes down as beside the trunk they come out of.
+const TREE_WIND = 0.004;
+const windy = modelMaterial({ wind: TREE_WIND });
+scenes.trees = {
+  view: [0, 3.4, 0, 22],
+  build() {
+    const kinds = [nature.pine(0), nature.pine(1), nature.rowan()];
+    kinds.forEach((g, i) => {
+      [0.9, 1.0, 1.1].forEach((k, j) => {
+        const m = put(g, -11 + i * 8 + j * 2.6, 0, -2.5 + (j % 2) * 2.2, 0.6 + j * 0.5, k);
+        m.material = windy;
+      });
+    });
+    // Three logs standing on one another, as they are the moment a tree is felled, and one lying.
+    const log = logPiece();
+    for (let n = 0; n < 3; n++) put(log, -13.6, LOG_LEN / 2 + n * LOG_LEN, 3.4);
+    put(nature.pine(0), -15.4, 0, 3.4, 0).material = windy;
+    put(log, -12.2, 0.4, 5.2, 0.5).rotation.x = Math.PI / 2;
+    put(build.stoneBlock(0), -9.6, 0.5, 4.2);
+    const stone = build.stoneBlock(0);
+    for (let i = 0; i < 6; i++) for (let y = 0; y < 3; y++) put(stone, 2 + i, 0.5 + y, 5.4);
+    stockpile('logs', 4, -5.4, 4.6, 0, true);
+    unit('worker', 'woodcutter', -8.4, 4.2, Math.PI / 2);
+    unit('worker', 'builder', 0.2, 3.6, 0);
+    unit('worker', 'forager', 9.4, 3.2, 0);
+  },
+};
+
+// Every load on the back of someone walking: one of each, a log seen from four sides, and the
+// same loads enlarged on a block each.
+scenes.loads = {
+  view: [0, 0.8, 0, 8],
+  build() {
+    const kinds: [ResKind, number][] = [['logs', 1], ['wood', 3], ['stone', 2], ['gravel', 3], ['ore', 2], ['brim', 2], ['iron', 2], ['rope', 2], ['flax', 2], ['glass', 2]];
+    kinds.forEach(([k, n], i) => {
+      const u = unit('worker', ROLES[i % ROLES.length], -5.4 + i * 1.2, 0, 0);
+      u.seed = 0;
+      holds.set(u, [k, n]);
+    });
+    // A log carried towards, away, and to either side; the last one turned as the game turns loads now.
+    [0, Math.PI, Math.PI / 2, -Math.PI / 2].forEach((yaw, i) => {
+      const u = unit('worker', i % 2 ? 'builder' : 'woodcutter', -4.6 + i * 2.6, 3, yaw);
+      u.seed = 0;
+      holds.set(u, ['logs', 1]);
+    });
+    const odd = unit('worker', 'woodcutter', 6.2, 3, 0);
+    odd.seed = 0.31;
+    holds.set(odd, ['logs', 1]);
+    const stone = build.stoneBlock(0);
+    kinds.forEach(([k], i) => {
+      if (k === 'logs') return;
+      put(stone, -5.4 + i * 1.2, 0.5, -2.6);
+      put(LOAD[k](), -5.4 + i * 1.2, 1.24, -2.6, 0, 3);
+    });
+    // The log a figure carries is the log that lies loose and the log in the stack.
+    put(logPiece(), -6.4, 0.4, -2.6, 0).rotation.x = Math.PI / 2;
+    for (let i = 0; i < 4; i++) for (let y = 0; y < 2; y++) put(stone, -2 + i, 0.5 + y, 5);
+  },
+};
+
 scenes.beacon = {
   view: [0, 3, 0, 14],
   build() {
@@ -328,12 +429,34 @@ const folk: Unit[] = [];
 // The craft pose asks which workshop a figure stands at: three stand-in blocks, one of each.
 const shops: Record<number, { type: BT }> = { [-1]: { type: BT.Sawhorse }, [-2]: { type: BT.Loom }, [-3]: { type: BT.Furnace } };
 const cast = { units: folk, byId: new Map<number, Unit>(), world: { blocks: shops } };
-const unitsView = new UnitsView(cast as unknown as Game);
-stage.scene.add(unitsView.group);
 let pose = 'idle';
+// What some figures carry whatever the pose: the material, how much, and whether they walk.
+const holds = new Map<Unit, [ResKind, number]>();
+
+// The game's unit view and its units belong to the game, and the game is sometimes in pieces while
+// it is being worked on. When they cannot be loaded this page still opens: the crew is then drawn
+// as plain standing figures (body, arms, legs and what they carry), which is enough for scale.
+interface View { group: THREE.Group; update(t: number, selected: Set<number>, n: number): void }
+let unitsView: View | null = null;
+let makeUnit: ((id: number, kind: UnitKind, team: number, cell: number, rand: () => number) => Unit) | null = null;
+try {
+  const [uv, um] = await Promise.all([import('./render/unitsView'), import('./sim/units')]);
+  makeUnit = um.makeUnit;
+  unitsView = new uv.UnitsView(cast as unknown as Game);
+  stage.scene.add(unitsView.group);
+} catch (err) {
+  console.warn('gallery: the game\'s unit view could not be loaded; figures are stand-ins.', err);
+}
+const standIns = new THREE.Group();
+stage.scene.add(standIns);
+const standBody = new Map<Role, Geo>();
+let standArm: Geo | null = null, standLeg: Geo | null = null;
+const standLoad = new Map<string, Geo>();
 
 function unit(kind: UnitKind, role: Role, x: number, z: number, yaw = 0): Unit {
-  const u = makeUnit(1, kind, kind === 'worker' ? 0 : 1, 0, Math.random);
+  const u = makeUnit
+    ? makeUnit(1, kind, kind === 'worker' ? 0 : 1, 0, Math.random)
+    : ({ id: 1, kind, team: kind === 'worker' ? 0 : 1, role, x: 0, y: 0, z: 0, yaw: 0, seed: 0, carry: null, carryN: 0, kit: 0, work: 0, swing: 0, hurt: 0, cd: 0, target: 0, seg: null, rag: false, task: null, alive: true } as unknown as Unit);
   u.role = role;
   u.x = root.position.x + x;
   u.y = GROUND;
@@ -342,6 +465,43 @@ function unit(kind: UnitKind, role: Role, x: number, z: number, yaw = 0): Unit {
   folk.push(u);
   cast.byId.set(u.id, u);
   return u;
+}
+
+/** The stand-in figures, when the game's own unit view is not there. */
+function drawStandIns(): void {
+  standIns.clear();
+  if (unitsView) return;
+  standArm ??= crewArm();
+  standLeg ??= crewLeg();
+  for (const u of folk) {
+    if (u.kind !== 'worker') continue;
+    const g = new THREE.Group();
+    g.position.set(u.x, u.y, u.z);
+    g.rotation.y = u.yaw;
+    let body = standBody.get(u.role);
+    if (!body) standBody.set(u.role, (body = crewBody(u.role)));
+    const part = (geo: Geo, px: number, py: number, pz: number): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(px, py, pz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+      return m;
+    };
+    part(body, 0, 0, 0);
+    for (const sx of [-1, 1]) {
+      part(standArm, sx * RIG.shoulderX, RIG.shoulderY, 0);
+      part(standLeg, sx * RIG.hipX, RIG.hipY, 0);
+    }
+    if (u.carryN > 0 && u.carry) {
+      let load = standLoad.get(u.carry);
+      if (!load) standLoad.set(u.carry, (load = (LOAD as Record<string, () => Geo>)[u.carry]()));
+      const m = part(load, RIG.creel[0], RIG.creel[1], RIG.creel[2]);
+      m.scale.set(1, Math.min(1.5, 0.75 + 0.25 * u.carryN), 1);
+      m.rotation.y = u.seed * 6;
+    }
+    standIns.add(g);
+  }
 }
 
 const TRADES: readonly Role[] = ROLES;
@@ -411,9 +571,15 @@ function act(dt: number): void {
       u.qz = 0;
       u.qw = Math.SQRT1_2;
     } else if (pose === 'carry') {
-      u.carry = (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'stone', 'earth'] as const)[i % 9];
+      u.carry = (['logs', 'wood', 'flax', 'rope', 'ore', 'iron', 'brim', 'stone', 'gravel'] as const)[i % 9];
       u.carryN = 1 + (i % 3);
       if (i % 12 === 11) u.kit = BT.Ballista;
+    }
+    const held = holds.get(u);
+    if (held) {
+      u.carry = held[0];
+      u.carryN = held[1];
+      if (pose === 'idle') u.seg = { kind: 0 } as never;
     }
   });
 }
@@ -426,6 +592,7 @@ const info = document.getElementById('info')!;
 let current = '';
 
 function open(name: string): void {
+  holds.clear();
   const sc = scenes[name];
   if (!sc) return;
   current = name;
@@ -494,7 +661,8 @@ function frame(now: number): void {
   setArtFrame(stage.time, 1 + 0.8 * clock.darkness);
   const tt = stage.time;
   act(dt);
-  unitsView.update(tt, new Set<number>(), 0);
+  if (unitsView) unitsView.update(tt, new Set<number>(), 0);
+  else drawStandIns();
   show.traverse((o) => {
     if (o.name === 'turret') o.rotation.y = Math.sin(tt * 0.5) * 0.9;
     else if (o.name === 'arm') o.rotation.x = -0.3 + 2.05 * Math.max(0, Math.sin(tt * 0.8)) ** 6;
@@ -515,5 +683,29 @@ function frame(now: number): void {
 }
 requestAnimationFrame(frame);
 
-(window as unknown as Record<string, unknown>).gallery = { open, cam, tod, stage, folk, setPose: (p: string) => (pose = p), scenes: Object.keys(scenes), get current() { return current; } };
+/** Triangles, size and build time of the models that are counted and stacked, for keeping an eye on cost. */
+function measure(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const note = (name: string, make: () => Geo): void => {
+    const t0 = performance.now();
+    const g = make();
+    const ms = performance.now() - t0;
+    g.computeBoundingBox();
+    const b = g.boundingBox!;
+    const f = (v: number): string => v.toFixed(2);
+    out[name] = `${g.getAttribute('position').count / 3} tris, x ${f(b.min.x)}..${f(b.max.x)}, y ${f(b.min.y)}..${f(b.max.y)}, z ${f(b.min.z)}..${f(b.max.z)}, ${ms.toFixed(0)} ms`;
+  };
+  note('pileBase', pileBase);
+  note('pileKerb', pileKerb);
+  note('logPiece', logPiece);
+  for (const k of PILES) for (let level = 1; level <= PILE_LEVELS[k]; level++) note(`pile ${k} ${level}`, () => pileGoods(k, level));
+  note('pine 0', () => nature.pine(0));
+  note('pine 1', () => nature.pine(1));
+  note('rowan', () => nature.rowan());
+  for (const k of ['logs', 'gravel', 'stone'] as const) note(`load ${k}`, () => LOAD[k]());
+  for (const k of GOODS) note(`camp ${k} 4`, () => goods(k, FILL_LEVELS - 1));
+  return out;
+}
+
+(window as unknown as Record<string, unknown>).gallery = { open, cam, tod, stage, folk, measure, setPose: (p: string) => (pose = p), scenes: Object.keys(scenes), get current() { return current; } };
 open(new URLSearchParams(location.search).get('scene') ?? 'blocks');
