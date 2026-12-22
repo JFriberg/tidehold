@@ -117,13 +117,15 @@ jobs:
           sed 's/^:8480 {$/games.{$DOMAIN} {/' deploy/Caddyfile > "$RUNNER_TEMP/named.Caddyfile"
           grep -q '^games\.{\$DOMAIN} {$' "$RUNNER_TEMP/named.Caddyfile"
           validate "$RUNNER_TEMP/named.Caddyfile"
-          # And the check itself: a file with a block left open is not accepted.
-          sed '$d' deploy/Caddyfile > "$RUNNER_TEMP/open.Caddyfile"
-          if validate "$RUNNER_TEMP/open.Caddyfile" > /dev/null; then
-            echo "a file with a block left open was accepted, so this check proves nothing"
+          # And the check itself: a file with a word in it that the proxy does not know is not accepted.
+          # (One whose last block is left open is: the proxy closes it by itself.)
+          awk '{ print } /^:8480 \{$/ { print "\tno_such_directive" }' deploy/Caddyfile > "$RUNNER_TEMP/wrong.Caddyfile"
+          grep -q no_such_directive "$RUNNER_TEMP/wrong.Caddyfile"
+          if validate "$RUNNER_TEMP/wrong.Caddyfile" > /dev/null; then
+            echo "a file the proxy cannot read was accepted, so this check proves nothing"
             exit 1
           fi
-          echo "  a file with a block left open is refused"
+          echo "  a file with a word the proxy does not know is refused"
           docker compose -f deploy/compose.yml config --quiet
           echo "  Compose reads deploy/compose.yml"
 
