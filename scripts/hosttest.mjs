@@ -45,6 +45,13 @@ async function until(condition, what, ms = 15000) {
   }
 }
 const exists = (/** @type {string} */ path) => lstat(path).then(() => true, () => false);
+/** A port nobody listens on. */
+const freePort = () => new Promise((resolve) => {
+  const probe = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = /** @type {import('node:net').AddressInfo} */ (probe.address());
+    probe.close(() => resolve(port));
+  });
+});
 
 // ---------------------------------------------------------------------------------------------------------------
 // A temporary folder, a forge over it, and games that publish to it.
@@ -390,6 +397,15 @@ await check('an archive that is damaged, cut short, or of an unknown kind is ref
     forged('owner/pages', 'gh-pages', (commit) => archive(says(commit), entry(`pages-${commit}/index.html`), entry(`pages-${commit}/index.html`))));
 });
 
+await check('a path that is there both as a file and as a folder is refused, not downloaded again every minute', async () => {
+  await refused('pages', 'owner/pages', 'gh-pages', p1, /"index\.html\/inside" is in the archive twice, or as a file and as a folder/, () =>
+    forged('owner/pages', 'gh-pages', (commit) =>
+      archive(says(commit), entry(`pages-${commit}/index.html`), entry(`pages-${commit}/index.html/inside`))));
+  await refused('pages', 'owner/pages', 'gh-pages', p1, /"assets" is in the archive twice, or as a file and as a folder/, () =>
+    forged('owner/pages', 'gh-pages', (commit) =>
+      archive(says(commit), entry(`pages-${commit}/index.html`), entry(`pages-${commit}/assets/a.js`), entry(`pages-${commit}/assets`))));
+});
+
 await check('a release over the size a site allows is refused', async () => {
   const small = { ...set, maxBytes: MIB };
   const commit = await publish('owner/pages', 'gh-pages', { 'index.html': '<p>big</p>', 'assets/big.bin': Buffer.alloc(MIB + 1, 0x62) });
@@ -435,6 +451,28 @@ await check('a download that fails is tried again at the next look', async () =>
   p1 = commit;
 });
 
+await check('a forge that cannot be reached is said in words, once, and the games in use stay', async () => {
+  const nowhere = `http://127.0.0.1:${await freePort()}`;
+  const lines = said.length;
+  await look({ ...set, refs: nowhere }, mem);
+  await look({ ...set, refs: nowhere }, mem);
+  const report = await status();
+  assert.match(report.games.pages.problem, /^127\.0\.0\.1:\d+ could not be reached \(ECONNREFUSED\)$/);
+  assert.equal(report.games.pages.commit, p1);
+  assert.equal(await leads('www', 'pages'), p1);
+  assert.equal(said.slice(lines).filter((line) => line.startsWith('pages: ')).length, 1, said.slice(lines).join('\n'));
+  // The branches can be asked for, the files cannot be had: the same words, and the release in use stays.
+  const commit = await publish('owner/pages', 'gh-pages', { 'index.html': '<p>fetched when the line is back</p>' });
+  await look({ ...set, archives: nowhere }, mem);
+  assert.match((await status()).games.pages.problem, /^127\.0\.0\.1:\d+ could not be reached \(ECONNREFUSED\)$/);
+  assert.equal(await leads('www', 'pages'), p1);
+  await look(set, mem);
+  assert.equal((await status()).games.pages.problem, null);
+  assert.equal(await leads('www', 'pages'), commit);
+  assert.ok(said.slice(lines).includes('pages: all is well again'));
+  p1 = commit;
+});
+
 await check('a repository or a branch that is not there is said once, and the other games go on', async () => {
   await writeFile(list, 'gone owner/nowhere deploy files\ngame owner/game deploy server\nlate owner/pages not-yet files\npages owner/pages gh-pages files\n');
   const commit = await publish('owner/pages', 'gh-pages', { 'index.html': '<p>others go on</p>' });
@@ -475,14 +513,30 @@ await check('a list that cannot be read changes nothing', async () => {
   p1 = commit;
 });
 
-await check('a game taken off the list is forgotten: its links first, then its files', async () => {
-  await writeFile(list, 'game owner/game deploy server\npages owner/pages gh-pages files\n');
+await check('a game taken off the list is forgotten at the second look that finds it gone: its links first, then its files', async () => {
+  const without = 'game owner/game deploy server\npages owner/pages gh-pages files\n';
+  await writeFile(list, without);
   await look(set, mem);
   assert.equal((await status()).problem, null);
+  // Once is not enough: a list caught half-written must not take a game down.
+  assert.deepEqual((await readdir(join(live, 'current'))).sort(), ['game', 'late', 'pages']);
+  assert.notEqual(await leads('www', 'late'), null);
+  assert.deepEqual(Object.keys((await status()).games).sort(), ['game', 'pages']);
+  // Back on the list at the next look: nothing was lost, nothing is fetched again, and the count starts over.
+  await writeFile(list, `late owner/pages not-yet files\n${without}`);
+  const before = downloads();
+  await look(set, mem);
+  assert.equal(downloads(), before);
+  assert.deepEqual(Object.keys((await status()).games).sort(), ['game', 'late', 'pages']);
+  await writeFile(list, without);
+  await look(set, mem);
+  assert.deepEqual((await readdir(join(live, 'current'))).sort(), ['game', 'late', 'pages']);
+  await look(set, mem);
   assert.deepEqual((await readdir(join(live, 'current'))).sort(), ['game', 'pages']);
   assert.deepEqual((await readdir(join(live, 'www'))).sort(), ['pages']);
   assert.deepEqual((await readdir(join(live, 'releases'))).sort(), ['game', 'pages']);
   assert.deepEqual(Object.keys((await status()).games).sort(), ['game', 'pages']);
+  assert.ok(said.includes('late is no longer on the list, and its files are gone'));
 });
 
 await check('a game on the list that changes kind is handed to the proxy, or taken from it', async () => {
@@ -498,13 +552,6 @@ await check('a game on the list that changes kind is handed to the proxy, or tak
 // ---------------------------------------------------------------------------------------------------------------
 // run.sh, with a real Node server for it to run.
 
-/** A port nobody listens on. */
-const freePort = () => new Promise((resolve) => {
-  const probe = createServer().listen(0, '127.0.0.1', () => {
-    const { port } = /** @type {import('node:net').AddressInfo} */ (probe.address());
-    probe.close(() => resolve(port));
-  });
-});
 const port = await freePort();
 /** What the game's server answers, or null when nothing answers. */
 const answer = () => fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1000) }).then((res) => res.text(), () => null);

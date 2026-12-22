@@ -27,7 +27,9 @@
  *   kind "server"   the branch holds server/serve.mjs, which run.sh starts with Node
  *   kind "files"    the branch holds index.html and the files it names, which the site's proxy serves
  *
- * The repository has to be public: nothing here signs in anywhere.
+ * The repository has to be public: nothing here signs in anywhere. The list is read again at every look, so a game is
+ * added by adding its line, with nothing to restart; one taken off the list is forgotten, files and all, at the second
+ * look that finds it gone.
  *
  * What it keeps, under GAMES_LIVE:
  *
@@ -156,9 +158,19 @@ export function refsOf(answer) {
   return refs;
 }
 
-/** A request that gives up after a while. @param {string} url @param {number} ms */
+/** A request that gives up after a while, and says what could not be reached. @param {string} url @param {number} ms */
 async function ask(url, ms) {
-  return fetch(url, { headers: { 'User-Agent': AGENT }, signal: AbortSignal.timeout(ms) });
+  try {
+    return await fetch(url, { headers: { 'User-Agent': AGENT }, signal: AbortSignal.timeout(ms) });
+  } catch (error) {
+    throw new Error(`${new URL(url).host} could not be reached (${reason(error, ms)})`);
+  }
+}
+
+/** Why a request or a download failed, in a few words. @param {any} error @param {number} ms */
+function reason(error, ms) {
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return `not done in ${Math.round(ms / 1000)} s`;
+  return String(error?.cause?.code ?? error?.code ?? error?.cause?.message ?? error?.message ?? error);
 }
 
 /**
@@ -215,6 +227,18 @@ function place(path) {
   parts.shift();
   return parts.length ? parts : null;
 }
+
+/**
+ * A write that failed because of what the archive holds, as against what the disk is like: a path that is there both
+ * as a file and as a folder, or a name too long to keep. @param {string} named as the branch names it
+ */
+const unwritable = (named) => (/** @type {any} */ error) => {
+  if (error?.code === 'ENAMETOOLONG') throw new Refused(`"${named.slice(0, 60)}…" is too long a name`);
+  if (error?.code === 'EEXIST' || error?.code === 'ENOTDIR' || error?.code === 'EISDIR') {
+    throw new Refused(`"${named}" is in the archive twice, or as a file and as a folder`);
+  }
+  throw error;
+};
 
 /**
  * Unpacks an archive of a commit (tar, already unzipped) into a folder, writing plain files and folders and refusing
@@ -327,7 +351,7 @@ export async function unpack(stream, into, rules) {
     if (++entries > rules.maxFiles) throw new Refused(`more than ${rules.maxFiles} files and folders`);
     const parts = place(path);
     if (type === '5') {
-      if (parts) await mkdir(join(into, ...parts), { recursive: true, mode: 0o755 });
+      if (parts) await mkdir(join(into, ...parts), { recursive: true, mode: 0o755 }).catch(unwritable(named));
       await pour(size + ((512 - (size % 512)) % 512), null);
       continue;
     }
@@ -335,11 +359,9 @@ export async function unpack(stream, into, rules) {
     bytes += size;
     if (bytes > rules.maxBytes) throw new Refused(`more than ${Math.round(rules.maxBytes / MIB)} MB when unpacked`);
     const target = join(into, ...parts);
-    await mkdir(dirname(target), { recursive: true, mode: 0o755 });
+    await mkdir(dirname(target), { recursive: true, mode: 0o755 }).catch(unwritable(named));
     // "wx": a path named twice is refused rather than written over. Every file is 0644, whatever the archive says.
-    const file = await open(target, 'wx', 0o644).catch((error) => {
-      throw error.code === 'EEXIST' ? new Refused(`"${named}" is in the archive twice`) : error;
-    });
+    const file = await open(target, 'wx', 0o644).catch(unwritable(named));
     try {
       await pour(size, file);
     } finally {
@@ -374,6 +396,11 @@ export async function download(set, repository, commit, into) {
   try {
     await mkdir(into, { recursive: true, mode: 0o755 });
     return await unpack(unzip, into, { commit, maxBytes: set.maxBytes, maxFiles: set.maxFiles });
+  } catch (error) {
+    // What is wrong with the release, or with the disk, is said as it is; anything else is the download itself.
+    const wrote = ['open', 'write', 'mkdir', 'close'].includes(/** @type {any} */ (error)?.syscall);
+    if (error instanceof Refused || wrote) throw error;
+    throw new Error(`the download of ${commit.slice(0, 7)} broke off (${reason(error, 5 * 60000)})`);
   } finally {
     source.destroy();
     unzip.destroy();
@@ -402,11 +429,11 @@ async function point(link, target) {
  * What is remembered between looks: the last list that could be read, and for each game what was last said about it,
  * so that a problem is reported when it starts and when it ends and not once a minute in between.
  * @typedef {{ games?: Game[], refused: Map<string, { commit: string, why: string }>, problems: Map<string, string>,
- *             seen: Map<string, string>, moved: Map<string, string> }} Memory
+ *             seen: Map<string, string>, moved: Map<string, string>, absent: Map<string, number> }} Memory
  */
 /** @returns {Memory} */
 export function memory() {
-  return { refused: new Map(), problems: new Map(), seen: new Map(), moved: new Map() };
+  return { refused: new Map(), problems: new Map(), seen: new Map(), moved: new Map(), absent: new Map() };
 }
 
 /**
@@ -536,9 +563,19 @@ export async function look(set, mem) {
 
   if (listed) {
     const names = new Set(games.map((game) => game.name));
+    // Forgotten at the second look in a row that finds the game off the list, not the first: the list is read while
+    // the site may be writing it, and a list caught half-written must not take a game down.
     for (const entry of await readdir(join(set.live, 'current'))) {
-      if (!names.has(entry) && !entry.endsWith('.new')) await forget(set, entry);
+      if (names.has(entry) || entry.endsWith('.new')) continue;
+      const looks = (mem.absent.get(entry) ?? 0) + 1;
+      if (looks < 2) {
+        mem.absent.set(entry, looks);
+        continue;
+      }
+      mem.absent.delete(entry);
+      await forget(set, entry);
     }
+    for (const name of [...mem.absent.keys()]) if (names.has(name)) mem.absent.delete(name);
     for (const map of [mem.problems, mem.refused, mem.seen, mem.moved]) {
       for (const key of [...map.keys()]) if (key && !names.has(key)) map.delete(key);
     }
@@ -555,8 +592,14 @@ async function main() {
   // As the first process of a container nothing stops this unless it says so itself.
   process.on('SIGTERM', () => process.exit(0));
   process.on('SIGINT', () => process.exit(0));
-  await mkdir(set.live, { recursive: true, mode: 0o755 });
-  await rm(join(set.live, '.incoming'), { recursive: true, force: true }); // whatever a stop left half-fetched
+  try {
+    await mkdir(set.live, { recursive: true, mode: 0o755 });
+    await rm(join(set.live, '.incoming'), { recursive: true, force: true }); // whatever a stop left half-fetched
+    await mkdir(join(set.live, '.incoming'), { mode: 0o755 });
+  } catch (error) {
+    const who = typeof process.getuid === 'function' ? ` as user ${process.getuid()}` : '';
+    throw new Error(`${set.live} cannot be written to${who}: ${error instanceof Error ? error.message : String(error)}`);
+  }
   set.say(`looking every ${set.every}s at the games in ${set.list}; keeping them in ${set.live}`);
   for (;;) {
     try {

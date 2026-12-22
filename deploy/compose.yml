@@ -12,7 +12,8 @@
 # A host that already runs Caddy and Compose copies the folder deploy/host, lists its games in
 # host/games.txt, copies the `fetch` and `tidehold` services, the `games` volume and the two networks into its
 # compose file, adds the volume and the `tidehold` network to its Caddy service, and puts the marked blocks of
-# deploy/Caddyfile into its Caddyfile.
+# deploy/Caddyfile into its Caddyfile. After that a game is added by adding a line to the list: `fetch` reads
+# it again at every look, and nothing is restarted.
 services:
   caddy:
     image: caddy:2
@@ -31,16 +32,19 @@ services:
   fetch:
     build: &host
       context: ./host
-      args:
-        LIST: ${GAMES_LIST_FILE:-games.txt}
     command: ["node", "/host/fetch.mjs"]
     environment:
-      # (CI points these at a stand-in forge on its own machine, to test a build before it is published.)
+      # The site's list of games, in the folder mounted below. (CI has a list of its own, and points the two
+      # addresses at a stand-in forge on its own machine, to test a build before it is published.)
+      GAMES_LIST: /site/${GAMES_LIST_FILE:-games.txt}
       GAMES_REFS: ${GAMES_REFS:-https://github.com}
       GAMES_ARCHIVES: ${GAMES_ARCHIVES:-https://codeload.github.com}
       GAMES_EVERY: ${GAMES_EVERY:-60}
     volumes:
       - games:/live
+      # The folder the list is in, and not the list itself: a file that is replaced is a new file, which a mount
+      # of the file would go on missing, while a folder is looked into again each time.
+      - ./host:/site:ro
     read_only: true
     cap_drop:
       - ALL

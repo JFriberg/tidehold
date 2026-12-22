@@ -260,8 +260,14 @@ machine: the game is fetched, served from `/tidehold` next to other routes, repl
 release is published, and kept when a broken one is; and CI checks from inside the game's
 container that it can reach nothing. A real site copies the folder `deploy/host`, lists its
 games in `host/games.txt`, and takes the services, the volume, the networks and the marked
-blocks of the Caddyfile from the stand-in. A game that is only files (kind `files` on the list)
-is fetched the same way and served by the proxy itself.
+blocks of the Caddyfile from the stand-in.
+
+The list is read again at every look, so a game is added to a site by a line in the list, with
+nothing to restart. A game that is only files (kind `files`) needs no more than that line: it
+is fetched the same way and served by the proxy itself, at `/<name>/`. A game with a server of
+its own (kind `server`) also needs its service and its route, as Tidehold has; its published
+branch has to hold `server/serve.mjs`, which is started with the site's Node and nothing
+installed. Only public repositories can be listed: the fetcher signs in nowhere.
 
 The site's `status.json` says which commit each game is at, and what went wrong if anything
 did. Check a copy from the outside:
@@ -271,8 +277,11 @@ npm run sitecheck -- https://example.org/tidehold/
 ```
 
 With `--commit` and `--wait` the check first waits for the copy to be a given build. That is how
-CI ends a push to `main` where the repository variable `LIVE_URL` names a live copy: it waits
-for that site to take the new build by itself, and fails if it has not after ten minutes.
+CI ends a push to `main` where the repository secret `LIVE_URL` names a live copy: it waits for
+that site to take the new build by itself, and fails if it has not after ten minutes. (A secret
+only to keep the address out of a public log.) `status.json` says what a site fetched; a game's
+own `version.json` says what it is running, which is the release before if the newest would not
+start.
 
 **As a container.** `Dockerfile` puts the built game and the server into a Node image that runs
 read-only, as an ordinary user, without any Linux capabilities. It is on the `deploy` branch

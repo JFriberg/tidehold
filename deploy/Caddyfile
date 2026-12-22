@@ -36,11 +36,15 @@
 	}
 
 	# A game that is only files, served from where fetch.mjs put it: /<name>/ on the site is the folder
-	# www/<name>. Only what is there is taken; any other address goes on to the rest of the site.
+	# www/<name>. Only what is there is taken; any other address goes on to the rest of the site, and
+	# so does the site's own front page, whatever is fetched.
 	# Asked for again on every visit, so that what a game publishes shows at once.
-	@fetched file {
-		root /srv/live/www
-		try_files {path} {path}/index.html
+	@fetched {
+		not path /
+		file {
+			root /srv/live/www
+			try_files {path} {path}/index.html
+		}
 	}
 	handle @fetched {
 		root * /srv/live/www

@@ -24,6 +24,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write # used by the publishing step alone, to write the deploy branch
+    env:
+      # Where the game is live, if anywhere: the last step waits for that copy to take a new build. A secret
+      # only so that the address is not printed in a public log; nothing is signed in to with it.
+      LIVE_URL: ${{ secrets.LIVE_URL }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -139,6 +143,7 @@ jobs:
           done
 
           compose up -d --build
+          echo "Proven on Docker $(docker version --format '{{.Server.Version}}'), Compose $(docker compose version --short), $(compose exec -T caddy caddy version | cut -d' ' -f1) of Caddy"
           npm run sitecheck -- http://localhost:8480/tidehold/ --commit "$GITHUB_SHA" --wait 90
 
           echo "What the site says it fetched:"
@@ -216,6 +221,35 @@ jobs:
             exit 1
           fi
           echo "  the game cannot write to the files it is run from"
+
+          echo "A game is added to the site by a line in its list, and nothing is restarted:"
+          started() { docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q "$1")"; }
+          fetch_started="$(started fetch)"
+          game_started="$(started tidehold)"
+          list=deploy/host/games.ci.txt
+          # Put in place the way git puts a changed file: as a new file under the old name.
+          { cat "$list"; echo "more JFriberg/pages deploy files"; } > "$list.new"
+          mv "$list.new" "$list"
+          for i in $(seq 1 30); do
+            [ "$(curl -s http://localhost:8480/more/)" = '<!doctype html><title>pages</title><p>pages one</p>' ] && break
+            sleep 1
+          done
+          check /more/ '<!doctype html><title>pages</title><p>pages one</p>'
+          [ "$(started fetch)" = "$fetch_started" ]
+          [ "$(started tidehold)" = "$game_started" ]
+          echo "  the fetcher and the game have run since $game_started, without a restart"
+
+          echo "And taken off it by taking the line out, at the second look that finds it gone:"
+          grep -v '^more ' "$list" > "$list.new"
+          mv "$list.new" "$list"
+          for i in $(seq 1 30); do
+            [ "$(curl -s http://localhost:8480/more/)" = "the rest of the site" ] && break
+            sleep 1
+          done
+          check /more/ "the rest of the site"
+          [ -z "$(said more commit)" ]
+          check /pages/ '<!doctype html><title>pages</title><p>pages one</p>'
+          [ "$(started tidehold)" = "$game_started" ]
 
           echo "The game publishes, and the site changes over by itself:"
           second="$(printf 'b%.0s' $(seq 40))"
@@ -303,10 +337,8 @@ jobs:
           curl -fs http://localhost:8480/status.json
           docker compose -f deploy/compose.yml logs --no-color --tail 20 fetch tidehold
 
-      # Where the game is live, a repository variable says so (LIVE_URL), and the run ends by waiting for
+      # Where the game is live, a repository secret says so (LIVE_URL), and the run ends by waiting for
       # that site to take this build by itself. Nothing here deploys anything: it only looks.
       - name: The live site takes it by itself
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.LIVE_URL != ''
-        env:
-          LIVE_URL: ${{ vars.LIVE_URL }}
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.LIVE_URL != ''
         run: npm run sitecheck -- "$LIVE_URL" --commit "$GITHUB_SHA" --wait 600
