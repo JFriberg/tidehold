@@ -1,0 +1,184 @@
+// Everything a player can tell the simulation to do, as plain data.
+//
+// The interface never changes the simulation directly: it issues one of these, and `applyCommand`
+// carries it out. In a game of one that happens at once. When several players share a hold, every
+// command goes round by the relay and is carried out by all of them at the same tick, which is what
+// keeps their games the same game. A command may come from another machine, so it is checked before
+// it is trusted: anything malformed is dropped, by everyone alike.
+
+import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, MAP, MAXY, ROLES, TUNNEL, type ResKind, type Role } from './config';
+import type { Game } from './game';
+import type { PlanCell } from './world';
+
+export type Command =
+  /** Lay blueprints. */
+  | { k: 'plan'; cells: PlanCell[] }
+  /** Mark columns to be dug `depth` levels down. */
+  | { k: 'dig'; cols: { x: number; z: number }[]; depth: number }
+  /** Mark a passage to be bored: cells in a row, each with the level of its floor. */
+  | { k: 'tunnel'; path: { x: number; z: number; f: number }[] }
+  /** Withdraw a blueprint, or mark a finished block to be taken down (and again to keep it). */
+  | { k: 'erase'; block: number }
+  /** Clear everything marked or built in these columns. */
+  | { k: 'eraseCols'; cols: { x: number; z: number }[] }
+  | { k: 'move'; ids: number[]; cell: number }
+  | { k: 'attack'; ids: number[]; target: number }
+  | { k: 'gather'; ids: number[]; node: number }
+  /** Put these hands to work at the workshops. */
+  | { k: 'craft'; ids: number[] }
+  /** Move `delta` of the crew into (or out of) a trade. */
+  | { k: 'role'; role: Role; delta: number }
+  | { k: 'opt'; shelter?: boolean; rebuild?: boolean }
+  | { k: 'bell' }
+  /** After the seventh dawn: stay on the rock. */
+  | { k: 'endless' }
+  /** Set stockpiles aside for one material (null = whatever comes first). */
+  | { k: 'pile'; ids: number[]; kind: ResKind | null }
+  /** Shared play only: how fast the game runs, and whether it is paused. The sharing layer carries these out, not the simulation. */
+  | { k: 'speed'; s: number }
+  | { k: 'pause'; on: boolean };
+
+/** What came of a command: how many things it did, and how many it had to refuse. */
+export interface CmdResult {
+  n: number;
+  refused: number;
+}
+
+const NONE: CmdResult = { n: 0, refused: 0 };
+const MAX_CELLS = 8000;
+const MAX_IDS = 64;
+
+const int = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+const ids = (v: unknown, max = MAX_IDS): v is number[] => Array.isArray(v) && v.length > 0 && v.length <= max && v.every((n) => int(n, 1, 1e9));
+const cols = (v: unknown): v is { x: number; z: number }[] =>
+  Array.isArray(v) && v.length > 0 && v.length <= MAX_CELLS && v.every((c) => c !== null && typeof c === 'object' && int((c as { x: unknown }).x, 0, MAP - 1) && int((c as { z: unknown }).z, 0, MAP - 1));
+
+/** Is this a well-formed command? (Its shape only: whether it can be done is for the simulation to say.) */
+export function saneCommand(c: unknown): c is Command {
+  if (c === null || typeof c !== 'object') return false;
+  const o = c as Record<string, unknown>;
+  switch (o.k) {
+    case 'plan': {
+      const cells = o.cells;
+      if (!Array.isArray(cells) || cells.length === 0 || cells.length > MAX_CELLS) return false;
+      for (const q of cells) {
+        if (q === null || typeof q !== 'object') return false;
+        const p = q as Record<string, unknown>;
+        if (!int(p.x, 0, MAP - 1) || !int(p.z, 0, MAP - 1) || !int(p.y, 0, MAXY - 1)) return false;
+        if (!int(p.type, 1, 99) || !BLOCKS[p.type]) return false;
+        if (p.dir !== undefined && !int(p.dir, 0, 7)) return false;
+        if (p.want !== undefined && !ALL_RES.includes(p.want as ResKind)) return false;
+      }
+      return true;
+    }
+    case 'dig':
+      return cols(o.cols) && int(o.depth, 1, DIG_DEPTH);
+    case 'tunnel': {
+      const path = o.path;
+      if (!Array.isArray(path) || path.length === 0 || path.length > TUNNEL.max + 2) return false;
+      return path.every((p) => p !== null && typeof p === 'object' && int((p as { x: unknown }).x, 0, MAP - 1) && int((p as { z: unknown }).z, 0, MAP - 1) && int((p as { f: unknown }).f, 0, MAXY - 1));
+    }
+    case 'erase':
+      return int(o.block, 1, 1e9);
+    case 'eraseCols':
+      return cols(o.cols);
+    case 'move':
+      return ids(o.ids) && int(o.cell, 0, GRID_N - 1);
+    case 'attack':
+      return ids(o.ids) && int(o.target, 1, 1e9);
+    case 'gather':
+      return ids(o.ids) && int(o.node, 1, 1e9);
+    case 'craft':
+      return ids(o.ids);
+    case 'role':
+      return ROLES.includes(o.role as Role) && int(o.delta, -30, 30) && o.delta !== 0;
+    case 'opt':
+      return (o.shelter === undefined || typeof o.shelter === 'boolean') && (o.rebuild === undefined || typeof o.rebuild === 'boolean');
+    case 'bell':
+    case 'endless':
+      return true;
+    case 'pile':
+      return ids(o.ids, MAX_CELLS) && (o.kind === null || ALL_RES.includes(o.kind as ResKind));
+    case 'speed':
+      return o.s === 1 || o.s === 2 || o.s === 4;
+    case 'pause':
+      return typeof o.on === 'boolean';
+    default:
+      return false;
+  }
+}
+
+/** Carry a command out. Returns what came of it (nothing, for one that is malformed or no longer applies). */
+export function applyCommand(g: Game, c: Command): CmdResult {
+  if (!saneCommand(c)) return NONE;
+  const w = g.world;
+  switch (c.k) {
+    case 'plan': {
+      const r = g.placeBlueprints(c.cells);
+      return { n: r.placed, refused: r.refused };
+    }
+    case 'dig':
+      return { n: g.markDig(c.cols, c.depth), refused: 0 };
+    case 'tunnel':
+      return { n: g.markTunnel(c.path), refused: 0 };
+    case 'erase': {
+      const b = w.blocks[c.block];
+      if (!b) return NONE;
+      g.eraseBlock(b);
+      return { n: 1, refused: 0 };
+    }
+    case 'eraseCols':
+      return { n: g.eraseColumns(c.cols), refused: 0 };
+    case 'move':
+      g.orderMove(c.ids, c.cell);
+      return { n: c.ids.length, refused: 0 };
+    case 'attack': {
+      const foe = g.byId.get(c.target);
+      if (!foe || !foe.alive || foe.team !== 1) return NONE;
+      g.orderAttack(c.ids, c.target);
+      return { n: c.ids.length, refused: 0 };
+    }
+    case 'gather': {
+      const node = w.nodes[c.node];
+      if (!node || !node.alive) return NONE;
+      g.orderGather(c.ids, node);
+      return { n: c.ids.length, refused: 0 };
+    }
+    case 'craft': {
+      let n = 0;
+      for (const id of c.ids) {
+        const u = g.byId.get(id);
+        if (!u || !u.alive || u.team !== 0 || u.role === 'guard' || u.role === 'archer') continue;
+        if (u.role !== 'crafter') g.setRole(u, 'crafter');
+        n++;
+      }
+      return { n, refused: c.ids.length - n };
+    }
+    case 'role': {
+      let n = 0;
+      const step = c.delta > 0 ? 1 : -1;
+      for (let i = 0; i < Math.abs(c.delta); i++) if (g.adjustRole(c.role, step)) n++;
+      return { n, refused: Math.abs(c.delta) - n };
+    }
+    case 'opt':
+      if (c.shelter !== undefined) g.autoShelter = c.shelter;
+      if (c.rebuild !== undefined) g.autoRebuild = c.rebuild;
+      return { n: 1, refused: 0 };
+    case 'bell':
+      g.bell = !g.bell;
+      w.ev({ t: 'bell', n: g.bell ? 1 : 0 });
+      g.note(g.bell ? 'The bell rings: everyone to the beacon!' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
+      return { n: 1, refused: 0 };
+    case 'endless':
+      if (g.state !== 'won') return NONE;
+      g.continueEndless();
+      return { n: 1, refused: 0 };
+    case 'pile':
+      return { n: g.setPileKind(c.ids, c.kind), refused: 0 };
+    case 'speed':
+    case 'pause':
+      return NONE;
+  }
+}
+
+export { BT };

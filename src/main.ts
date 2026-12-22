@@ -3,6 +3,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { BT, FINAL_NIGHT, MAP, M_BRIM, M_ORE, M_ROCK, RES_NAME, TICK, type ResKind } from './sim/config';
 import { Game, PK_SPARK } from './sim/game';
+import { applyCommand, type CmdResult, type Command } from './sim/commands';
+import { NetSession } from './net/session';
 import type { Ev } from './sim/world';
 import { AudioEngine, type SfxName } from './audio/audio';
 import { CameraRig } from './render/camera';
@@ -141,12 +143,49 @@ async function boot(): Promise<void> {
   // ---- hosts for the controls and the HUD -----------------------------------------------------
 
   function setSpeed(s: number): void {
+    if (net.active) {
+      // In a shared hold the pace is everyone's: it changes for all of them, with the next turn.
+      if (s === 0) net.send({ k: 'pause', on: !net.paused });
+      else net.send({ k: 'speed', s });
+      return;
+    }
     if (s === 0) paused = !paused;
     else {
       speed = s;
       paused = false;
     }
     hud.setSpeed(speed, paused);
+  }
+
+  /** Give the simulation an order: at once in a game of one, with the next turn in a shared hold. */
+  function issue(cmd: Command, done?: (r: CmdResult) => void): void {
+    if (net.active) net.send(cmd, done);
+    else if (mode !== 'title') {
+      const r = applyCommand(session.game, cmd);
+      done?.(r);
+    }
+  }
+
+  /** A ring of sparks where an order went or where someone points, in a colour. */
+  function ring(x: number, y: number, z: number, r: number, g: number, b: number, n = 14, speed = 2.2): void {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      effects.glow.emit(x + Math.cos(a) * 0.15, y + 0.1, z + Math.sin(a) * 0.15, Math.cos(a) * speed, 0.3, Math.sin(a) * speed, r, g, b, 1, 0.2, 0.4, 0, 4, 0);
+    }
+  }
+  const inkOf = (hex: string): [number, number, number] => {
+    const v = parseInt(hex.slice(1), 16);
+    return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+  };
+
+  /** Someone points a place out: a tall flare in their colour, their name over it, and a flash on the map. */
+  function showMark(x: number, y: number, z: number, color: string, name: string): void {
+    const [r, g, b] = inkOf(color);
+    ring(x, y, z, r, g, b, 22, 3.2);
+    for (let i = 0; i < 10; i++) effects.glow.emit(x, y + 0.2 + i * 0.35, z, 0, 1.6, 0, r, g, b, 1, 0.26, 0.9, 0, 1, 0);
+    overlay.text(x, y + 2.2, z, name, color);
+    minimap.blip(x, z, color);
+    audio.play('select', { vol: 0.7 });
   }
 
   function toggleMute(): void {
@@ -157,10 +196,7 @@ async function boot(): Promise<void> {
   }
 
   function toggleBell(): void {
-    const g = session.game;
-    g.bell = !g.bell;
-    audio.play('bell', { vol: 0.9 });
-    g.note(g.bell ? 'The bell rings: everyone to the beacon!' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
+    issue({ k: 'bell' });
   }
 
   const host = {
@@ -187,12 +223,84 @@ async function boot(): Promise<void> {
     sfx: (name: 'click' | 'error' | 'blueprint' | 'select' | 'order'): void => audio.play(name, { vol: name === 'select' ? 0.5 : 0.8 }),
     ping: (x: number, y: number, z: number, kind: 'move' | 'attack' | 'gather'): void => {
       const [r, g, b] = kind === 'attack' ? [1, 0.35, 0.25] : kind === 'gather' ? [0.5, 1, 0.55] : [1, 0.8, 0.4];
-      for (let i = 0; i < 14; i++) {
-        const a = (i / 14) * Math.PI * 2;
-        effects.glow.emit(x + Math.cos(a) * 0.15, y + 0.1, z + Math.sin(a) * 0.15, Math.cos(a) * 2.2, 0.3, Math.sin(a) * 2.2, r, g, b, 1, 0.2, 0.4, 0, 4, 0);
+      ring(x, y, z, r, g, b);
+    },
+    issue,
+    note: (text: string, kind: 'info' | 'warn' | 'good' | 'bad'): void => hud.note(text, kind),
+    pileMenu: (ids: number[], x: number, y: number): void => hud.pileMenu(ids, x, y),
+    mark: (x: number, y: number, z: number): void => {
+      if (!net.active) return;
+      showMark(x, y, z, net.colorOf(net.you), 'You');
+      net.mark(x, y, z);
+    },
+    openChat: (): void => {
+      if (net.active) hud.openChat();
+    },
+    closePopups: (): boolean => hud.closePileMenu(),
+    say: (text: string): void => net.say(text),
+  };
+
+  // ---- sharing the hold -----------------------------------------------------------------------
+
+  /** Where an order of another player went, for the ring that shows it. */
+  function whereOf(cmd: Command): [number, number, number] | null {
+    const g = session.game;
+    if (cmd.k === 'move') return [(cmd.cell % MAP) + 0.5, ((cmd.cell / (MAP * MAP)) | 0) + 0.08, (((cmd.cell / MAP) | 0) % MAP) + 0.5];
+    if (cmd.k === 'attack') {
+      const u = g.byId.get(cmd.target);
+      return u ? [u.x, u.y + 0.2, u.z] : null;
+    }
+    if (cmd.k === 'gather') {
+      const n = g.world.nodes[cmd.node];
+      return n ? [n.x + 0.5, n.y + 0.1, n.z + 0.5] : null;
+    }
+    return null;
+  }
+
+  const net: NetSession = new NetSession({
+    lobby: () => refreshLobby(),
+    begin: (s) => {
+      startGame(true, s);
+      refreshLobby(); // the list of players moves from the lobby into the game
+      return session.game;
+    },
+    tick: (quiet) => stepOnce(quiet),
+    pace: (s, p, by) => {
+      const was = paused;
+      speed = s;
+      paused = p;
+      hud.setSpeed(speed, paused);
+      if (by && by !== net.you && p !== was) hud.chat(net.nameOf(by), net.colorOf(by), p ? 'paused the game.' : 'set the game going again.');
+    },
+    applied: (by, cmd, r) => {
+      if (!r.n) return;
+      const at = whereOf(cmd);
+      if (at) {
+        const [cr, cg, cb] = inkOf(net.colorOf(by));
+        ring(at[0], at[1], at[2], cr, cg, cb);
       }
     },
-  };
+    chat: (from, name, text) => {
+      const color = net.colorOf(from);
+      if (mode === 'title') lobbyLine(name, color, text);
+      else hud.chat(name, color, text);
+    },
+    mark: (id, x, y, z) => {
+      if (mode !== 'title') showMark(x, y, z, net.colorOf(id), net.nameOf(id));
+    },
+    desync: () => hud.note('This game and another player\'s have drifted apart: from here on you may not see the same thing. Start a new hold to play on together.', 'bad'),
+    closed: (why) => {
+      if (mode === 'title') {
+        lobbyClosed(why);
+        return;
+      }
+      hud.setPlayers([], 0);
+      overlay.pointers = [];
+      minimap.pointers = [];
+      hud.catchUp(null);
+      hud.note('The line to the others is lost. The game goes on here alone; load the page again and join the hold to play on with them.', 'bad');
+    },
+  });
 
   const controls = new Controls($<HTMLCanvasElement>('scene'), stage, rig, session.world, overlay, session.game, host);
   // The HUD needs the controls, and the controls call back into the HUD: `hud` is assigned right after.
@@ -204,19 +312,34 @@ async function boot(): Promise<void> {
 
   // ---- events from the simulation -------------------------------------------------------------
 
-  const STONY = new Set<number>([BT.Stone, BT.Stairs, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  const STONY = new Set<number>([BT.Stone, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
   const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
     wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', earth: '#b89474', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
   };
 
-  function onEvent(ev: Ev): void {
+  function onEvent(ev: Ev, quiet = false): void {
     const g = session.game;
     session.world.onEvent(ev);
+    // While a shared game is run forward to where the others are, nothing sounds, flashes or is said.
+    if (quiet) return;
     hud.onEvent(ev);
     const x = ev.x ?? 0, y = ev.y ?? 0, z = ev.z ?? 0;
     switch (ev.t) {
+      case 'bell':
+        if (mode !== 'title') audio.play('bell', { vol: 0.9 });
+        break;
+      case 'loose':
+        // Goods set down on the ground.
+        if ((ev.a ?? 0) > 0) {
+          effects.dust(x + 0.5, y + 0.1, z + 0.5, 3, 0.3, 0.5);
+          sfxAt('deposit', x, z, 0.35, 0.2);
+        }
+        break;
+      case 'pickup':
+        sfxAt('deposit', x, z, 0.3, 0.25);
+        break;
       case 'blockBuilt': {
         const b = ev.block!;
         effects.dust(b.x + 0.5, b.y + 0.2, b.z + 0.5, 4, 0.45, 0.55);
@@ -357,6 +480,11 @@ async function boot(): Promise<void> {
           effects.glow.emit(x, y - 0.4, z, Math.cos(a) * 3.2, 1.4 + (i % 4) * 0.5, Math.sin(a) * 3.2, 1.0, 0.86, 0.52, 1, 0.24, 1.3, 0, 2, 0);
         }
         effects.sparks(x, y - 0.4, z, 24, 1.0, 0.86, 0.5, 5);
+        if (ev.n === 1) {
+          // A drowned light burnt clean: the shell that had closed over it cracks off and smokes.
+          effects.chips(x, y - 0.9, z, 18, 0.12, 0.17, 0.2, 4);
+          effects.smoke(x, y - 0.6, z, 8);
+        }
         if (mode !== 'title') audio.play('kindle', { vol: 1 });
         break;
       case 'sear': {
@@ -470,12 +598,25 @@ async function boot(): Promise<void> {
     syncMood();
   }
 
-  function startGame(): void {
+  /** Begin a game: of one, on the island named on the title screen, or shared, on the island the host chose. */
+  function startGame(shared = false, sharedSeed = 0): void {
     const typed = Math.floor(Number($<HTMLInputElement>('seed').value));
     const want = Number.isFinite(typed) && typed > 0 ? typed : seed;
     // The title backdrop has been running; a game always starts from a fresh island.
-    seed = want;
-    store.set('seed', String(seed));
+    seed = shared ? sharedSeed : want;
+    if (!shared) {
+      net.leave();
+      store.set('seed', String(seed));
+    }
+    hud.closePileMenu();
+    hud.closeChat();
+    hud.catchUp(null);
+    overlay.pointers = [];
+    minimap.pointers = [];
+    shownPlayers = '';
+    if (!shared) hud.setPlayers([], 0);
+    $('pause-title').textContent = shared ? 'The hold goes on' : 'Paused';
+    $('btn-quit').textContent = shared ? 'Leave the hold' : 'Abandon this island';
     dropSession(session);
     session = makeSession(seed);
     rig.setGame(session.game);
@@ -500,6 +641,7 @@ async function boot(): Promise<void> {
     g.note('Your crew is already felling trees, sawing planks and breaking stone. Night is a few minutes off.', 'info');
     g.note('Press 1 and drag a stone wall around the beacon. Three high keeps raiders out; they cannot climb masonry. Leave room for a gate (4) so your own crew can pass.', 'info');
     g.note('Stone comes out of the ground: press G and drag over a patch to quarry it. Soil gives earth, the rock under it stone.', 'info');
+    if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
   }
 
   function toggleMenu(): void {
@@ -513,6 +655,8 @@ async function boot(): Promise<void> {
     const g = session.game;
     endShown = true;
     controls.enabled = false;
+    hud.closePileMenu();
+    hud.closeChat();
     $('end-kicker').textContent = won ? 'The seventh dawn' : `Night ${g.day}`;
     // Two ways to lose: the beacon is broken, or nobody is left alive to tend it.
     const untended = !won && g.world.beacon.hp > 0;
@@ -531,14 +675,16 @@ async function boot(): Promise<void> {
       ['Crew lost', String(st.lost)],
     ];
     $('end-stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
-    $('btn-end-primary').textContent = won ? 'Stay on the rock' : 'Try this island again';
-    $('btn-end-secondary').textContent = won ? 'A new island' : 'Another island';
+    const shared = net.active;
+    $('btn-end-primary').textContent = won ? 'Stay on the rock' : shared ? 'Leave the hold' : 'Try this island again';
+    $('btn-end-secondary').textContent = shared ? 'Leave the hold' : won ? 'A new island' : 'Another island';
+    $('btn-end-secondary').classList.toggle('hidden', shared && !won);
     show('end-screen');
     audio.play(won ? 'victory' : 'defeat', { vol: 1 });
     mode = 'ended';
   }
 
-  $('btn-start').addEventListener('click', startGame);
+  $('btn-start').addEventListener('click', () => startGame());
   $('btn-how').addEventListener('click', () => {
     howFrom = 'title';
     show('how-screen');
@@ -548,11 +694,17 @@ async function boot(): Promise<void> {
     show('how-screen');
   });
   $('btn-how-close').addEventListener('click', () => show(howFrom === 'title' ? 'title-screen' : 'pause-screen'));
-  $('btn-reroll').addEventListener('click', () => toTitle(1 + Math.floor(Math.random() * 99999)));
+  $('btn-reroll').addEventListener('click', () => {
+    if (net.state !== 'off' && !net.isHost) return;
+    toTitle(1 + Math.floor(Math.random() * 99999));
+    net.chooseIsland(seed);
+  });
   $<HTMLInputElement>('seed').addEventListener('change', (e) => {
     const v = Math.floor(Number((e.target as HTMLInputElement).value));
-    if (Number.isFinite(v) && v > 0 && v !== seed) toTitle(v);
-    else (e.target as HTMLInputElement).value = String(seed);
+    if (Number.isFinite(v) && v > 0 && v !== seed && (net.state === 'off' || net.isHost)) {
+      toTitle(v);
+      net.chooseIsland(seed);
+    } else (e.target as HTMLInputElement).value = String(seed);
   });
   $<HTMLInputElement>('seed').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
@@ -568,7 +720,7 @@ async function boot(): Promise<void> {
   $('quality').addEventListener('change', onQuality);
   $('quality2').addEventListener('change', onQuality);
   $('btn-resume').addEventListener('click', toggleMenu);
-  $('btn-quit').addEventListener('click', () => toTitle());
+  $('btn-quit').addEventListener('click', () => leaveToTitle());
   $<HTMLInputElement>('vol-master').addEventListener('input', (e) => {
     const v = (e.target as HTMLInputElement).value;
     audio.setMasterVolume(Number(v) / 100);
@@ -581,17 +733,176 @@ async function boot(): Promise<void> {
   });
   $('btn-end-primary').addEventListener('click', () => {
     const g = session.game;
-    if (g.state === 'won') {
-      g.continueEndless();
-      mode = 'playing';
-      endShown = false;
-      controls.enabled = true;
-      show(null);
-    } else {
-      startGame();
-    }
+    // Staying on is an order like any other: in a shared hold it holds for everyone.
+    if (g.state === 'won') issue({ k: 'endless' });
+    else if (net.active) leaveToTitle();
+    else startGame();
   });
-  $('btn-end-secondary').addEventListener('click', () => toTitle(1 + Math.floor(Math.random() * 99999)));
+  $('btn-end-secondary').addEventListener('click', () => {
+    if (net.active) leaveToTitle();
+    else toTitle(1 + Math.floor(Math.random() * 99999));
+  });
+
+  /** Back to the title screen, leaving a shared hold if in one. */
+  function leaveToTitle(): void {
+    net.leave();
+    hud.setPlayers([], 0);
+    hud.catchUp(null);
+    overlay.pointers = [];
+    minimap.pointers = [];
+    refreshLobby();
+    toTitle();
+  }
+
+  // ---- the lobby ------------------------------------------------------------------------------
+
+  const ROOM_OK = /^[A-Za-z0-9_-]{1,24}$/;
+  const lobbyEl = $('lobby');
+  let shownPlayers = '';
+
+  function lobbyLine(name: string, color: string, text: string): void {
+    const box = $('mp-chat');
+    const row = document.createElement('div');
+    const who = document.createElement('b');
+    who.style.color = color;
+    who.textContent = name;
+    row.append(who, ` ${text}`);
+    box.appendChild(row);
+    while (box.children.length > 60) box.firstElementChild!.remove();
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function lobbyStatus(id: 'mp-error' | 'mp-status', text: string, bad = false): void {
+    const el = $(id);
+    el.textContent = text;
+    el.classList.toggle('bad', bad);
+  }
+
+  /** Show the lobby as the room stands: who is here, who hosts, which island. */
+  function refreshLobby(): void {
+    const inRoom = net.state === 'lobby' || net.state === 'playing';
+    $('lobby-join').classList.toggle('hidden', inRoom);
+    $('lobby-room').classList.toggle('hidden', !inRoom);
+    const seedBox = $<HTMLInputElement>('seed');
+    seedBox.disabled = inRoom && !net.isHost;
+    $<HTMLButtonElement>('btn-reroll').disabled = inRoom && !net.isHost;
+    $<HTMLButtonElement>('btn-start').disabled = inRoom;
+    const list = net.players.map((p) => ({ id: p.id, name: p.name, color: net.colorOf(p.id) }));
+    if (mode !== 'title') {
+      const key = list.map((p) => `${p.id}:${p.name}`).join('|');
+      if (key !== shownPlayers) {
+        // Someone came or went while the game was on.
+        if (shownPlayers && net.catchingUp === null) {
+          const before = new Map(shownPlayers.split('|').map((s): [number, string] => [Number(s.slice(0, s.indexOf(':'))), s.slice(s.indexOf(':') + 1)]));
+          for (const p of list) if (!before.has(p.id)) hud.chat(p.name, p.color, 'has joined the hold.');
+          for (const [id, name] of before) if (!list.some((p) => p.id === id)) hud.chat(name, net.colorOf(id), 'has left the hold.');
+        }
+        shownPlayers = key;
+        hud.setPlayers(list.length > 1 ? list : [], net.you);
+      }
+    }
+    if (!inRoom) return;
+    $('mp-roomname').textContent = net.room;
+    $('mp-players').innerHTML = '';
+    for (const p of list) {
+      const chip = document.createElement('span');
+      chip.className = 'pchip';
+      chip.style.setProperty('--c', p.color);
+      chip.append(document.createElement('i'), p.name);
+      const tag = p.id === net.host ? (p.id === net.you ? 'you, host' : 'host') : p.id === net.you ? 'you' : '';
+      if (tag) {
+        const em = document.createElement('em');
+        em.textContent = tag;
+        chip.appendChild(em);
+      }
+      $('mp-players').appendChild(chip);
+    }
+    const start = $<HTMLButtonElement>('btn-mp-start');
+    start.classList.toggle('hidden', !net.isHost);
+    if (net.isHost) {
+      lobbyStatus('mp-status', list.length > 1 ? 'Choose the island below, then begin. Anyone who has the link can still join later, even after you have begun.' : 'Waiting for the others. You can also begin alone: whoever has the link can join later.');
+      // A new host (the first one left) keeps the island that was chosen.
+      if (net.seed && net.seed !== seed) toTitle(net.seed);
+      else if (!net.seed) net.chooseIsland(seed);
+    } else {
+      lobbyStatus('mp-status', `Waiting for ${net.nameOf(net.host)} to begin.`);
+      if (net.seed && net.seed !== seed && mode === 'title') toTitle(net.seed);
+    }
+  }
+
+  function lobbyClosed(why: string): void {
+    refreshLobby();
+    const text =
+      why === 'full' ? 'That hold is full: ten players is the most.'
+      : why === 'version' ? 'This copy of the game is older or newer than the one the others play. Load the page again.'
+      : why === 'room' || why === 'name' ? 'Names take letters, digits, - and _ only.'
+      : why === 'unreachable' ? 'No relay answers here. Shared play needs the game served by npm run dev or npm run host, not opened as plain files.'
+      : 'The line to the hold was lost.';
+    lobbyStatus('mp-error', text, true);
+  }
+
+  $('btn-together').addEventListener('click', () => {
+    const open = lobbyEl.classList.toggle('hidden');
+    if (open) return;
+    const name = $<HTMLInputElement>('mp-name');
+    const room = $<HTMLInputElement>('mp-room');
+    if (!name.value) name.value = store.get('name', '');
+    if (!room.value) {
+      const fromLink = decodeURIComponent(location.hash.slice(1));
+      const letters = 'abcdefghjkmnpqrstuvwxyz';
+      let code = '';
+      for (let i = 0; i < 5; i++) code += letters[Math.floor(Math.random() * letters.length)];
+      room.value = ROOM_OK.test(fromLink) ? fromLink : code;
+    }
+    lobbyStatus('mp-error', '');
+    (name.value ? room : name).focus();
+  });
+  $('btn-mp-cancel').addEventListener('click', () => lobbyEl.classList.add('hidden'));
+  const join = (): void => {
+    const name = $<HTMLInputElement>('mp-name').value.trim().slice(0, 20);
+    const room = $<HTMLInputElement>('mp-room').value.trim();
+    if (!name) {
+      lobbyStatus('mp-error', 'Give yourself a name the others will know you by.', true);
+      return;
+    }
+    if (!ROOM_OK.test(room)) {
+      lobbyStatus('mp-error', 'A hold\'s name takes letters, digits, - and _ only, at most 24 of them.', true);
+      return;
+    }
+    store.set('name', name);
+    lobbyStatus('mp-error', 'Joining…');
+    $('mp-chat').textContent = '';
+    history.replaceState(null, '', `#${room}`);
+    net.connect(room, name);
+  };
+  $('btn-mp-join').addEventListener('click', join);
+  for (const id of ['mp-name', 'mp-room']) {
+    $(id).addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if ((e as KeyboardEvent).key === 'Enter') join();
+    });
+  }
+  $('mp-say').addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const box = e.target as HTMLInputElement;
+    if ((e as KeyboardEvent).key !== 'Enter' || !box.value.trim()) return;
+    net.say(box.value.trim());
+    box.value = '';
+  });
+  $('btn-mp-copy').addEventListener('click', () => {
+    const link = `${location.origin}${location.pathname}#${net.room}`;
+    const told = (): void => lobbyStatus('mp-status', `Copied: ${link}`);
+    if (navigator.clipboard) navigator.clipboard.writeText(link).then(told, () => lobbyStatus('mp-status', `The link: ${link}`));
+    else lobbyStatus('mp-status', `The link: ${link}`);
+  });
+  $('btn-mp-start').addEventListener('click', () => net.begin(seed));
+  $('btn-mp-leave').addEventListener('click', () => {
+    net.leave();
+    refreshLobby();
+    lobbyStatus('mp-error', '');
+  });
+  // Someone who followed an invitation link finds the lobby open.
+  if (ROOM_OK.test(decodeURIComponent(location.hash.slice(1)))) $('btn-together').click();
 
   // ---- size -----------------------------------------------------------------------------------
 
@@ -614,17 +925,56 @@ async function boot(): Promise<void> {
   let fpsText = '';
   let simMs = 0;
 
+  /** One tick of the simulation, and whatever it has to show for it. */
+  function stepOnce(quiet: boolean): void {
+    const g = session.game;
+    g.update(TICK);
+    const evs = g.world.events;
+    if (evs.length) {
+      for (let i = 0; i < evs.length; i++) onEvent(evs[i], quiet);
+      evs.length = 0;
+    }
+  }
+
+  let pointerT = 0;
+
   function frame(now: number): void {
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
     time += dt;
-    const g = session.game;
-    const running = (mode === 'playing' && !paused && !menuOpen) || mode === 'title';
+    const shared = net.active && mode !== 'title';
+    const running = shared ? !paused : (mode === 'playing' && !paused && !menuOpen) || mode === 'title';
 
     // Simulation, in fixed steps.
     let simDt = 0;
-    if (running) {
+    if (shared) {
+      // A shared hold runs by the relay's turns, the same ticks for everyone; an open menu stops nothing.
+      const t0 = performance.now();
+      const ran = net.run(dt);
+      simDt = Math.min(ran, 12) * TICK;
+      if (ran) simMs += ((performance.now() - t0) / ran - simMs) * 0.1;
+      hud.catchUp(net.catchingUp);
+      pointerT -= dt;
+      if (pointerT <= 0) {
+        pointerT = 0.1;
+        const c = controls.cursorWorld();
+        if (c && !menuOpen) net.cursor(c.x, c.z);
+        const h = session.game.terrain.h;
+        const list: { x: number; y: number; z: number; color: string; name: string }[] = [];
+        for (const [id, p] of net.cursors) {
+          if (now - p.t > 5000 || id === net.you) continue;
+          const cx = clamp(Math.floor(p.x), 0, MAP - 1), cz = clamp(Math.floor(p.z), 0, MAP - 1);
+          list.push({ x: p.x, y: h[cz * MAP + cx] + 0.15, z: p.z, color: net.colorOf(id), name: net.nameOf(id) });
+        }
+        overlay.pointers = list;
+        minimap.pointers = list;
+      }
+    }
+    const g = session.game;
+    if (shared) {
+      /* stepped above */
+    } else if (running) {
       const rate = mode === 'title' ? 1 : speed;
       acc += dt * rate;
       const t0 = performance.now();
@@ -651,7 +1001,14 @@ async function boot(): Promise<void> {
       g.world.events.length = 0;
     }
 
-    if (mode === 'playing' && g.state !== 'playing' && !endShown) showEnd(g.state === 'won');
+    if (mode === 'playing' && g.state !== 'playing' && !endShown && net.catchingUp === null) showEnd(g.state === 'won');
+    // Someone chose to stay on the rock (in a shared hold, anyone may): the game goes on.
+    if (mode === 'ended' && g.state === 'playing') {
+      mode = 'playing';
+      endShown = false;
+      controls.enabled = !menuOpen;
+      show(menuOpen ? 'pause-screen' : null);
+    }
     if (mode !== 'ended') syncMood();
 
     // Camera.
@@ -718,9 +1075,13 @@ async function boot(): Promise<void> {
       return session.game;
     },
     stage, rig, controls, audio, effects,
-    start: startGame,
+    start: () => startGame(),
     title: toTitle,
     setSpeed,
+    net,
+    issue,
+    /** Run every turn of a shared game that has arrived (for testing, where frames do not come in real time). */
+    drain: (): number => net.drain(),
     /** Where a world point is on screen, in CSS pixels (for testing). */
     screenOf(x: number, y: number, z: number): { x: number; y: number; front: boolean } {
       const o = { x: 0, y: 0 };
@@ -729,15 +1090,12 @@ async function boot(): Promise<void> {
     },
     /** Run the simulation ahead by some seconds at once (for testing). */
     advance(seconds: number): number {
+      // Not in a shared hold: there the relay's turns alone move the game, or it would no longer be the others' game.
+      if (net.active) return 0;
       const g = session.game;
       const steps = Math.round(seconds / TICK);
       const t0 = performance.now();
-      for (let i = 0; i < steps && g.state === 'playing'; i++) {
-        g.update(TICK);
-        const evs = g.world.events;
-        for (let k = 0; k < evs.length; k++) onEvent(evs[k]);
-        evs.length = 0;
-      }
+      for (let i = 0; i < steps && g.state === 'playing'; i++) stepOnce(false);
       return performance.now() - t0;
     },
     get mode(): Mode {

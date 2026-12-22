@@ -31,6 +31,10 @@
         <symbol id="i-select" viewBox="0 0 24 24"><path d="m6 3.500 12 9.500-5.500.8 3 6-2.500 1.200-3-6L6 18.500z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
         <symbol id="i-b-stone" viewBox="0 0 24 24"><path d="M3.500 8.500 12 4.500l8.500 4v8L12 20.500l-8.500-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m3.500 8.500 8.500 4 8.500-4M12 12.500v8" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
         <symbol id="i-b-wood" viewBox="0 0 24 24"><path d="M3.500 8.500 12 4.500l8.500 4v8L12 20.500l-8.500-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m3.500 8.500 8.500 4 8.500-4M12 12.500v8M3.500 12.500l8.500 4 8.500-4" fill="none" stroke="currentColor" stroke-width="1.300"/></symbol>
+        <symbol id="i-b-corner" viewBox="0 0 24 24"><path d="M4 20V4h8.500A7.500 7.500 0 0 1 20 11.500V20z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M4 9h7.500a3.500 3.500 0 0 1 3.500 3.500V20" fill="none" stroke="currentColor" stroke-width="1.300"/></symbol>
+        <symbol id="i-b-pillar" viewBox="0 0 24 24"><path d="M6.500 20.500h11M8 17.500h8v3H8zM7.500 3.500h9v3h-9zM9.500 6.500v11M14.500 6.500v11" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-winder" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M4 20 20 4M4 20l16-9M4 20 13 4" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round"/><path d="m15.500 15.500 2.500 2.500 2-5" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-any" viewBox="0 0 24 24"><circle cx="7" cy="8" r="2.600" fill="none" stroke="currentColor" stroke-width="1.600"/><path d="M13.500 5.500h5v5h-5zM12 13.500l4 6.500H8z" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/></symbol>
         <symbol id="i-b-stairs" viewBox="0 0 24 24"><path d="M3 20.500h18V4.500h-4.500v5.300H12v5.300H7.500v5.400" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/></symbol>
         <symbol id="i-b-sawhorse" viewBox="0 0 24 24"><path d="M5 20.500 9.500 9.500M10 20.500 5.500 9.500M14 20.500l4.500-11M19 20.500l-4.500-11" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><path d="M2.500 8h19" stroke="currentColor" stroke-width="3.400" stroke-linecap="round"/></symbol>
         <symbol id="i-b-loom" viewBox="0 0 24 24"><path d="M5 21V3.500M19 21V3.500M3.500 5.500h17M3.500 17h17" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M8 5.500V17M10.700 5.500V17M13.300 5.500V17M16 5.500V17" stroke="currentColor" stroke-width="1.100"/></symbol>
@@ -122,6 +126,7 @@
           </div>
         </div>
 
+        <div class="panel hidden" id="players"></div>
         <div id="notes"></div>
         </div>
 
@@ -135,6 +140,9 @@
             <div class="panel" id="toolbar"></div>
           </div>
         </div>
+        <div id="chatbar" class="panel hidden"><input id="chat-say" type="text" maxlength="200" spellcheck="false" placeholder="Say something to the others. Enter sends, Esc closes." /></div>
+        <div id="pilemenu" class="hidden"></div>
+        <div id="catchup" class="panel hidden"></div>
         <div id="tip" class="hidden"></div>
         <div id="cursor-tip" class="hidden"></div>
         <div id="pausedflag" class="hidden">Paused</div>
@@ -149,7 +157,33 @@
             <p class="lede">A rock in a cold sea, a fire that must not go out, and a handful of stubborn islanders with stone, timber, brimstone and one bad idea after another.</p>
             <div class="title-actions">
               <button class="primary" id="btn-start">Begin</button>
+              <button id="btn-together">Play together</button>
               <button id="btn-how">How to play</button>
+            </div>
+            <div id="lobby" class="lobby hidden">
+              <div id="lobby-join">
+                <p class="lobby-lede">Several players keep one hold: everyone commands the same crew, builds on the same walls and sees where the others are pointing. Give the hold a name, and send the others the link.</p>
+                <div class="lobby-row">
+                  <label>Your name <input id="mp-name" type="text" maxlength="20" spellcheck="false" autocomplete="off" /></label>
+                  <label>Hold <input id="mp-room" type="text" maxlength="24" spellcheck="false" autocomplete="off" /></label>
+                </div>
+                <div class="lobby-row">
+                  <button class="primary" id="btn-mp-join">Join the hold</button>
+                  <button class="link" id="btn-mp-cancel">Back</button>
+                </div>
+                <div class="lobby-status" id="mp-error"></div>
+              </div>
+              <div id="lobby-room" class="hidden">
+                <div class="lobby-head"><span>Hold <b id="mp-roomname"></b></span><button class="link" id="btn-mp-copy">Copy the link to invite</button></div>
+                <div id="mp-players"></div>
+                <div id="mp-chat"></div>
+                <input id="mp-say" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="Say something to the others" />
+                <div class="lobby-row">
+                  <button class="primary" id="btn-mp-start">Begin together</button>
+                  <button class="link" id="btn-mp-leave">Leave</button>
+                </div>
+                <div class="lobby-status" id="mp-status"></div>
+              </div>
             </div>
             <div class="title-opts">
               <label>Island <input id="seed" type="text" inputmode="numeric" maxlength="9" spellcheck="false" /></label>
@@ -172,26 +206,21 @@
             <div class="cols">
               <div>
                 <h3>The idea</h3>
-                <p>Keep the beacon burning for seven nights. By day your crew wins materials from the island and builds whatever you draw. At night things walk out of the sea and head for the beacon. Four skerries lie off the island, each with a cold cairn light and richer lodes: bridge the straits and wake the lights, and more hands find their way here each dawn.</p>
+                <p>Keep the beacon burning for seven nights. By day your crew wins materials from the island and builds whatever you draw. At night things walk out of the sea and head for the beacon. Four skerries lie off the island, each with a cairn light and richer lodes. Some of the lights are only cold. Those across the widest straits the sea has taken: they burn with a cold flame and send raiders of their own. Bridge the straits and wake the lights, and more hands find their way here each dawn.</p>
                 <h3>What the island gives</h3>
-                <p>The ground is the quarry. Mark it with <b>Dig</b> and the crew carries off what it is made of: <b>earth</b> from the soil on top, <b>stone</b> from the rock under it, and <b>ore</b> and <b>brimstone</b> from the lodes in the rock. A rust-red outcrop or a yellow vent shows where a lode lies; a cut face shows it as a seam. Nobody digs themselves into a hole they cannot leave.</p>
+                <p>The ground is the quarry. Mark it with <b>Dig</b> and the crew carries off what it is made of: <b>earth</b> from the soil on top, <b>stone</b> from the rock under it, and <b>ore</b> and <b>brimstone</b> from the lodes in the rock. A rust-red outcrop or a yellow vent shows where a lode lies; a cut face shows it as a seam. <b>R</b> / <b>F</b> set how deep a mark goes, up to eight levels at once. Nobody digs themselves into a hole they cannot leave.</p>
                 <p><b>Tunnel</b> bores a passage into a bank, or down from open ground, and reaches a lode without stripping the hill above it. <b>R</b> / <b>F</b> slope it. <b>C</b> cuts the view open so you can see inside; <b>,</b> and <b>.</b> move the cut.</p>
                 <p>Raw materials are worked before they are any use. A <b>sawhorse</b> saws logs into planks, a <b>loom</b> works flax into rope, a <b>furnace</b> smelts ore into iron and burns brimstone doing it. A <b>lamp bench</b> casts iron and brimstone into brimglass for lamps and wards. Each needs a <b>crafter</b>. Brimstone is scarce: spend it with care.</p>
                 <h3>Stores</h3>
-                <p>Everything has to be kept somewhere. The camp by the beacon holds 50 of each material; a <b>stockpile</b> pallet holds 20 of whatever is brought to it first. When there is no room the gatherers stop, and what comes out of a digging is tipped out and lost. Shift-drag the Stockpile tool to lay a yard with aisles.</p>
+                <p>Everything has to be kept somewhere. The camp by the beacon holds 50 of each material; a <b>stockpile</b> pallet holds 20 of one. Left to itself a pallet takes whatever is brought to it first. Click a pallet (Shift-click for the whole yard) and pick from the ring what it is kept for: its kerb takes that colour, and the crew carries off whatever no longer belongs there. Shift-drag the Stockpile tool to lay a yard with aisles.</p>
+                <p>When there is no room the gatherers stop. What a digging turns up is never thrown away: it is set down by the work as a loose heap and carried in as soon as a store has room. Goods lying loose are not counted until they are in a store.</p>
                 <h3>Building</h3>
                 <p>Pick a block and drag on the ground to draw a wall. <b>R</b> / <b>F</b> raise and lower it. <b>Shift</b>-drag fills a rectangle, <b>Alt</b>-drag draws a ring. Builders fetch material and set every block by hand.</p>
                 <p>Blocks need support. Stone hangs two cells out from something that reaches the ground, timber three. Take away what holds a wall up and it comes down - on whoever is under it.</p>
+                <p><b>Rounded stone</b> has one corner rounded off. At a wall corner it turns its round side outwards by itself (<b>Z</b> turns it by hand), and Shift-dragged two by two it makes a round turret. A <b>pillar</b> is a slender post that carries what is built on it: the crew walks past it, archers shoot past it, and a deck reaches one cell out from each.</p>
                 <p>A <b>bridge span</b> is dragged from the shore out over the water. Spans carry themselves six cells from their last support; a pier of stone or timber under the deck takes a bridge further.</p>
                 <h3>Stairs and jumping</h3>
-                <p>The crew walks up <b>stairs</b> at full pace. Without them every level is a jump: one block at a time, slower with a full basket, and never two blocks at once. Drag the Stairs tool from the bottom step to run a whole staircase up a wall or out of a pit.</p>
-                <h3>Raiders</h3>
-                <p>They cannot climb masonry, so they break it. Bare rock and ditches only slow them, and they will use your stairs if you leave them a way in. Scuttlers are quick and weak, breakers smash walls, lobbers throw tar from a distance.</p>
-                <h3>Holding the wall</h3>
-                <p>A wall alone only buys time. Leave a <b>gate</b> so your own crew can pass, and build stairs up the inside so archers can reach the top. A ballista hits hard and is slow to wind back, so one is not enough.</p>
-                <h3>Light and wards</h3>
-                <p>Wards work only where light reaches. The beacon lights 14 cells around it; a <b>relay lamp</b> standing in light carries it 8 cells further, and relays can be chained. A <b>sear ward</b> burns and slows every raider near it, a <b>spark ward</b> throws bolts and has to cool after a burst, a <b>mend ward</b> heals the crew around it. Every lamp takes brimglass.</p>
-                <p>A <b>kindling ward</b> set within 3 cells of a cold cairn wakes it in about a minute. A lit cairn lights 9 cells of its skerry, and one more islander arrives each dawn for every cairn that burns.</p>
+                <p>The crew walks up <b>stairs</b> at full pace. Without them every level is a jump: one block at a time, slower with a full basket, and never two blocks at once. Drag the Stairs tool from the bottom step to run a whole staircase up a wall or out of a pit. <b>Corner stairs</b> turn a quarter as they climb, so a staircase can follow a wall round its corner, or wind up inside a tower one cell wide: <b>R</b> turns the way in, <b>F</b> swaps left for right.</p>
               </div>
               <div>
                 <h3>Controls</h3>
@@ -201,9 +230,11 @@
                   <tr><td>Zoom</td><td>Scroll</td></tr>
                   <tr><td>Select crew</td><td>Click or drag a box</td></tr>
                   <tr><td>Send / attack / gather</td><td>Right-click ground, raider, tree, flax, outcrop or workshop</td></tr>
-                  <tr><td>Build tools</td><td><b>Tab</b> switches group, <b>1</b>-<b>6</b> pick a piece</td></tr>
+                  <tr><td>Build tools</td><td><b>Tab</b> switches group, <b>1</b>-<b>8</b> pick a piece</td></tr>
                   <tr><td>Wall height / turn stairs</td><td><b>R</b> / <b>F</b></td></tr>
-                  <tr><td>Dig</td><td><b>G</b>, then drag</td></tr>
+                  <tr><td>Turn a rounded stone</td><td><b>Z</b></td></tr>
+                  <tr><td>What a stockpile holds</td><td>Click it; <b>Shift</b>-click for the whole yard</td></tr>
+                  <tr><td>Dig</td><td><b>G</b>, then drag; <b>R</b> / <b>F</b> set the depth</td></tr>
                   <tr><td>Tunnel</td><td><b>U</b>, then drag; <b>R</b> / <b>F</b> slope it</td></tr>
                   <tr><td>Cutaway view</td><td><b>C</b>; <b>,</b> and <b>.</b> move the level</td></tr>
                   <tr><td>Fill with earth</td><td><b>T</b>, then drag</td></tr>
@@ -212,9 +243,22 @@
                   <tr><td>Bell (shelter)</td><td><b>B</b></td></tr>
                   <tr><td>Pause / speed</td><td><b>Space</b>, <b>+</b> / <b>-</b></td></tr>
                   <tr><td>Home</td><td><b>H</b></td></tr>
+                  <tr><td>Write to the others</td><td><b>Enter</b> (in a shared hold)</td></tr>
+                  <tr><td>Point something out</td><td><b>V</b> (in a shared hold)</td></tr>
                 </table>
                 <h3>Crew</h3>
                 <p>Use the Crew panel to move hands between trades. Woodcutters, foragers and miners bring raw materials in; crafters work them; builders build, dig, tunnel and fill. Guards need a blade (3 iron), archers a bow (2 planks, 1 rope). Archers climb to the wall top by themselves when there is a way up; right-click a spot to post them yourself. Unarmed crew shelter by the beacon at night and hit back only when cornered.</p>
+                <h3>Raiders</h3>
+                <p>They cannot climb masonry, so they break it. Bare rock and ditches only slow them, and they will use your stairs if you leave them a way in. Scuttlers are quick and weak, breakers smash walls, lobbers throw tar from a distance.</p>
+                <h3>Holding the wall</h3>
+                <p>A wall alone only buys time. Leave a <b>gate</b> so your own crew can pass, and build stairs up the inside so archers can reach the top. A ballista hits hard and is slow to wind back, so one is not enough.</p>
+                <h3>Light and wards</h3>
+                <p>Wards work only where light reaches. The beacon lights 14 cells around it; a <b>relay lamp</b> standing in light carries it 8 cells further, and relays can be chained. A <b>sear ward</b> burns and slows every raider near it, a <b>spark ward</b> throws bolts and has to cool after a burst, a <b>mend ward</b> heals the crew around it. Every lamp takes brimglass.</p>
+                <p>A <b>kindling ward</b> set within 3 cells of a cold cairn wakes it in about a minute. A lit cairn lights 9 cells of its skerry, and one more islander arrives each dawn for every cairn that burns.</p>
+                <p>A <b>drowned light</b> is harder. Two in every ten raiders come from each one, ashore where the island faces it. It takes twice as long to kindle, and while the ward works on it wardens come out of the water to break the ward: post guards before you start. Once it burns clean its raiders stay in the sea, and it is yours like any other.</p>
+                <h3>Playing together</h3>
+                <p>Choose <b>Play together</b> on the title screen, give the hold a name and send the others the link. Everyone commands the same crew and builds on the same walls, and pause and speed are everyone's. You see where the others point, and their orders flash in their colour.</p>
+                <p>Whoever has the link can join later, even in the middle of a night: their game runs forward from the first morning until it is level with the others. The README says how to serve the game so that other machines can reach it.</p>
               </div>
             </div>
             <div class="sheet-actions"><button class="primary" id="btn-how-close">Got it</button></div>
@@ -223,7 +267,7 @@
 
         <div id="pause-screen" class="screen hidden">
           <div class="sheet small">
-            <h2>Paused</h2>
+            <h2 id="pause-title">Paused</h2>
             <div class="stack">
               <button class="primary" id="btn-resume">Back to the hold</button>
               <button id="btn-how2">How to play</button>

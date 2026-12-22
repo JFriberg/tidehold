@@ -3,8 +3,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
 import {
-  BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, idx, cellX, cellY, cellZ, colOf,
+  BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAP, idx, cellX, cellY, cellZ, colOf,
 } from '../src/sim/config';
+import { type Command, applyCommand, saneCommand } from '../src/sim/commands';
 import type { PlanCell } from '../src/sim/world';
 import { SEG_JUMP, SEG_WALK, type Unit } from '../src/sim/units';
 
@@ -535,6 +536,301 @@ async function main(): Promise<void> {
       for (const u of foes) if (u.alive) g.kill(u);
       run(g, 1);
     } else check('a spark ward hurts raiders and overheats', false, 'no place for it');
+  }
+
+  // ---- 5h. new masonry, dig depth, kept stockpiles, loose goods, drowned lights -----------------------
+  // On an island of its own, so that the raid and the soak below run on the ground the checks above left.
+  {
+    const gn = new Game(seed);
+    const w = gn.world;
+    const tn = gn.terrain;
+    const hx = w.beacon.x, hz = w.beacon.z;
+    const walk = (from: number, to: number): { time: number; kinds: number[]; maxStep: number; arrived: boolean } => {
+      const u = gn.spawnWorker()!;
+      gn.setRole(u, 'guard');
+      u.cell = from;
+      u.x = cellX(from) + 0.5 + u.ox;
+      u.z = cellZ(from) + 0.5 + u.oz;
+      u.y = cellY(from);
+      u.station = to;
+      u.posted = true;
+      const kinds: number[] = [];
+      let last: unknown = null;
+      let time = 0, prevY = u.y, maxStep = 0, arrived = false;
+      for (let i = 0; i < 60 * 20; i++) {
+        gn.update(TICK);
+        w.events.length = 0;
+        time += TICK;
+        if (u.seg && u.seg !== last) {
+          last = u.seg;
+          kinds.push(u.seg.kind);
+        }
+        maxStep = Math.max(maxStep, Math.abs(u.y - prevY));
+        prevY = u.y;
+        if (u.cell === to && !u.seg) {
+          arrived = true;
+          break;
+        }
+      }
+      gn.kill(u);
+      return { time, kinds, maxStep, arrived };
+    };
+    const build = (cells: PlanCell[]): number => {
+      const r = gn.placeBlueprints(cells);
+      for (const id of [...w.blueprints].sort((a, b) => w.blocks[a]!.y - w.blocks[b]!.y)) w.finishBlock(w.blocks[id]!);
+      return r.placed;
+    };
+    const clearAll = (cells: [number, number][], H: number): void => {
+      for (const [x, z] of cells) for (let y = H + 4; y >= H; y--) {
+        const b = w.blockAt(x, y, z);
+        if (b) w.removeBlock(b, 'vanish');
+      }
+    };
+    // Flat, clear ground: five columns along x, five along z.
+    let fx = -1, fz = -1;
+    const clear = (x: number, z: number): boolean => {
+      const H = tn.h[colOf(x, z)];
+      for (let i = -1; i <= 3; i++) {
+        for (let k = -2; k <= 2; k++) {
+          const c = colOf(x + i, z + k);
+          if (tn.h[c] !== H || w.colBlocked[c] || w.cellBlock[idx(x + i, H, z + k)] || w.digMark[c]) return false;
+        }
+      }
+      return true;
+    };
+    for (let r = 4; r < 18 && fx < 0; r++) {
+      for (let k = -r; k <= r && fx < 0; k++) {
+        for (const [x, z] of [[hx + k, hz + r], [hx + k, hz - r], [hx + r, hz + k], [hx - r, hz + k]] as const) {
+          if (clear(x, z)) {
+            fx = x;
+            fz = z;
+            break;
+          }
+        }
+      }
+    }
+    check('found flat ground for the new masonry', fx >= 0);
+    if (fx >= 0) {
+      const H = tn.h[colOf(fx, fz)];
+      const patch: [number, number][] = [];
+      for (let i = -1; i <= 3; i++) for (let k = -2; k <= 2; k++) patch.push([fx + i, fz + k]);
+
+      // Corner stairs. A straight flight up to the first level, a corner stair that turns right, and the top two up.
+      const from = idx(fx - 1, H, fz);
+      const top = idx(fx + 1, H + 2, fz + 1);
+      const wrong = idx(fx + 1, H + 2, fz - 1);
+      const turning = (hand: number): PlanCell[] => [
+        { x: fx, y: H, z: fz, type: BT.Stairs, dir: 0 },
+        { x: fx + 1, y: H, z: fz, type: BT.Stone },
+        { x: fx + 1, y: H + 1, z: fz, type: BT.Winder, dir: hand },
+        { x: fx + 1, y: H, z: fz + 1, type: BT.Stone },
+        { x: fx + 1, y: H + 1, z: fz + 1, type: BT.Stone },
+        { x: fx + 1, y: H, z: fz - 1, type: BT.Stone },
+        { x: fx + 1, y: H + 1, z: fz - 1, type: BT.Stone },
+      ];
+      const placedR = build(turning(4));
+      const pathR = gn.nav.findPath(from, [top]);
+      const pathWrong = gn.nav.findPath(from, [wrong]);
+      check('a stair that turns a corner is accepted and leads up', placedR === 7 && !!pathR && pathR.length === 3, `placed ${placedR}, ${pathR ? pathR.length + ' steps' : 'no path'}`);
+      check('a corner stair lets nobody off on its other side', pathWrong === null || pathWrong.length > 3, pathWrong ? `${pathWrong.length} steps` : 'no path');
+      const byTurn = walk(from, top);
+      check('the turning stair is walked, not jumped', byTurn.arrived && byTurn.kinds.every((k) => k === SEG_WALK), `arrived ${byTurn.arrived}, steps ${byTurn.kinds.join(',')} in ${byTurn.time.toFixed(2)} s`);
+      check('feet follow the steps round the corner', byTurn.maxStep < 0.09, `largest change in height in one tick ${byTurn.maxStep.toFixed(3)}`);
+      // The same with a left-hand corner stair: now it comes out on the other side.
+      w.removeBlock(w.blockAt(fx + 1, H + 1, fz)!, 'vanish');
+      build([{ x: fx + 1, y: H + 1, z: fz, type: BT.Winder, dir: 0 }]);
+      const pathL = gn.nav.findPath(from, [wrong]);
+      const pathLtop = gn.nav.findPath(from, [top]);
+      check('a left-hand corner stair turns the other way', !!pathL && pathL.length === 3 && (pathLtop === null || pathLtop.length > 3), `left ${pathL ? pathL.length : 'none'}, right ${pathLtop ? pathLtop.length : 'none'}`);
+      clearAll(patch, H);
+
+      // A pillar carries what is built on it, is walked past and is shot past.
+      const pil: PlanCell[] = [
+        { x: fx + 1, y: H, z: fz, type: BT.Pillar },
+        { x: fx + 1, y: H + 1, z: fz, type: BT.Pillar },
+        { x: fx + 1, y: H + 2, z: fz, type: BT.Stone },
+      ];
+      const placedP = build(pil);
+      run(gn, 2);
+      const carried = !!w.blockAt(fx + 1, H + 2, fz)?.built;
+      w.removeBlock(w.blockAt(fx + 1, H, fz)!, 'vanish');
+      run(gn, 3);
+      const fell = !w.blockAt(fx + 1, H + 2, fz) && !w.blockAt(fx + 1, H + 1, fz);
+      check('a pillar carries the stone built on it, and what it carried falls without it', placedP === 3 && carried && fell, `placed ${placedP}, carried ${carried}, fell ${fell}`);
+      clearAll(patch, H);
+      const wall: PlanCell[] = [];
+      for (const k of [-2, -1, 1, 2]) for (let y = 0; y < 2; y++) wall.push({ x: fx + 1, y: H + y, z: fz + k, type: BT.Stone });
+      for (let y = 0; y < 2; y++) wall.push({ x: fx + 1, y: H + y, z: fz, type: BT.Pillar });
+      build(wall);
+      const through = gn.nav.findPath(idx(fx, H, fz), [idx(fx + 2, H, fz)]);
+      check('a pillar is walked past', !!through && through.length === 2, through ? `${through.length} steps` : 'no path');
+      check('a pillar is shot past, a stone block is not', !w.opaque(fx + 1, H, fz) && w.opaque(fx + 1, H, fz + 1));
+      clearAll(patch, H);
+
+      // Rounded stone is stone: it stands in a wall and carries.
+      const round = build([
+        { x: fx, y: H, z: fz, type: BT.Corner, dir: 3 },
+        { x: fx, y: H + 1, z: fz, type: BT.Stone },
+      ]);
+      check('rounded stone is built and built upon', round === 2 && w.blockAt(fx, H, fz)?.dir === 3 && w.opaque(fx, H, fz));
+      clearAll(patch, H);
+
+      // Dig depth: a mark says how many levels to take, up to the limit, never below the sea.
+      const dc = colOf(fx + 2, fz + 2);
+      const d3 = applyCommand(gn, { k: 'dig', cols: [{ x: fx + 2, z: fz + 2 }], depth: 3 });
+      const after3 = w.digMark[dc];
+      applyCommand(gn, { k: 'dig', cols: [{ x: fx + 2, z: fz + 2 }], depth: 8 });
+      const most = Math.min(DIG_DEPTH, H - SEA);
+      const afterMax = w.digMark[dc];
+      applyCommand(gn, { k: 'eraseCols', cols: [{ x: fx + 2, z: fz + 2 }] });
+      check('a dig mark carries its depth', d3.n === 1 && after3 === Math.min(3, most) && afterMax === most && w.digMark[dc] === 0, `3 deep -> ${after3}, then 8 more -> ${afterMax} (limit ${most}), cleared -> ${w.digMark[dc]}`);
+
+      // Stockpiles kept for one material. The quarriers lay down their picks for this, so that the stone stores keep room.
+      while (gn.countRole('quarrier') > 0) gn.adjustRole('quarrier', -1);
+      const pa = w.addBuilt(BT.Depot, fx, H, fz - 2)!;
+      const pb = w.addBuilt(BT.Depot, fx + 1, H, fz - 2)!;
+      const pc = w.addBuilt(BT.Depot, fx + 2, H, fz - 2)!;
+      const set = applyCommand(gn, { k: 'pile', ids: [pa.id], kind: 'stone' });
+      const refusedWood = !gn.pileTakes(pa, 'wood') && gn.putIn(pa, 'wood', 4) === 0;
+      const tookStone = gn.putIn(pa, 'stone', 4);
+      const tookWood = gn.putIn(pb, 'wood', 4);
+      check('a stockpile kept for stone takes stone and nothing else', set.n === 1 && pa.want === 'stone' && refusedWood && tookStone === 4 && tookWood === 4, `set ${set.n}, wood refused ${refusedWood}, stone in ${tookStone}`);
+      // Kept for planks from now on: the crew carries the stone that lies on it somewhere else.
+      applyCommand(gn, { k: 'pile', ids: [pa.id], kind: 'wood' });
+      const stone0 = gn.res.stone;
+      let moved = false;
+      run(gn, 90, () => {
+        if (pa.stock === 0 || pa.store !== 'stone') moved = true;
+      });
+      check('goods on a stockpile kept for something else are carried off', moved && gn.res.stone >= stone0, `stock left ${pa.stock} ${pa.store ?? ''}, stone ${stone0} -> ${gn.res.stone}`);
+
+      // Goods lying loose are carried in; nothing that does not fit in a store is lost.
+      // Idle hands quarry until the stores are full, so give the stone two stockpiles of its own first.
+      for (const x of [fx + 3, fx - 1]) {
+        const p = w.addBuilt(BT.Depot, x, H, fz - 2);
+        if (p) gn.setPileKind([p.id], 'stone');
+      }
+      const s0 = gn.res.stone;
+      const lying0 = gn.looseTotal('stone');
+      const room0 = gn.roomFor('stone');
+      gn.dropLoose(fx + 2, H, fz + 1, 'stone', 9);
+      const lying = gn.looseTotal('stone') - lying0;
+      const inStores = gn.res.stone;
+      let gone = -1, clock = 0;
+      run(gn, 150, () => {
+        clock += TICK;
+        if (gone < 0 && gn.looseTotal('stone') === 0) gone = clock;
+      });
+      check('stone lying loose is counted apart and carried in', lying === 9 && inStores === s0 && room0 >= 9 + lying0 && gone > 0 && gn.res.stone >= s0 + 9 + lying0, `lying ${lying} (and ${lying0} from before), room ${room0}, stores ${s0} -> ${gn.res.stone}, all in after ${gone.toFixed(0)} s`);
+      gn.grant('flax', gn.roomFor('flax'));
+      const flax0 = gn.res.flax;
+      gn.add('flax', 3, fx + 2, fz + 1);
+      check('what will not fit in a store is set down, not lost', gn.roomFor('flax') === 0 && gn.res.flax === flax0 && gn.looseTotal('flax') === 3, `room ${gn.roomFor('flax')}, lying ${gn.looseTotal('flax')}`);
+      void pc; void PILE_CAP;
+    }
+
+    // Drowned lights: slower to kindle, they call wardens while they are worked on, and send part of every raid until they burn clean.
+    const drowned = w.cairns.filter((c) => c.foe);
+    console.log(`cairn lights: ${w.cairns.length}, of them drowned: ${drowned.length}`);
+    check('an island has cold lights and drowned lights', w.cairns.length === 4 && drowned.length >= 1 && drowned.length <= 2 && w.cairns.some((c) => !c.foe && !c.lit), `${drowned.length} drowned of ${w.cairns.length}`);
+    const plan = (): number => {
+      const inner = gn as unknown as { planRaid(): void; spawnQueue: unknown[] };
+      inner.planRaid();
+      return inner.spawnQueue.length;
+    };
+    gn.day = 4;
+    const sent0 = plan();
+    const light = drowned[0];
+    if (light) {
+      let kind: [number, number] | null = null;
+      for (let r = 1; r <= KINDLE.range && !kind; r++) {
+        for (let dz = -r; dz <= r && !kind; dz++) {
+          for (let dx = -r; dx <= r && !kind; dx++) {
+            const x = light.x + dx, z = light.z + dz;
+            if (Math.max(Math.abs(dx), Math.abs(dz)) === r && w.canPlace(BT.Kindler, x, tn.h[colOf(x, z)], z)) kind = [x, z];
+          }
+        }
+      }
+      check('there is room for a kindling ward by the drowned light', kind !== null);
+      if (kind) {
+        const ward = w.addBuilt(BT.Kindler, kind[0], tn.h[colOf(kind[0], kind[1])], kind[1])!;
+        gn.clock = 0;
+        let called = 0, struck = false, half = -1, litAt = -1, time = 0;
+        const seen = new Set<number>();
+        run(gn, KINDLE.time * DROWNED.slow + 30, () => {
+          time += TICK;
+          for (const u of gn.units) {
+            if (!u.alive || u.gloom !== light.id) continue;
+            if (!seen.has(u.id)) {
+              seen.add(u.id);
+              called++;
+            }
+            // The ward is defended: a warden that sets about it is cut down.
+            if (u.breakId === ward.id) {
+              struck = true;
+              gn.kill(u);
+            }
+          }
+          if (half < 0 && time >= KINDLE.time) half = light.progress;
+          if (litAt < 0 && light.lit) litAt = time;
+          if (gn.clock > 120) gn.clock = 0; // keep it day
+        });
+        check('a drowned light is twice as slow to kindle', half > 0.35 && half < 0.65 && litAt > KINDLE.time * DROWNED.slow - 8, `at ${KINDLE.time} s ${half.toFixed(2)}, lit after ${litAt.toFixed(0)} s`);
+        check('it calls wardens out of the water, and they go for the ward', called >= DROWNED.call * 2 && struck, `${called} wardens, ward attacked ${struck}`);
+        run(gn, 6);
+        const left = gn.units.filter((u) => u.alive && u.gloom === light.id).length;
+        check('lit clean, it is yours: its wardens burn and its light carries wards', light.lit && !light.foe && left === 0 && gn.wardens === 0 && w.inLight(light.x, light.z), `wardens left ${left}, counted ${gn.wardens}`);
+        const sent1 = plan();
+        check('a light burnt clean keeps its share of the raid in the sea', sent1 < sent0, `raiders planned ${sent0} -> ${sent1}`);
+      }
+    }
+  }
+
+  // ---- 5i. commands, and two machines playing the same hold ------------------------------------------
+  {
+    check('malformed orders are refused', !saneCommand(null) && !saneCommand({ k: 'plan', cells: [] }) && !saneCommand({ k: 'plan', cells: [{ x: 1, y: 2, z: 'a', type: 1 }] }) && !saneCommand({ k: 'role', role: 'king', delta: 1 }) && !saneCommand({ k: 'dig', cols: [{ x: 1, z: 1 }], depth: 99 }) && !saneCommand({ k: 'speed', s: 3 }) && !saneCommand({ k: 'nonsense' }) && saneCommand({ k: 'bell' }));
+    // The same orders at the same ticks on two machines, one of them getting its orders as text off the wire.
+    const a = new Game(seed), b = new Game(seed);
+    const ax = a.world.beacon.x, az = a.world.beacon.z;
+    const cells = wallCells(a, ax - 6, az + 6, 7, 2, BT.Stone);
+    const crewIds = a.units.filter((u) => u.alive && u.team === 0).slice(0, 2).map((u) => u.id);
+    const hereY = a.terrain.h[colOf(ax + 4, az - 5)];
+    const script: [number, Command][] = [
+      [30, { k: 'plan', cells }],
+      [90, { k: 'role', role: 'quarrier', delta: 1 }],
+      [180, { k: 'dig', cols: [{ x: ax + 7, z: az + 3 }, { x: ax + 8, z: az + 3 }], depth: 2 }],
+      [240, { k: 'move', ids: crewIds, cell: idx(ax + 4, hereY, az - 5) }],
+      [300, { k: 'plan', cells: [{ x: ax + 5, y: a.terrain.h[colOf(ax + 5, az + 4)], z: az + 4, type: BT.Depot, want: 'stone' }] }],
+      [420, { k: 'opt', shelter: false }],
+      [600, { k: 'bell' }],
+      [900, { k: 'bell' }],
+      [1200, { k: 'role', role: 'woodcutter', delta: 1 }],
+    ];
+    const ticks = 60 * 45;
+    const drive = (game: Game, viaText: boolean, upTo: number, twist = false): void => {
+      let next = 0;
+      for (let i = 0; i < upTo; i++) {
+        while (next < script.length && script[next][0] === i) {
+          let cmd = script[next][1];
+          if (twist && cmd.k === 'dig') cmd = { ...cmd, depth: 3 };
+          applyCommand(game, viaText ? (JSON.parse(JSON.stringify(cmd)) as Command) : cmd);
+          next++;
+        }
+        game.update(TICK);
+        game.world.events.length = 0;
+      }
+    };
+    drive(a, false, ticks);
+    drive(b, true, ticks);
+    check('two machines given the same orders stay in step', a.checksum() === b.checksum() && a.world.blueprints.size + a.world.structs.size > 0, `${a.checksum()} and ${b.checksum()} after ${ticks} ticks, ${a.world.structs.size} blocks built`);
+    // A third joins late: it plays the log from the start and arrives at the same place.
+    const c = new Game(seed);
+    drive(c, true, ticks);
+    check('a late joiner replays the orders and arrives in step', c.checksum() === a.checksum());
+    // And the sum does notice a difference: one order changed by one level.
+    const d = new Game(seed);
+    drive(d, true, ticks, true);
+    check('the check sum tells two different games apart', d.checksum() !== a.checksum());
   }
 
   // ---- 6. a night raid ------------------------------------------------------------------------

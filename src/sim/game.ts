@@ -1,8 +1,8 @@
 import {
   MAP, SEA, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
   UNITS, GUARD, ARCHER, MAX_WORKERS, ARRIVALS_PER_DAWN, KIT_COST, START_RES, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD,
-  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, TUNNEL,
-  idx, colOf, cellX, cellY, cellZ, costText,
+  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, CAMP_CAP, PILE_CAP, LOOSE_CAP, SPARK, MEND, KINDLE, CAIRN_ARRIVALS, TUNNEL,
+  DROWNED, ALL_RES, idx, colOf, cellX, cellY, cellZ, costText,
   type Cost, type NodeKind, type ResKind, type Role, type UnitKind,
 } from './config';
 import { RNG, clamp, smoothstep } from './rng';
@@ -10,7 +10,7 @@ import { Terrain } from './terrain';
 import { World, type Block, type Cairn, type ResNode, type PlanCell } from './world';
 import { Nav } from './nav';
 import { Physics, DK_BOULDER, DK_CHUNK, DK_TREE, DK_BLOCK, type Debris, type RagState } from './physics';
-import { makeUnit, resetUnitIds, type Unit } from './units';
+import { makeUnit, type Unit } from './units';
 import { tickCrew, releaseTask } from './crew';
 import { tickRaider } from './raiders';
 
@@ -54,6 +54,11 @@ const HASH = 4;
 const HW = MAP / HASH;
 const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
 
+/** A loose heap is set down level with the feet, or a step below or above. */
+const LOOSE_DY: readonly number[] = [0, -1, 1];
+const CK_F = new Float64Array(1);
+const CK_U = new Uint32Array(CK_F.buffer);
+
 export class Game {
   readonly rng: RNG;
   readonly terrain: Terrain;
@@ -88,6 +93,8 @@ export class Game {
   /** Shore columns where tonight's raid comes ashore. */
   landing: number[] = [];
   enemies = 0;
+  /** How many of the enemies are wardens of a drowned light (they are no part of the night's raid). */
+  wardens = 0;
   crew = 0;
   idleCrew = 0;
   /** Blueprints the crew recently could not get to. */
@@ -112,9 +119,10 @@ export class Game {
   private readonly tp = { x: 0, y: 0, z: 0 };
   private readonly tq = { x: 0, y: 0, z: 0, w: 1 };
   private sweepT = 0;
+  private nextUnitId = 1;
+  private looseNavV = -1;
 
   constructor(readonly seed: number) {
-    resetUnitIds();
     this.rng = new RNG(seed);
     this.terrain = new Terrain(seed);
     this.world = new World(this.terrain, this.rng);
@@ -313,28 +321,47 @@ export class Game {
   // on stockpile pallets, each of which holds one kind. The crew carries to the nearest store with
   // room and fetches from the nearest that has what is wanted; when there is no room, gathering stops.
 
+  /** May this stockpile take (more of) this material? Not if it is set aside for another, or holds another, or is full. */
+  pileTakes(b: Block, kind: ResKind): boolean {
+    if (b.demolish || (b.want && b.want !== kind)) return false;
+    return b.stock === 0 || (b.store === kind && b.stock < PILE_CAP);
+  }
+
   /** Free room for a material in all the stores together. */
   roomFor(kind: ResKind): number {
     const w = this.world;
     let room = Math.max(0, CAMP_CAP - this.camp[kind]);
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (b.demolish) continue;
-      if (b.stock === 0) room += PILE_CAP;
-      else if (b.store === kind) room += PILE_CAP - b.stock;
+      if (this.pileTakes(b, kind)) room += PILE_CAP - b.stock;
     }
     return room;
   }
 
-  /** How much of a material the stores could hold as they stand (empty pallets count for every kind). */
+  /** How much of a material the stores could hold as they stand (empty pallets not set aside for another count for every kind). */
   capacityFor(kind: ResKind): number {
     const w = this.world;
     let cap = CAMP_CAP;
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (!b.demolish && (b.stock === 0 || b.store === kind)) cap += PILE_CAP;
+      if (!b.demolish && (!b.want || b.want === kind) && (b.stock === 0 || b.store === kind)) cap += PILE_CAP;
     }
     return cap;
+  }
+
+  /** Set stockpiles aside for one material (null = whatever is set down first). What lies on them of another kind is carried off. */
+  setPileKind(ids: readonly number[], kind: ResKind | null): number {
+    const w = this.world;
+    let n = 0;
+    for (const id of ids) {
+      const b = w.blocks[id];
+      if (!b || b.type !== BT.Depot || b.want === kind) continue;
+      b.want = kind;
+      n++;
+      w.ev({ t: 'pile', block: b });
+    }
+    if (n) w.storeVersion++;
+    return n;
   }
 
   /** Put some of a material into one store (null = the camp). Returns how much went in. */
@@ -345,7 +372,7 @@ export class Game {
       this.res[kind] += k;
       return k;
     }
-    if (store.stock > 0 && store.store !== kind) return 0;
+    if ((store.stock > 0 && store.store !== kind) || (store.want && store.want !== kind)) return 0;
     const k = Math.min(n, PILE_CAP - store.stock);
     if (k <= 0) return 0;
     store.store = kind;
@@ -375,7 +402,7 @@ export class Game {
     return k;
   }
 
-  /** Put a material into the stores, the nearest with room first. What fits nowhere is heaped at the camp all the same. */
+  /** Put a material into the stores, the nearest with room first. What fits nowhere is set down loose on the ground there. */
   add(kind: ResKind, n: number, x?: number, z?: number): void {
     if (n <= 0) return;
     const w = this.world;
@@ -385,9 +412,8 @@ export class Game {
     if (this.camp[kind] < CAMP_CAP) cands.push({ s: null, d: Math.abs(bc.x + 1 - px) + Math.abs(bc.z + 1 - pz) });
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (b.demolish) continue;
-      if (b.stock === 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) + 3 });
-      else if (b.store === kind && b.stock < PILE_CAP) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
+      if (!this.pileTakes(b, kind)) continue;
+      cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) + (b.stock === 0 && !b.want ? 3 : 0) });
     }
     cands.sort((a, b) => a.d - b.d);
     let left = n;
@@ -395,10 +421,72 @@ export class Game {
       if (left <= 0) break;
       left -= this.putIn(c.s, kind, left);
     }
-    if (left > 0) {
-      this.camp[kind] += left;
-      this.res[kind] += left;
+    if (left > 0) this.dropLoose(Math.floor(px), this.terrain.h[colOf(Math.floor(px), Math.floor(pz))], Math.floor(pz), kind, left);
+  }
+
+  // ---- goods lying loose ----------------------------------------------------------------------
+
+  /**
+   * Set goods down on the ground at or near a cell, a heap of LOOSE_CAP to a cell. Nothing is lost:
+   * what will not fit in the cells around goes on the first heap all the same. Earth just becomes ground again.
+   */
+  dropLoose(x: number, y: number, z: number, kind: ResKind, n: number): void {
+    if (n <= 0 || kind === 'earth') return;
+    const w = this.world;
+    const nav = this.nav;
+    let cx = x, cy = y, cz = z;
+    if (!nav.standable(cx, cy, cz)) {
+      const c = nav.nearestStandable(x, y, z, 5);
+      if (c >= 0) {
+        cx = cellX(c);
+        cy = cellY(c);
+        cz = cellZ(c);
+      }
     }
+    let left = n;
+    for (let r = 0; r <= 2 && left > 0; r++) {
+      for (let dz = -r; dz <= r && left > 0; dz++) {
+        for (let dx = -r; dx <= r && left > 0; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+          const px = cx + dx, pz = cz + dz;
+          let py = -1;
+          for (const dy of LOOSE_DY) {
+            if (nav.standable(px, cy + dy, pz) && nav.stairAt(idx(px, cy + dy, pz)) < 0) {
+              py = cy + dy;
+              break;
+            }
+          }
+          if (py < 0) continue;
+          const k = Math.min(left, LOOSE_CAP - (w.looseAt(px, py, pz, kind)?.n ?? 0));
+          if (k <= 0) continue;
+          w.addLoose(px, py, pz, kind, k);
+          left -= k;
+        }
+      }
+    }
+    if (left > 0) w.addLoose(cx, cy, cz, kind, left);
+  }
+
+  /** Heaps whose ground was dug away, filled or built on come to rest on what is there now, or beside it. */
+  private settleLoose(): void {
+    const w = this.world;
+    const nav = this.nav;
+    for (const p of [...w.loose.values()]) {
+      if (nav.standable(p.x, p.y, p.z)) continue;
+      const H = this.terrain.h[colOf(p.x, p.z)];
+      const c = nav.standable(p.x, H, p.z) ? idx(p.x, H, p.z) : nav.nearestStandable(p.x, H, p.z, 4);
+      if (c < 0) continue;
+      const n = p.n;
+      w.removeLoose(p);
+      w.addLoose(cellX(c), cellY(c), cellZ(c), p.kind, n);
+    }
+  }
+
+  /** How much of a material lies loose on the ground. */
+  looseTotal(kind: ResKind): number {
+    let n = 0;
+    for (const p of this.world.loose.values()) if (p.kind === kind) n += p.n;
+    return n;
   }
 
   /** Take a material out of the stores, the nearest that have it first. Returns how much there was to take. */
@@ -428,7 +516,7 @@ export class Game {
     this.res[kind] += n;
   }
 
-  /** A stockpile with something on it has left the world. Taken down by the crew, its load goes to the other stores; smashed, it is lost. */
+  /** A stockpile with something on it has left the world. Taken down by the crew, its load goes to the other stores; smashed, it lies scattered on the ground as loose heaps. */
   private pileGone(b: Block, how: 'debris' | 'vanish' | 'cancel'): void {
     const kind = b.store;
     const n = b.stock;
@@ -437,7 +525,10 @@ export class Game {
     b.store = null;
     this.res[kind] -= n;
     if (how === 'vanish') this.add(kind, n, b.x, b.z);
-    else this.note(`A stockpile was smashed: ${n} ${RES_NAME[kind]} lost.`, 'bad');
+    else {
+      this.dropLoose(b.x, b.y, b.z, kind, n);
+      this.note(`A stockpile was smashed: its ${n} ${RES_NAME[kind]} lie scattered on the ground.`, 'bad');
+    }
   }
 
   /** Cells beside every store that has room for this material. */
@@ -446,19 +537,24 @@ export class Game {
     const out: number[] = [];
     if (this.camp[kind] < CAMP_CAP) for (const c of this.nav.beaconCells(2, false)) out.push(c);
     // A yard fills one pallet at a time: an empty pallet is only taken when no part-filled one of this kind lies near it.
+    // And pallets set aside for this material come before any old empty one.
     const part: Block[] = [];
+    let aside = false;
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (!b.demolish && b.store === kind && b.stock > 0 && b.stock < PILE_CAP) part.push(b);
+      if (!this.pileTakes(b, kind)) continue;
+      if (b.stock > 0) part.push(b);
+      if (b.want === kind) aside = true;
     }
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (b.demolish) continue;
+      if (!this.pileTakes(b, kind)) continue;
       if (b.stock === 0) {
+        if (aside && !b.want) continue;
         let near = false;
         for (const p of part) if (Math.abs(p.x - b.x) + Math.abs(p.z - b.z) <= 6) near = true;
         if (near) continue;
-      } else if (b.store !== kind || b.stock >= PILE_CAP) continue;
+      }
       for (const c of this.nav.besideColumn(b.x, b.z, b.y)) out.push(c);
     }
     return out;
@@ -495,9 +591,8 @@ export class Game {
           if (!b || !b.built || b.type !== BT.Depot) continue;
           let score = 0;
           if (put) {
-            if (b.demolish) continue;
-            if (b.stock === 0) score = 1;
-            else if (b.store === kind && b.stock < PILE_CAP) score = 2;
+            if (!this.pileTakes(b, kind)) continue;
+            score = b.stock > 0 ? 2 : b.want === kind ? 1.5 : 1;
           } else if (b.store === kind && b.stock > 0) score = 2 - b.stock / 100; // empty the smallest heap first
           if (score > bestScore) {
             bestScore = score;
@@ -533,7 +628,7 @@ export class Game {
     this.stats.spilled += n;
     if (this.time - this.lastSpillNote < 45) return;
     this.lastSpillNote = this.time;
-    this.note(`No store has room for the ${RES_NAME[kind]} from the diggings: it is being tipped out and lost. Lay out stockpiles to keep it.`, 'warn');
+    this.note(`No store has room for the ${RES_NAME[kind]} from the diggings: it is left lying where it was dug. Lay out stockpiles and it is carried in.`, 'warn');
   }
 
   /** The builders are waiting for something. Say what, and where it comes from. */
@@ -599,13 +694,13 @@ export class Game {
     const cells = this.nav.beaconCells(3, false);
     if (cells.length === 0) return null;
     const cell = cells[this.rng.int(0, cells.length - 1)];
-    const u = this.addUnit(makeUnit('worker', 0, cell, this.rand));
+    const u = this.addUnit(makeUnit(this.nextUnitId++, 'worker', 0, cell, this.rand));
     this.crew++;
     return u;
   }
 
   spawnEnemy(kind: UnitKind, cell: number): Unit {
-    const u = makeUnit(kind, 1, cell, this.rand);
+    const u = makeUnit(this.nextUnitId++, kind, 1, cell, this.rand);
     const scale = 1 + 0.07 * (this.day - 1);
     u.maxHp = Math.round(u.maxHp * scale);
     u.hp = u.maxHp;
@@ -716,9 +811,20 @@ export class Game {
       this.stats.lost++;
       this.crew--;
       this.note('One of the crew has fallen.', 'bad');
+      // What was being carried lies where it fell.
+      const cx = Math.floor(u.x), cz = Math.floor(u.z), cy = cellY(u.cell);
+      if (u.carry && u.carryN > 0) this.dropLoose(cx, cy, cz, u.carry, u.carryN);
+      if (u.kit) {
+        const c = BLOCKS[u.kit].cost;
+        for (const k of SPEND) if (c[k]) this.dropLoose(cx, cy, cz, k, c[k]!);
+      }
+      u.carry = null;
+      u.carryN = 0;
+      u.kit = BT.None;
     } else {
       this.stats.kills++;
       this.enemies--;
+      if (u.gloom) this.wardens--;
     }
     this.world.ev({ t: 'death', id: u.id, x: u.x, y: u.y, z: u.z, a: u.team, kind: u.kind });
     if (!u.rag) {
@@ -1128,8 +1234,9 @@ export class Game {
         const c = w.cairnNear(b.x, b.z);
         if (!c || c.kindled === this.time) continue; // one kindling ward at a time does the work
         c.kindled = this.time;
-        c.progress = Math.min(1, c.progress + dt / KINDLE.time);
+        c.progress = Math.min(1, c.progress + dt / (KINDLE.time * (c.foe ? DROWNED.slow : 1)));
         b.lit = this.time;
+        if (c.foe) this.rouse(c);
         if (c.progress >= 1) this.lightCairn(c);
         continue;
       }
@@ -1179,21 +1286,96 @@ export class Game {
     }
   }
 
-  /** A cold cairn light has been woken: it lights the ground around it for wards, and guides more islanders in. */
+  /**
+   * A cairn light has been woken: it lights the ground around it for wards, and guides more islanders in.
+   * If it was a drowned light, its share of every raid stays in the sea from now on.
+   */
   lightCairn(c: Cairn): void {
     if (c.lit) return;
+    const was = c.foe;
     c.lit = true;
+    c.foe = false;
     c.progress = 1;
     this.stats.cairns++;
     const w = this.world;
     w.lightDirty = true;
-    w.ev({ t: 'cairnLit', id: c.id, x: c.x + 0.5, y: c.y + 2, z: c.z + 0.5 });
-    const left = w.cairns.filter((o) => !o.lit).length;
+    w.ev({ t: 'cairnLit', id: c.id, x: c.x + 0.5, y: c.y + 2, z: c.z + 0.5, n: was ? 1 : 0 });
+    if (was) for (const u of this.units) if (u.alive && u.gloom === c.id) u.burn = true;
+    const cold = w.cairns.filter((o) => !o.lit && !o.foe).length;
+    const drowned = w.cairns.filter((o) => o.foe).length;
+    const rest = [cold ? `${cold} still cold` : '', drowned ? `${drowned} still drowned` : ''].filter((s) => s).join(', ');
+    const where = this.compassOf(colOf(c.x, c.z));
     this.note(
-      `The cairn light on the ${this.compassOf(colOf(c.x, c.z))} skerry burns again. Wards work in its light, and one more islander will find the way here each dawn.` +
-        (left ? ` ${left} still cold.` : ' All four are lit.'),
+      (was
+        ? `The drowned light on the ${where} skerry burns clean. Its raiders stay in the sea from tonight, and it is yours: wards work in its light, and one more islander will find the way here each dawn.`
+        : `The cairn light on the ${where} skerry burns again. Wards work in its light, and one more islander will find the way here each dawn.`) +
+        (rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ' All four are lit.'),
       'good',
     );
+  }
+
+  /** The kindling ward at work on a cairn, if there is one. */
+  kindlerOf(c: Cairn): Block | null {
+    const w = this.world;
+    for (const id of w.lamps) {
+      const b = w.blocks[id]!;
+      if (b.type === BT.Kindler && Math.max(Math.abs(b.x - c.x), Math.abs(b.z - c.z)) <= KINDLE.range) return b;
+    }
+    return null;
+  }
+
+  /** A drowned light that is being kindled calls wardens out of the water around it. */
+  private rouse(c: Cairn): void {
+    if (!c.told) {
+      c.told = true;
+      c.nextCall = this.time + 6;
+      this.note('The drowned light fights the kindling: things are coming out of the water around it. Guard the ward until the light burns clean.', 'warn');
+    }
+    if (this.time < c.nextCall) return;
+    c.nextCall = this.time + DROWNED.every;
+    let alive = 0;
+    for (const u of this.units) if (u.alive && u.gloom === c.id) alive++;
+    const kinds: UnitKind[] = [];
+    for (let i = 0; i < DROWNED.call; i++) kinds.push('scuttler');
+    if (this.day >= 3) kinds.push('scuttler');
+    if (this.day >= 5 && this.rng.chance(0.5)) kinds.push('breaker');
+    for (const kind of kinds) {
+      if (alive >= DROWNED.max) break;
+      const cell = this.shoreBy(c);
+      if (cell < 0) break;
+      this.spawnEnemy(kind, cell).gloom = c.id;
+      this.wardens++;
+      alive++;
+    }
+  }
+
+  /** A place at the water's edge near a cairn where something can come out of the sea. */
+  private shoreBy(c: Cairn): number {
+    const h = this.terrain.h;
+    const cells: number[] = [];
+    for (let dz = -9; dz <= 9; dz++) {
+      for (let dx = -9; dx <= 9; dx++) {
+        const x = c.x + dx, z = c.z + dz;
+        if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || Math.max(Math.abs(dx), Math.abs(dz)) < 3) continue;
+        const H = h[colOf(x, z)];
+        if ((H === SEA - 1 || H === SEA) && this.nav.standable(x, H, z, true)) cells.push(idx(x, H, z));
+      }
+    }
+    return cells.length ? cells[this.rng.int(0, cells.length - 1)] : -1;
+  }
+
+  /** The home shore nearest a cairn: where the raiders of a drowned light come ashore. */
+  private shoreFacing(c: Cairn): number {
+    let best = -1;
+    let bd = 1e9;
+    for (const s of this.terrain.shore) {
+      const d = ((s % MAP) - c.x) ** 2 + (((s / MAP) | 0) - c.z) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = s;
+      }
+    }
+    return best;
   }
 
   /** How many cairn lights are burning. */
@@ -1380,23 +1562,42 @@ export class Game {
       }
       if (ok) sites.push(c);
     }
-    this.landing = sites;
     const plan = this.raidPlan(n);
     const list: UnitKind[] = [];
     for (let i = 0; i < plan.scuttler; i++) list.push('scuttler');
     for (let i = 0; i < plan.breaker; i++) list.splice(this.rng.int(Math.min(3, list.length), list.length), 0, 'breaker');
     for (let i = 0; i < plan.lobber; i++) list.splice(this.rng.int(Math.min(5, list.length), list.length), 0, 'lobber');
     for (let i = 0; i < plan.maw; i++) list.push('maw');
+    // Two in every ten come from each drowned light, ashore where the home island faces it - for as long
+    // as it burns. A light that has been kindled clean keeps its share of the raid in the sea.
+    const lights = this.world.cairns.filter((c) => c.foe0);
+    const sending = new Map<Cairn, number>();
     const window = NIGHT_LEN * 0.5;
-    this.spawnQueue = list.map((kind, i) => ({
-      at: this.dayLen + 3 + (i / Math.max(1, list.length)) * window + this.rng.range(0, 2.5),
-      kind,
-      site: sites[i % sites.length],
-    }));
+    this.spawnQueue = [];
+    for (let i = 0; i < list.length; i++) {
+      const kind = list[i];
+      let site = sites[i % sites.length];
+      const slot = kind === 'maw' ? 0 : i % 5;
+      const light = slot >= 3 ? lights[slot - 3] : undefined;
+      if (light) {
+        if (!light.foe) continue;
+        let s = sending.get(light);
+        if (s === undefined) sending.set(light, (s = this.shoreFacing(light)));
+        if (s >= 0) site = s;
+      }
+      this.spawnQueue.push({ at: this.dayLen + 3 + (i / Math.max(1, list.length)) * window + this.rng.range(0, 2.5), kind, site });
+    }
     this.spawnQueue.sort((a, b) => a.at - b.at);
+    this.landing = [...sites];
+    for (const s of sending.values()) if (s >= 0 && !this.landing.includes(s)) this.landing.push(s);
     const names = [...new Set(sites.map((s) => this.compassOf(s)))];
+    const from = [...sending.keys()].map((c) => this.compassOf(colOf(c.x, c.z)));
     this.world.ev({ t: 'dusk', n });
-    this.note(`Night ${n} is coming. Shapes in the water off the ${names.join(' and ')} shore.`, 'warn');
+    this.note(
+      `Night ${n} is coming. Shapes in the water off the ${names.join(' and ')} shore.` +
+        (from.length ? ` The drowned light${from.length > 1 ? 's' : ''} on the ${from.join(' and ')} skerr${from.length > 1 ? 'ies send their' : 'y sends its'} own.` : ''),
+      'warn',
+    );
     // Two things a new keeper tends to miss.
     const archers = this.countRole('archer');
     if (archers + this.countRole('guard') === 0) {
@@ -1437,13 +1638,13 @@ export class Game {
         const cell = this.landingCell(it.site);
         if (cell >= 0) this.spawnEnemy(it.kind, cell);
       }
-      if (this.spawnQueue.length === 0 && this.enemies === 0) {
+      if (this.spawnQueue.length === 0 && this.enemies - this.wardens <= 0) {
         this.quietT += dt;
         if (this.quietT > 6) this.clock = Math.max(this.clock, d + NIGHT_LEN - 5);
       } else this.quietT = 0;
       if (this.clock >= d + NIGHT_LEN) this.dawn();
     }
-    this.sheltering = this.bell || (this.autoShelter && this.night && (this.enemies > 0 || this.spawnQueue.length > 0));
+    this.sheltering = this.bell || (this.autoShelter && this.night && (this.enemies - this.wardens > 0 || this.spawnQueue.length > 0));
   }
 
   private landingCell(site: number): number {
@@ -1471,7 +1672,7 @@ export class Game {
     this.landing = [];
     this.spawnQueue = [];
     this.stats.nights = survived;
-    for (const u of this.units) if (u.alive && u.team === 1) u.burn = true;
+    for (const u of this.units) if (u.alive && u.team === 1 && !u.gloom) u.burn = true; // wardens keep to the gloom of their light
     let arrived = 0;
     const due = ARRIVALS_PER_DAWN + this.litCairns() * CAIRN_ARRIVALS;
     for (let i = 0; i < due && this.crew < MAX_WORKERS; i++) if (this.spawnWorker()) arrived++;
@@ -1568,6 +1769,10 @@ export class Game {
       if (this.crew <= 0 && this.state === 'playing') {
         this.state = 'lost';
         this.world.ev({ t: 'lost' });
+      }
+      if (w.loose.size && this.looseNavV !== w.navVersion) {
+        this.looseNavV = w.navVersion;
+        this.settleLoose();
       }
       this.unreachable = 0;
       for (const id of w.blueprints) if (w.blocks[id]!.badUntil > this.time) this.unreachable++;
@@ -1686,7 +1891,10 @@ export class Game {
     let placed = 0;
     for (let i = 0; i < ok.length; i++) {
       if (!sup[i]) continue;
-      if (w.addBlueprint(ok[i].type, ok[i].x, ok[i].y, ok[i].z, ok[i].dir ?? 0)) placed++;
+      const b = w.addBlueprint(ok[i].type, ok[i].x, ok[i].y, ok[i].z, ok[i].dir ?? 0);
+      if (!b) continue;
+      if (b.type === BT.Depot && ok[i].want) b.want = ok[i].want!;
+      placed++;
     }
     return { placed, refused: cells.length - placed };
   }
@@ -1735,16 +1943,22 @@ export class Game {
     return n;
   }
 
-  markDig(cols: { x: number; z: number }[]): number {
+  /**
+   * Mark columns to be dug `depth` levels further down, on top of what is already marked there
+   * (never below the sea, and at most DIG_DEPTH at a time). Returns how many columns took a mark.
+   */
+  markDig(cols: { x: number; z: number }[], depth = 1): number {
     const w = this.world;
     let n = 0;
     const bc = w.beacon;
+    const add = clamp(Math.floor(depth) || 1, 1, DIG_DEPTH);
     for (const c of cols) {
       if (!w.canDig(c.x, c.z)) continue;
       if (c.x >= bc.x - 2 && c.x <= bc.x + 3 && c.z >= bc.z - 2 && c.z <= bc.z + 3) continue;
       const col = colOf(c.x, c.z);
-      if (w.digMark[col] >= DIG_DEPTH || w.terrain.h[col] - w.digMark[col] <= SEA) continue;
-      w.setDig(c.x, c.z, w.digMark[col] + 1);
+      const want = Math.min(DIG_DEPTH, w.terrain.h[col] - SEA, w.digMark[col] + add);
+      if (want <= w.digMark[col]) continue;
+      w.setDig(c.x, c.z, want);
       n++;
     }
     return n;
@@ -1894,6 +2108,51 @@ export class Game {
     if (cast === 0) return direct;
     const r = RECIPES[BT.Bench]!.in;
     return { ...direct, iron: (direct.iron ?? 0) + cast * (r.iron ?? 0), brim: (direct.brim ?? 0) + cast * (r.brim ?? 0) };
+  }
+
+  /** A fingerprint of the whole state: two players' games that are still the same game give the same number. */
+  checksum(): number {
+    let h = 0x811c9dc5;
+    const mix = (v: number): void => {
+      h = Math.imul(h ^ (v | 0), 0x01000193);
+    };
+    const mixF = (v: number): void => {
+      CK_F[0] = v;
+      mix(CK_U[0]);
+      mix(CK_U[1]);
+    };
+    const w = this.world;
+    mixF(this.time);
+    mixF(this.clock);
+    mix(this.day * 2 + (this.night ? 1 : 0));
+    mix(this.rng.state);
+    mix(this.enemies * 64 + this.crew);
+    for (const k of ALL_RES) mix(this.res[k] * 1024 + this.camp[k]);
+    for (const u of this.units) {
+      mix(u.id);
+      mix(u.cell);
+      mixF(u.x);
+      mixF(u.y);
+      mixF(u.z);
+      mixF(u.hp);
+      mix((u.alive ? 1 : 0) + u.carryN * 2);
+    }
+    let acc = 0;
+    for (const b of w.blocks) if (b) acc = (acc + Math.imul(b.id, 31) + b.type * 7 + (b.built ? 3 : 1) + Math.round(b.hp) + b.stock * 13) | 0;
+    mix(acc);
+    mix(w.blocks.length);
+    mix(w.blueprints.size * 4096 + w.digSet.size);
+    mix(w.digCount);
+    mix(w.boreSet.size);
+    for (const p of w.loose.values()) mix(p.id * 64 + p.n);
+    mixF(w.beacon.hp);
+    for (const c of w.cairns) {
+      mix((c.lit ? 1 : 0) + (c.foe ? 2 : 0));
+      mixF(c.progress);
+    }
+    mix(this.phys.bodyCount);
+    mix(this.projs.length);
+    return h >>> 0;
   }
 
   hasBrazierNear(x: number, y: number, z: number): boolean {

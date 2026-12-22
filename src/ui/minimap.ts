@@ -19,6 +19,15 @@ export class Minimap {
   private slow = 0;
   private readonly ray = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
+  /** Where the other players point, each in their colour. */
+  pointers: { x: number; z: number; color: string }[] = [];
+  /** Places that were pointed out a moment ago. */
+  private readonly blips: { x: number; z: number; color: string; t: number }[] = [];
+
+  /** Flash a place that someone pointed out. */
+  blip(x: number, z: number, color: string): void {
+    this.blips.push({ x, z, color, t: this.t });
+  }
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly stage: Stage, private readonly rig: CameraRig, game: Game) {
     this.game = game;
@@ -142,7 +151,7 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
+      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Corner || b.type === BT.Pillar ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
       ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
     }
     ctx.fillStyle = 'rgba(140,200,255,0.75)';
@@ -153,7 +162,7 @@ export class Minimap {
     for (const id of w.devices) {
       const b = w.blocks[id]!;
       const lamp = b.type === BT.Ward || b.type === BT.Relay || b.type === BT.Spark || b.type === BT.Mend || b.type === BT.Kindler;
-      ctx.fillStyle = b.type === BT.Stairs ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot ? '#b98f5c' : '#f2b04a';
+      ctx.fillStyle = b.type === BT.Stairs || b.type === BT.Winder ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot ? '#b98f5c' : '#f2b04a';
       ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
     }
     // The beacon.
@@ -171,6 +180,15 @@ export class Minimap {
         ctx.arc(x, z, 4.2, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(255,196,96,${0.2 + 0.15 * pulse})`;
         ctx.fill();
+      } else if (c.foe) {
+        // A drowned light: a cold spot with a sick halo, warming as it is burnt clean.
+        ctx.fillStyle = c.progress > 0 ? `rgba(180,235,200,${0.6 + 0.4 * pulse})` : '#5fd6b4';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, z, 4.6, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(95,214,180,${0.35 + 0.3 * pulse})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
       } else {
         ctx.strokeStyle = c.progress > 0 ? `rgba(255,217,138,${0.5 + 0.5 * pulse})` : 'rgba(200,210,220,0.9)';
         ctx.lineWidth = 1.2;
@@ -206,6 +224,31 @@ export class Minimap {
         const s = u.kind === 'maw' ? 5 : u.kind === 'breaker' ? 3.4 : 2.6;
         ctx.fillRect(u.x * K - s / 2, u.z * K - s / 2, s, s);
       }
+    }
+    // Where the other players are pointing, and what was pointed out a moment ago.
+    for (const p of this.pointers) {
+      ctx.beginPath();
+      ctx.arc(p.x * K, p.z * K, 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(8,12,16,0.8)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+    for (let i = this.blips.length - 1; i >= 0; i--) {
+      const p = this.blips[i];
+      const age = (this.t - p.t) / 3;
+      if (age >= 1) {
+        this.blips.splice(i, 1);
+        continue;
+      }
+      ctx.beginPath();
+      ctx.arc(p.x * K, p.z * K, 3 + ((age * 3) % 1) * 9, 0, Math.PI * 2);
+      ctx.strokeStyle = p.color;
+      ctx.globalAlpha = 1 - age;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
     // What the camera sees.
     const y = this.rig.target.y;

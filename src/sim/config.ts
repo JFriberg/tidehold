@@ -83,6 +83,12 @@ export enum BT {
   Spark = 19,
   Mend = 20,
   Kindler = 21,
+  /** A stone block with one corner rounded off. */
+  Corner = 22,
+  /** A slender post: carries weight, but is walked past and shot past. */
+  Pillar = 23,
+  /** Stairs that turn a quarter as they climb. `dir` 0-3 is the way in, +4 = turns right (else left). */
+  Winder = 24,
 }
 
 export const F_SOLID_P = 1; // blocks the player's own units
@@ -90,8 +96,40 @@ export const F_SOLID_E = 2; // blocks enemies
 export const F_SUPPORT = 4; // units can stand on top, blocks can rest on top
 export const F_STRUCT = 8; // takes part in structural integrity, blocks line of sight
 export const F_DEVICE = 16; // needs a support directly below, supports nothing
-export const F_STAIR = 32; // a flight of steps: walked through from end to end. Its direction is in the two bits above.
-export const STAIR_SHIFT = 6;
+export const F_STAIR = 32; // a flight of steps: walked through from end to end. Which way it is walked is in the four bits above.
+export const STAIR_SHIFT = 6; // two bits: the way one walks in at the foot
+export const STAIR_OUT_SHIFT = 8; // two bits: the way one walks out at the top (the same, unless the flight turns)
+export const F_THIN = 1024; // slender: carries weight, but arrows and sight pass it
+
+/**
+ * How a cell's stairs are walked, in one number: the way in at the foot in the low two bits, the way
+ * out at the top in the next two (indices into DIR4X / DIR4Z). -1 = no stairs.
+ */
+export const stairIn = (code: number): number => code & 3;
+export const stairOut = (code: number): number => (code >> 2) & 3;
+export const stairCode = (dirIn: number, dirOut: number): number => (dirIn & 3) | ((dirOut & 3) << 2);
+/** The stair code of a corner flight laid with this `dir` (0-3 the way in, +4 = it turns right). */
+export const winderCode = (dir: number): number => stairCode(dir & 3, (dir & 4 ? (dir & 3) + 1 : (dir & 3) + 3) & 3);
+
+/** How far up its stairs a point in a cell is: 0 at the foot, 1 at the top. (dx, dz) is measured from the middle of the cell. */
+export function stairLift(code: number, dx: number, dz: number): number {
+  if (code < 0) return 0;
+  const i = code & 3, o = (code >> 2) & 3;
+  const a = dx * DIR4X[i] + dz * DIR4Z[i];
+  let t: number;
+  if (o === i) t = 0.5 + a;
+  else {
+    // Corner stairs fan round the inner corner, where the way in and the way out meet: the height
+    // follows how far round that corner one has come (a ratio, not an angle: the same on every machine),
+    // eased at both ends so that the climb is about as even as on a straight flight.
+    const u = 0.5 - (dx * DIR4X[o] + dz * DIR4Z[o]);
+    const v = a + 0.5;
+    t = u + v > 1e-6 ? v / (u + v) : 0.5;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    t = t * t * (3 - 2 * t);
+  }
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
 
 export interface BlockDef {
   type: BT;
@@ -126,6 +164,21 @@ export const BLOCKS: Record<number, BlockDef> = {
     type: BT.Wood, key: 'wood', name: 'Timber block',
     desc: 'Framed in planks. Weaker than stone, but reaches 3 cells out - good for floors and walkways.',
     cost: { wood: 1 }, hp: 100, flags: STRUCT, span: 3, density: 0.7, breakCost: 6, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Corner]: {
+    type: BT.Corner, key: 'corner', name: 'Rounded stone',
+    desc: 'A stone block with one corner rounded off, for the corners of towers and the ends of walls. As strong as any other stone. R / F turn it.',
+    cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.Pillar]: {
+    type: BT.Pillar, key: 'pillar', name: 'Pillar',
+    desc: 'A slender stone post. It carries what is built on it, but the crew walks past it and arrows fly between: stand a floor or a wall-walk on a row of them. Raiders walk past it too.',
+    cost: { stone: 1 }, hp: 200, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 1, density: 2.4, breakCost: 0, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.Winder]: {
+    type: BT.Winder, key: 'winder', name: 'Corner stairs',
+    desc: 'A flight that turns a quarter as it climbs, so that stairs can wind up round a tower. R turns it, F swaps the hand it turns to. Like all stairs it needs something under it.',
+    cost: { stone: 1 }, hp: 160, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: false, buildTime: 0.3,
   },
   [BT.Stairs]: {
     type: BT.Stairs, key: 'stairs', name: 'Stone stairs',
@@ -224,9 +277,9 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
 };
 
-/** The build toolbar, left to right. The first ten have the keys 1-9 and 0. */
+/** The build toolbar, left to right, group by group. Within the open group the pieces have the keys 1-9. */
 export const BUILD_ORDER: BT[] = [
-  BT.Stone, BT.Wood, BT.Stairs, BT.Gate, BT.Span,
+  BT.Stone, BT.Wood, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Gate, BT.Span,
   BT.Depot, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench,
   BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier,
   BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler,
@@ -316,7 +369,7 @@ export const DIG_TIME: Record<number, number> = {
 export const DUG_RES: Record<number, ResKind> = {
   [M_SAND]: 'earth', [M_GRASS]: 'earth', [M_DIRT]: 'earth', [M_SEABED]: 'earth', [M_ROCK]: 'stone', [M_ORE]: 'ore', [M_BRIM]: 'brim',
 };
-/** How deep one column may be marked for digging at a time. */
+/** How deep one column may be marked for digging at a time (the dig tool marks 1 to this many levels at a stroke). */
 export const DIG_DEPTH = 8;
 /** How far the ground may be raised above where it lay when the island was new. */
 export const FILL_RISE = 4;
@@ -349,11 +402,19 @@ export const MEND = { range: 5, hps: 3, tick: 0.5 };
 export const KINDLE = { range: 3, time: 55 };
 /** What a lit cairn is worth: islanders guided ashore each dawn. */
 export const CAIRN_ARRIVALS = 1;
+/**
+ * A drowned light: a cairn the sea has taken. Each one sends `share` of every raid ashore. Within `gloom`
+ * cells of it sea-things stand the daylight. It takes `slow` times as long to kindle as a cold cairn, and
+ * while it is being kindled it calls `call` wardens out of the water every `every` seconds (at most `max` alive).
+ */
+export const DROWNED = { share: 0.2, gloom: 8, slow: 2, every: 18, call: 2, max: 7 };
 
 // ---- stores ------------------------------------------------------------------------------------------
 /** The camp at the beacon holds this much of every material; a stockpile pallet holds this much of one. */
 export const CAMP_CAP = 50;
 export const PILE_CAP = 20;
+/** Goods with no store to go to lie loose on the ground, this much of one material to a cell, until they are carried in. */
+export const LOOSE_CAP = 12;
 
 // ---- tunnels -----------------------------------------------------------------------------------------
 /** How long one drag of the tunnel tool may be, and how much rock must stay overhead for it to be a tunnel and not a cutting. */

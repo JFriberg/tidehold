@@ -5,8 +5,8 @@ import { PK_ARROW, PK_BOLT, PK_SPARK } from '../sim/game';
 import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_TREE } from '../sim/physics';
 import { hash2 } from '../sim/rng';
 import type { Cairn, Ev } from '../sim/world';
-import { gateFrame, gateLeaf, planBlock, planStairs, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock } from '../art/build';
-import { GOODS, fillLevel, goods } from '../art/goods';
+import { cornerBlock, gateFrame, gateLeaf, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { GOODS, fillLevel, goods, looseGoods, looseLevel, pileKerb } from '../art/goods';
 import { artMaterial, modelMaterial } from '../art/kit';
 import { beaconObject, cairnObject, deviceObject } from '../art/machines';
 import { arrow, brimCrystals, flaxPlant, oreLumps, oreRock, pebbles, pine, rock, rowan, shotStone, sparkMote, tarBall, tuft, vent } from '../art/nature';
@@ -55,6 +55,8 @@ export class Pool {
 
   end(): void {
     this.mesh.count = this.n;
+    // Nothing in it: nothing to draw, and no draw call spent on it.
+    this.mesh.visible = this.n > 0;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
@@ -78,7 +80,11 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
 /** What a loose block is drawn as once it has come down: built of stone, or of timber. */
-const STONE_BUILT = new Set<number>([BT.Stone, BT.Stairs, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+const STONE_BUILT = new Set<number>([BT.Stone, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+/** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
+const KERB: Record<ResKind, number> = {
+  logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, earth: 0x86694b,
+};
 /** Lamps with no front: each is turned a little, so a row of them is not a row of copies. */
 const TURNED = new Set<number>([BT.Keg, BT.Spikes, BT.Brazier, BT.Ward, BT.Relay, BT.Spark, BT.Mend, BT.Kindler]);
 /** Workshops and pallets: turned by quarters, so they still sit square in their cell. */
@@ -95,6 +101,12 @@ export interface GhostCell {
   ok: boolean;
   /** Set when the cell is a flight of stairs: the way it climbs (index into DIR4X / DIR4Z). */
   stair?: number;
+  /** Set when the cell is a corner stair: the way in, +4 when it turns to the right. */
+  winder?: number;
+  /** Set when the cell is a rounded stone: which corner is the round one. */
+  corner?: number;
+  /** Set when the cell is a pillar. */
+  thin?: boolean;
 }
 
 /** A lamp the night shows: a brazier, a ward, a furnace at work. */
@@ -141,8 +153,23 @@ export class WorldView {
   private readonly leafLow: Pool;
   private readonly leafHigh: Pool;
   private readonly stairs: Pool[];
+  /** Rounded stone: whole, broken. */
+  private readonly corners: Pool[];
+  /** Pillar pieces: alone, foot, middle, head; then the same four cracked. */
+  private readonly pillars: Pool[];
+  /** Corner stairs: right-hand, left-hand; then the same two damaged. */
+  private readonly winders: Pool[];
   private readonly bpPool: Pool;
   private readonly bpStairs: Pool;
+  private readonly bpCorner: Pool;
+  private readonly bpPillar: Pool;
+  private readonly bpWinder: Pool[];
+  private readonly ghostCorner: Pool;
+  private readonly ghostPillar: Pool;
+  private readonly ghostWinder: Pool[];
+  private readonly kerbs: Pool;
+  private readonly looseHeaps = new Map<string, Pool>();
+  private looseDirty = true;
   private readonly devices = new Map<number, THREE.Group>();
   private readonly trees: Pool[];
   private readonly fallen: Pool[];
@@ -170,7 +197,7 @@ export class WorldView {
   private storesDirty = true;
   private storeCheck = 0;
   private storeSig = '';
-  private readonly cairns: { cairn: Cairn; cold: THREE.Object3D; light: THREE.Mesh; beams: THREE.Mesh }[] = [];
+  private readonly cairns: { cairn: Cairn; cold: THREE.Object3D; light: THREE.Mesh; beams: THREE.Mesh; growth: THREE.Object3D; coldfire: THREE.Object3D; gloom: THREE.Mesh }[] = [];
   private readonly reach = new THREE.LineSegments(
     new THREE.BufferGeometry(),
     new THREE.LineBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.85, depthTest: false, fog: false }),
@@ -213,6 +240,10 @@ export class WorldView {
     this.stone = [stoneBlock(0), stoneBlock(1), stoneBlock(2), stoneBroken(1), stoneBroken(2)].map((geo, i) => new Pool(geo, art, i < 3 ? 512 : 64, g));
     this.timber = [timberBlock(0), timberBlock(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
     this.stairs = [stairsBlock(0), stairsBlock(1)].map((geo, i) => new Pool(geo, art, i ? 16 : 64, g));
+    this.corners = [cornerBlock(0), cornerBlock(1)].map((geo) => new Pool(geo, art, 32, g));
+    this.pillars = [0, 1, 2, 3, 0, 1, 2, 3].map((piece, i) => new Pool(pillarBlock(piece, i < 4 ? 0 : 1), art, i < 4 ? 32 : 8, g));
+    this.winders = [winderBlock(1, 0), winderBlock(-1, 0), winderBlock(1, 1), winderBlock(-1, 1)].map((geo) => new Pool(geo, art, 16, g));
+    this.kerbs = new Pool(pileKerb(), art, 32, g);
     this.spans = [spanBlock(0), spanBlock(1)].map((geo, i) => new Pool(geo, art, i ? 8 : 32, g));
     this.rails = new Pool(spanRail(), art, 64, g);
     this.gateLow = new Pool(gateFrame(false), art, 8, g);
@@ -226,6 +257,11 @@ export class WorldView {
     const planFlight = planStairs();
     this.bpStairs = new Pool(planFlight, bpMat, 32, g, false);
     this.bpStairs.mesh.renderOrder = 6;
+    const planRound = planCorner(), planPost = planPillar(), planTurn = [planWinder(1), planWinder(-1)];
+    this.bpCorner = new Pool(planRound, bpMat, 16, g, false);
+    this.bpPillar = new Pool(planPost, bpMat, 16, g, false);
+    this.bpWinder = planTurn.map((geo) => new Pool(geo, bpMat, 8, g, false));
+    for (const pool of [this.bpCorner, this.bpPillar, ...this.bpWinder]) pool.mesh.renderOrder = 6;
     const treeGeo = [pine(0), pine(1), rowan()];
     this.trees = treeGeo.map((geo) => new Pool(geo, windy, 256, g));
     this.fallen = treeGeo.map((geo) => new Pool(geo, art, 8, g));
@@ -265,6 +301,10 @@ export class WorldView {
     this.ghost.mesh.renderOrder = 7;
     this.ghostStairs = new Pool(planFlight, ghostMat, 64, g, false);
     this.ghostStairs.mesh.renderOrder = 7;
+    this.ghostCorner = new Pool(planRound, ghostMat, 32, g, false);
+    this.ghostPillar = new Pool(planPost, ghostMat, 32, g, false);
+    this.ghostWinder = planTurn.map((geo) => new Pool(geo, ghostMat, 4, g, false));
+    for (const pool of [this.ghostCorner, this.ghostPillar, ...this.ghostWinder]) pool.mesh.renderOrder = 7;
 
     this.beacon = beaconObject();
     const b = game.world.beacon;
@@ -293,6 +333,9 @@ export class WorldView {
         cold: o.getObjectByName('cold')!,
         light: o.getObjectByName('light') as THREE.Mesh,
         beams: o.getObjectByName('beams') as THREE.Mesh,
+        growth: o.getObjectByName('growth')!,
+        coldfire: o.getObjectByName('coldfire')!,
+        gloom: o.getObjectByName('gloom') as THREE.Mesh,
       });
     }
     // Where the light reaches: a ring round every source, shown while a lamp is being placed.
@@ -311,6 +354,33 @@ export class WorldView {
     return pool;
   }
 
+  /** Goods lying loose on the ground: one small heap for each, as it fell. */
+  private rebuildLoose(): void {
+    const w = this.game.world;
+    const m = this.m;
+    const used = new Set<Pool>();
+    for (const h of w.loose.values()) {
+      const key = `${h.kind}${looseLevel(h.n)}`;
+      let pool = this.looseHeaps.get(key);
+      if (!pool) {
+        pool = new Pool(looseGoods(h.kind, looseLevel(h.n)), this.heapMat, 8, this.group);
+        this.looseHeaps.set(key, pool);
+      }
+      if (!used.has(pool)) {
+        used.add(pool);
+        pool.begin();
+      }
+      // Two kinds may share a cell: each lies a little to its own side of it.
+      const off = h.seed * Math.PI * 2;
+      m.compose(this.p.set(h.x + 0.5 + Math.cos(off) * 0.12, h.y, h.z + 0.5 + Math.sin(off) * 0.12), this.q.setFromAxisAngle(Y_AXIS, h.seed * 6.283), this.s.set(1, 1, 1));
+      pool.push(m, WHITE);
+    }
+    for (const pool of this.looseHeaps.values()) {
+      if (!used.has(pool)) pool.begin();
+      pool.end();
+    }
+  }
+
   /** What lies in the stores: a heap on every stockpile that holds something, and the camp's heaps round the beacon. */
   private rebuildStores(): void {
     const game = this.game;
@@ -327,6 +397,17 @@ export class WorldView {
       pool.push(m, WHITE);
     };
     let sig = '';
+    // A painted kerb round every stockpile that is kept for one material, built or still planned.
+    this.kerbs.begin();
+    for (const b of w.blocks) {
+      if (!b || b.type !== BT.Depot || !b.want) continue;
+      m.makeTranslation(b.x + 0.5, b.y, b.z + 0.5);
+      this.c.setHex(KERB[b.want]);
+      if (!b.built) this.c.lerp(PLAN_BLUE, 0.35);
+      this.kerbs.push(m, this.c);
+      sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
+    }
+    this.kerbs.end();
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
@@ -361,6 +442,7 @@ export class WorldView {
     const game = this.game;
     const w = game.world;
     let sig = '';
+    for (const b of w.blocks) if (b && b.type === BT.Depot && b.want) sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
     for (const id of w.depots) {
       const b = w.blocks[id];
       if (!b || b.stock <= 0 || !b.store) continue;
@@ -411,7 +493,7 @@ export class WorldView {
   private addDevice(id: number): void {
     const b = this.game.world.blocks[id];
     // Stairs are many and alike: they are drawn with the blocks, not one object each.
-    if (!b || this.devices.has(id) || b.type === BT.Stairs) return;
+    if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.Winder) return;
     const o = deviceObject(b.type);
     o.position.set(b.x + 0.5, b.y, b.z + 0.5);
     if (TURNED.has(b.type)) o.rotation.y = b.seed * Math.PI * 2;
@@ -454,6 +536,9 @@ export class WorldView {
       case 'pile':
         this.storesDirty = true;
         break;
+      case 'loose':
+        this.looseDirty = true;
+        break;
       case 'cairnLit':
         this.flash(ev.x!, ev.y!, ev.z!, 0xffe2a0, 60, 1.6);
         break;
@@ -487,14 +572,18 @@ export class WorldView {
     (this.ghost.mesh.material as THREE.Material).depthTest = !xray;
     const pool = this.ghost;
     const flights = this.ghostStairs;
+    const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder];
     pool.begin();
-    flights.begin();
+    for (const sp of shaped) sp.begin();
     const m = this.m;
     for (const cell of cells) {
       const c = this.c.setHex(cell.ok ? okColor : badColor);
-      if (cell.stair !== undefined) {
-        m.compose(this.p.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), this.q.setFromAxisAngle(Y_AXIS, -cell.stair * QUARTER), this.s.set(1.02, 1.02, 1.02));
-        flights.push(m, c);
+      // A piece with a shape of its own is shown as that shape, turned the way it will stand.
+      const turn = cell.stair ?? (cell.winder !== undefined ? cell.winder & 3 : cell.corner);
+      if (turn !== undefined || cell.thin) {
+        m.compose(this.p.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5), this.q.setFromAxisAngle(Y_AXIS, -(turn ?? 0) * QUARTER), this.s.set(1.02, 1.02, 1.02));
+        const shape = cell.stair !== undefined ? flights : cell.winder !== undefined ? this.ghostWinder[cell.winder & 4 ? 0 : 1] : cell.corner !== undefined ? this.ghostCorner : this.ghostPillar;
+        shape.push(m, c);
       } else {
         m.makeScale(1.02, 1.02, 1.02);
         m.setPosition(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
@@ -502,7 +591,7 @@ export class WorldView {
       }
     }
     pool.end();
-    flights.end();
+    for (const sp of shaped) sp.end();
   }
 
   private rebuildBlocks(): void {
@@ -512,7 +601,7 @@ export class WorldView {
     const q = this.q;
     const p = this.p;
     const s = this.s;
-    const pools = [...this.stone, ...this.timber, ...this.stairs, ...this.spans, this.rails, this.gateLow, this.gateHigh];
+    const pools = [...this.stone, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateLow, this.gateHigh];
     for (const pool of pools) pool.begin();
     this.gates.length = 0;
     const t = w.terrain;
@@ -530,6 +619,17 @@ export class WorldView {
         const pool = health > 0.66 ? this.stone[Math.floor(b.seed * 31) % 3] : health > 0.33 ? this.stone[3] : this.stone[4];
         m.compose(p, q.setFromAxisAngle(Y_AXIS, turns * QUARTER), s);
         pool.push(m, c);
+      } else if (b.type === BT.Corner) {
+        // The round side is modelled towards +x +z; `dir` says which corner it is turned to.
+        m.compose(p, q.setFromAxisAngle(Y_AXIS, -b.dir * QUARTER), s);
+        this.corners[health > 0.5 ? 0 : 1].push(m, c);
+      } else if (b.type === BT.Pillar) {
+        // One column from foot to head: each cell shows the piece its place in the pillar calls for.
+        const under = w.blockAt(b.x, b.y - 1, b.z)?.type === BT.Pillar;
+        const over = w.blockAt(b.x, b.y + 1, b.z)?.type === BT.Pillar;
+        const piece = under ? (over ? 2 : 3) : over ? 1 : 0;
+        m.compose(p, q.setFromAxisAngle(Y_AXIS, 0), s);
+        this.pillars[piece + (health > 0.5 ? 0 : 4)].push(m, c);
       } else if (b.type === BT.Wood) {
         m.compose(p, q.setFromAxisAngle(Y_AXIS, (turns & 1) * Math.PI), s);
         this.timber[health > 0.5 ? 0 : 1].push(m, c);
@@ -565,26 +665,31 @@ export class WorldView {
     // Flights of stairs: a device as far as the rules go, drawn like a block. The model climbs towards +x.
     for (const id of w.devices) {
       const b = w.blocks[id]!;
-      if (b.type !== BT.Stairs) continue;
+      if (b.type !== BT.Stairs && b.type !== BT.Winder) continue;
       const health = Math.max(0, b.hp / b.maxHp);
       const tone = (0.94 + b.seed * 0.12) * (0.8 + 0.2 * health);
       c.setRGB(tone, tone, tone);
       if (b.demolish) c.setRGB(c.r * 0.6 + 0.5, c.g * 0.45, c.b * 0.4);
-      m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -b.dir * QUARTER), s.set(1, 1, 1));
-      this.stairs[health > 0.5 ? 0 : 1].push(m, c);
+      // Both models are entered at the -x edge; a corner stair's `dir` also says which hand it turns to.
+      m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s.set(1, 1, 1));
+      if (b.type === BT.Stairs) this.stairs[health > 0.5 ? 0 : 1].push(m, c);
+      else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
+    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder];
     this.bpPool.begin();
-    this.bpStairs.begin();
+    for (const pool of bpShaped) pool.begin();
     const now = this.game.time;
     for (const id of w.blueprints) {
       const b = w.blocks[id]!;
       const bad = b.badUntil > now;
-      if (b.type === BT.Stairs) {
-        m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -b.dir * QUARTER), s.set(0.95, 0.95, 0.95));
+      if (b.type === BT.Stairs || b.type === BT.Winder || b.type === BT.Corner || b.type === BT.Pillar) {
+        const turn = b.type === BT.Pillar ? 0 : b.dir & 3;
+        m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -turn * QUARTER), s.set(0.95, 0.95, 0.95));
         if (bad) c.setRGB(1.0, 0.42, 0.34);
         else c.copy(PAL.stone).lerp(PLAN_BLUE, 0.5);
-        this.bpStairs.push(m, c);
+        const pool = b.type === BT.Stairs ? this.bpStairs : b.type === BT.Corner ? this.bpCorner : b.type === BT.Pillar ? this.bpPillar : this.bpWinder[b.dir & 4 ? 0 : 1];
+        pool.push(m, c);
         continue;
       }
       // Earth to be tipped in fills its cell, like a block; a device is smaller than its cell.
@@ -597,7 +702,7 @@ export class WorldView {
       this.bpPool.push(m, c);
     }
     this.bpPool.end();
-    this.bpStairs.end();
+    for (const pool of bpShaped) pool.end();
   }
 
   /** Gate doors swing open while one of the crew is close, and shut behind them. */
@@ -766,6 +871,10 @@ export class WorldView {
       this.storesDirty = false;
       this.rebuildStores();
     }
+    if (this.looseDirty) {
+      this.looseDirty = false;
+      this.rebuildLoose();
+    }
     if (this.turfVersion !== w.terrain.version) {
       this.turfVersion = w.terrain.version;
       this.rebuildTurf();
@@ -931,12 +1040,21 @@ export class WorldView {
       const waking = !cn.lit && game.time - cn.kindled < 1.5;
       const blink = waking && Math.sin(time * (5 + cn.progress * 22)) > 0.2 - cn.progress * 0.8;
       const shown = cn.lit || blink;
-      cv.cold.visible = !shown;
+      // A drowned light keeps its shell and its cold fire until it burns clean; the fire gives way as the kindling takes.
+      cv.cold.visible = !shown && !cn.foe;
+      cv.growth.visible = cn.foe;
+      cv.coldfire.visible = cn.foe && !shown;
       cv.light.visible = shown;
       const pulse = 0.94 + 0.06 * Math.sin(time * 2.3 + cn.id * 1.7);
       (cv.light.material as THREE.MeshStandardMaterial).emissiveIntensity = cn.lit ? (1.3 + 1.4 * game.darkness) * pulse : 0.5 + cn.progress * 1.2;
       cv.beams.visible = cn.lit && game.darkness > 0.02;
       (cv.beams.material as THREE.MeshBasicMaterial).opacity = 0.2 * game.darkness * pulse;
+      cv.gloom.visible = cn.foe;
+      if (cn.foe) {
+        const slow = 0.8 + 0.2 * Math.sin(time * 1.1 + cn.id * 2.3);
+        (cv.gloom.material as THREE.MeshBasicMaterial).opacity = (0.07 + 0.2 * game.darkness) * slow * (1 - 0.7 * cn.progress);
+        cv.coldfire.scale.setScalar(0.94 + 0.08 * Math.sin(time * 3.1 + cn.id));
+      }
     }
 
     // Lights: the beacon, the nearest braziers, blast flashes.
@@ -994,6 +1112,7 @@ export class WorldView {
     }
     for (const cv of this.cairns) {
       const cn = cv.cairn;
+      if (cn.foe) lamps.push({ d: (cn.x - focus.x) ** 2 + (cn.z - focus.z) ** 2, x: cn.x + 0.5, y: cn.y + 1.5, z: cn.z + 0.5, color: 0x66eaff, power: (3 + 9 * dark) * (1 - 0.6 * cn.progress) });
       if (!cn.lit) continue;
       lamps.push({ d: (cn.x - focus.x) ** 2 + (cn.z - focus.z) ** 2, x: cn.x + 0.5, y: cn.y + 1.5, z: cn.z + 0.5, color: 0xffb45a, power: 4 + 12 * dark });
     }

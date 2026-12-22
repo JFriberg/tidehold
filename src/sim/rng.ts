@@ -5,6 +5,10 @@ export class RNG {
   constructor(seed: number) {
     this.s = (seed >>> 0) || 0x9e3779b9;
   }
+  /** Where the stream stands (for comparing two games). */
+  get state(): number {
+    return this.s | 0;
+  }
   /** Uniform in [0, 1). */
   next(): number {
     let t = (this.s += 0x6d2b79f5);

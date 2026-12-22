@@ -3,7 +3,8 @@ import type { Game } from '../sim/game';
 import type { Ev } from '../sim/world';
 import type { Unit } from '../sim/units';
 import { TRADE as ROLE_COLOR } from '../art/palette';
-import { BUILD_KEYS, type Controls, type Tool } from './controls';
+import type { CmdResult, Command } from '../sim/commands';
+import { BUILD_KEYS, PILE_KINDS, type Controls, type Tool } from './controls';
 
 export interface HudHost {
   setSpeed(s: number): void;
@@ -11,6 +12,17 @@ export interface HudHost {
   openMenu(): void;
   toggleBell(): void;
   sfx(name: 'click' | 'error'): void;
+  /** Give an order (see ControlHost.issue). */
+  issue(cmd: Command, done?: (r: CmdResult) => void): void;
+  /** Say something to the other players. */
+  say(text: string): void;
+}
+
+/** Someone sharing the hold, as the HUD lists them. */
+export interface HudPlayer {
+  id: number;
+  name: string;
+  color: string;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -33,18 +45,20 @@ const ROLE_TIP: Record<Role, string> = {
 };
 const TOOL_ICON: Record<number, string> = {
   [BT.Stone]: 'i-b-stone', [BT.Wood]: 'i-b-wood', [BT.Stairs]: 'i-b-stairs', [BT.Gate]: 'i-b-gate', [BT.Depot]: 'i-b-depot',
+  [BT.Corner]: 'i-b-corner', [BT.Pillar]: 'i-b-pillar', [BT.Winder]: 'i-b-winder',
   [BT.Sawhorse]: 'i-b-sawhorse', [BT.Loom]: 'i-b-loom', [BT.Furnace]: 'i-b-furnace', [BT.Ballista]: 'i-b-ballista',
   [BT.Catapult]: 'i-b-catapult', [BT.Keg]: 'i-b-keg', [BT.Spikes]: 'i-b-spikes', [BT.Brazier]: 'i-b-brazier', [BT.Ward]: 'i-b-ward',
   [BT.Span]: 'i-b-span', [BT.Bench]: 'i-b-bench', [BT.Relay]: 'i-b-relay', [BT.Spark]: 'i-b-spark', [BT.Mend]: 'i-b-mend', [BT.Kindler]: 'i-b-kindler',
 };
 const TOOL_LABEL: Record<number, string> = {
   [BT.Stone]: 'Stone', [BT.Wood]: 'Timber', [BT.Stairs]: 'Stairs', [BT.Gate]: 'Gate', [BT.Depot]: 'Stockpile',
+  [BT.Corner]: 'Rounded', [BT.Pillar]: 'Pillar', [BT.Winder]: 'Winder',
   [BT.Sawhorse]: 'Sawhorse', [BT.Loom]: 'Loom', [BT.Furnace]: 'Furnace', [BT.Ballista]: 'Ballista',
   [BT.Catapult]: 'Catapult', [BT.Keg]: 'Keg', [BT.Spikes]: 'Spikes', [BT.Brazier]: 'Brazier', [BT.Ward]: 'Sear',
   [BT.Span]: 'Bridge', [BT.Bench]: 'Bench', [BT.Relay]: 'Relay', [BT.Spark]: 'Spark', [BT.Mend]: 'Mend', [BT.Kindler]: 'Kindle',
 };
 const GROUP_TIP = [
-  'Masonry|Stone and timber blocks, stairs, gates and bridge spans: what a castle is made of.',
+  'Masonry|Stone and timber blocks, rounded corners, pillars, straight and corner stairs, gates and bridge spans: what a castle is made of.',
   'Works|Stockpiles to keep materials in, and the workshops that turn what the crew gathers into what you build with.',
   'War|Machines and traps that fight for you.',
   'Wards|Lamps lit from the beacon. Relay lamps carry its light outwards; wards work only where light reaches.',
@@ -138,16 +152,10 @@ export class Hud {
       const plus = row.querySelector<HTMLButtonElement>('.plus');
       const minus = row.querySelector<HTMLButtonElement>('.minus');
       plus?.addEventListener('click', (e) => {
-        const n = e.shiftKey ? 5 : 1;
-        let ok = false;
-        for (let i = 0; i < n; i++) ok = this.game.adjustRole(role, 1) || ok;
-        this.host.sfx(ok ? 'click' : 'error');
+        this.host.issue({ k: 'role', role, delta: e.shiftKey ? 5 : 1 }, (r) => this.host.sfx(r.n ? 'click' : 'error'));
       });
       minus?.addEventListener('click', (e) => {
-        const n = e.shiftKey ? 5 : 1;
-        let ok = false;
-        for (let i = 0; i < n; i++) ok = this.game.adjustRole(role, -1) || ok;
-        this.host.sfx(ok ? 'click' : 'error');
+        this.host.issue({ k: 'role', role, delta: e.shiftKey ? -5 : -1 }, (r) => this.host.sfx(r.n ? 'click' : 'error'));
       });
       // Clicking a trade's name selects everyone in it.
       row.querySelector('.name')!.addEventListener('click', () => {
@@ -258,21 +266,43 @@ export class Hud {
     $('btn-menu').addEventListener('click', () => this.host.openMenu());
     $('btn-bell').addEventListener('click', () => this.host.toggleBell());
     $<HTMLInputElement>('chk-shelter').addEventListener('change', (e) => {
-      this.game.autoShelter = (e.target as HTMLInputElement).checked;
+      this.host.issue({ k: 'opt', shelter: (e.target as HTMLInputElement).checked });
     });
     $<HTMLInputElement>('chk-rebuild').addEventListener('change', (e) => {
-      this.game.autoRebuild = (e.target as HTMLInputElement).checked;
+      this.host.issue({ k: 'opt', rebuild: (e.target as HTMLInputElement).checked });
     });
+    // The line for writing to the other players.
+    const say = $<HTMLInputElement>('chat-say');
+    say.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        const text = say.value.trim();
+        if (text) this.host.say(text);
+        say.value = '';
+        this.closeChat();
+      } else if (e.key === 'Escape') this.closeChat();
+    });
+    say.addEventListener('blur', () => this.closeChat());
+    // The ring of materials closes on a click anywhere else.
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (this.pileIds.length && !(e.target as HTMLElement).closest('#pilemenu')) this.closePileMenu();
+      },
+      true,
+    );
     // Tooltips for anything with a data-tip: "Title|text|cost" or just text.
     const hud = $('hud');
     hud.addEventListener('pointerover', (e) => {
       const el = (e.target as HTMLElement).closest<HTMLElement>('[data-tip]');
       if (!el) return;
       const parts = (el.dataset.tip ?? '').split('|');
+      // A line that changes as the game goes (how much of a material lies loose) comes last.
+      const more = el.dataset.more ? `<div class="c">${esc(el.dataset.more)}</div>` : '';
       this.tip.innerHTML =
-        parts.length === 1
+        (parts.length === 1
           ? `<div class="d">${esc(parts[0])}</div>`
-          : `<div class="t">${esc(parts[0])}</div><div class="d">${esc(parts[1])}</div>${parts[2] ? `<div class="c">${esc(parts[2])}</div>` : ''}`;
+          : `<div class="t">${esc(parts[0])}</div><div class="d">${esc(parts[1])}</div>${parts[2] ? `<div class="c">${esc(parts[2])}</div>` : ''}`) + more;
       this.tip.classList.remove('hidden');
       const r = el.getBoundingClientRect();
       const host = hud.getBoundingClientRect();
@@ -346,6 +376,103 @@ export class Hud {
     if (ev.t === 'note' && ev.s) this.note(ev.s, ev.kind ?? 'info');
   }
 
+  // ---- the ring of materials ----------------------------------------------------------------
+
+  private pileIds: number[] = [];
+
+  /** Open the ring for choosing what these stockpiles are kept for, at a point on screen. */
+  pileMenu(ids: number[], x: number, y: number): void {
+    const el = $('pilemenu');
+    const frame = $('hud').getBoundingClientRect();
+    const px = Math.max(96, Math.min(frame.width - 96, x - frame.left));
+    const py = Math.max(96, Math.min(frame.height - 124, y - frame.top));
+    el.style.left = `${Math.round(px)}px`;
+    el.style.top = `${Math.round(py)}px`;
+    const now = this.game.world.blocks[ids[0]]?.want ?? null;
+    const which = ids.length > 1 ? `These ${ids.length} stockpiles` : 'This stockpile';
+    const kinds = PILE_KINDS.filter((k): k is ResKind => k !== null);
+    let html = '<div class="hoop"></div>';
+    kinds.forEach((k, i) => {
+      const a = (i / kinds.length) * Math.PI * 2 - Math.PI / 2;
+      html += `<button data-kind="${k}"${now === k ? ' class="on"' : ''} style="left:${(Math.cos(a) * 62).toFixed(1)}px;top:${(Math.sin(a) * 62).toFixed(1)}px" aria-label="${RES_NAME[k]}"><svg><use href="#i-${k}" /></svg></button>`;
+    });
+    html += `<button data-kind=""${now === null ? ' class="on"' : ''} style="left:0;top:0" aria-label="anything"><svg><use href="#i-any" /></svg></button>`;
+    const rest = `${which}: ${now ? `kept for ${RES_NAME[now]}` : 'takes whatever is brought first'}`;
+    html += `<div class="what">${esc(rest)}</div>`;
+    el.innerHTML = html;
+    const what = el.querySelector<HTMLElement>('.what')!;
+    for (const b of el.querySelectorAll<HTMLButtonElement>('button')) {
+      const kind = (b.dataset.kind || null) as ResKind | null;
+      b.addEventListener('pointerenter', () => {
+        what.textContent = kind ? `Keep for ${RES_NAME[kind]}` : 'Take whatever is brought first';
+      });
+      b.addEventListener('pointerleave', () => {
+        what.textContent = rest;
+      });
+      b.addEventListener('click', () => {
+        this.host.issue({ k: 'pile', ids, kind });
+        this.host.sfx('click');
+        this.closePileMenu();
+      });
+    }
+    this.pileIds = ids;
+    el.classList.remove('hidden');
+  }
+
+  /** Close the ring. Returns whether it was open. */
+  closePileMenu(): boolean {
+    if (!this.pileIds.length) return false;
+    this.pileIds = [];
+    $('pilemenu').classList.add('hidden');
+    return true;
+  }
+
+  // ---- other players ------------------------------------------------------------------------
+
+  /** Who shares the hold (an empty list in a game of one hides the panel). */
+  setPlayers(players: readonly HudPlayer[], you: number): void {
+    const el = $('players');
+    el.classList.toggle('hidden', players.length === 0);
+    el.innerHTML = players.map((p) => `<span class="pchip" style="--c:${p.color}"><i></i>${esc(p.name)}${p.id === you ? '<em>you</em>' : ''}</span>`).join('');
+  }
+
+  /** A line someone wrote, in the feed, under their name and colour. */
+  chat(name: string, color: string, text: string): void {
+    const el = document.createElement('div');
+    el.className = 'note';
+    el.innerHTML = `<b style="color:${color}">${esc(name)}</b> ${esc(text)}`;
+    this.notes.appendChild(el);
+    const most = window.innerWidth <= 900 ? 3 : 5;
+    while (this.notes.children.length > most) this.notes.firstElementChild!.remove();
+    window.setTimeout(() => {
+      el.classList.add('out');
+      window.setTimeout(() => el.remove(), 450);
+    }, 9000 + text.length * 60);
+  }
+
+  openChat(): void {
+    $('chatbar').classList.remove('hidden');
+    $<HTMLInputElement>('chat-say').focus();
+  }
+
+  closeChat(): void {
+    const bar = $('chatbar');
+    if (bar.classList.contains('hidden')) return;
+    bar.classList.add('hidden');
+    $<HTMLInputElement>('chat-say').blur();
+  }
+
+  /** While a shared game is run forward to where the others are: how far along (0-1), or null when level with them. */
+  catchUp(done: number | null): void {
+    const el = $('catchup');
+    if (done === null) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    el.innerHTML = `Catching up with the others<div class="bar"><div style="width:${(Math.max(0, Math.min(1, done)) * 100).toFixed(0)}%"></div></div>`;
+  }
+
   // ---- per frame ----------------------------------------------------------------------------
 
   private describe(u: Unit): string {
@@ -368,6 +495,8 @@ export class Hud {
       }
       case 'deposit':
         return 'Carrying a load home';
+      case 'haul':
+        return t.loose ? 'Fetching goods off the ground' : 'Clearing a stockpile';
       case 'dig':
         return 'Digging';
       case 'bore':
@@ -493,6 +622,15 @@ export class Hud {
       }
       // Nowhere left to put more of it: the gatherers of it have stopped.
       if (!txt && v > 0 && k !== 'earth' && g.roomFor(k) <= 0) txt = 'full';
+      // What lies on the ground waiting for room is not counted above: a dotted tag says how much there is.
+      const lying = g.looseTotal(k);
+      if (!short && lying > 0) txt = `+${lying}`;
+      el.root.classList.toggle('lying', !short && lying > 0);
+      const more = lying > 0 ? `${lying} more lie loose on the ground, to be carried in when a store has room.` : '';
+      if ((el.root.dataset.more ?? '') !== more) {
+        if (more) el.root.dataset.more = more;
+        else delete el.root.dataset.more;
+      }
       el.root.classList.toggle('short', short);
       el.root.classList.toggle('none', v === 0 && !short);
       if (el.i.textContent !== txt) el.i.textContent = txt;
@@ -513,6 +651,13 @@ export class Hud {
     for (const type of BUILD_GROUPS[this.shownGroup] ?? []) this.toolEl.get(`b${type}`)?.classList.toggle('cant', !g.canAfford(BLOCKS[type].cost));
     this.toolEl.get(`b${BT.Earth}`)!.classList.toggle('cant', !g.canAfford(BLOCKS[BT.Earth].cost));
     $('btn-bell').classList.toggle('on', g.bell);
+    // The two standing orders belong to the hold, not to one player: show them as they stand.
+    const sh = $<HTMLInputElement>('chk-shelter');
+    if (sh.checked !== g.autoShelter) sh.checked = g.autoShelter;
+    const rb = $<HTMLInputElement>('chk-rebuild');
+    if (rb.checked !== g.autoRebuild) rb.checked = g.autoRebuild;
+    // A stockpile that is gone takes its ring with it.
+    if (this.pileIds.length && !g.world.blocks[this.pileIds[0]]) this.closePileMenu();
 
     // Clock.
     const night = g.night;

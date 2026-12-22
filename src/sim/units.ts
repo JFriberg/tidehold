@@ -1,4 +1,4 @@
-import { BT, UNITS, JUMP, DIR4X, DIR4Z, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
+import { BT, UNITS, JUMP, stairLift, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
 import type { Nav } from './nav';
 
 export type Task =
@@ -10,6 +10,8 @@ export type Task =
   | { t: 'bore'; cell: number; phase: number; timer: number }
   | { t: 'demolish'; block: number; phase: number; timer: number }
   | { t: 'craft'; block: number; phase: number; timer: number }
+  /** Fetching goods that lie loose on the ground (`loose`), or on a stockpile now set aside for something else (`block`). */
+  | { t: 'haul'; loose: number; block: number }
   | { t: 'goto'; cell: number; hold: number; shelter: boolean };
 
 export const SEG_WALK = 0;
@@ -26,7 +28,7 @@ export interface Seg {
   dur: number;
   /** 0 walk (level ground, or along stairs), 1 scale a rock face, 2 drop, 3 jump up one block, 4 hop down one. */
   kind: number;
-  /** The cell the step starts in: column, floor, and which way its stairs climb (-1 = no stairs). */
+  /** The cell the step starts in: column, floor, and how its stairs are walked (a stair code, -1 = no stairs). */
   ax: number; ay: number; az: number; as: number;
   /** The cell it ends in. */
   bx: number; by: number; bz: number; bs: number;
@@ -91,34 +93,24 @@ export interface Unit {
   repath: number;
   /** Seconds a raider stays slowed after a ward's light last touched it. */
   slow: number;
+  /** A warden: the drowned light (cairn id) it came out of the water to defend. 0 for everyone else. */
+  gloom: number;
 }
 
-let nextId = 1;
-export function resetUnitIds(): void {
-  nextId = 1;
-}
-
-export function makeUnit(kind: UnitKind, team: number, cell: number, rand: () => number): Unit {
+export function makeUnit(id: number, kind: UnitKind, team: number, cell: number, rand: () => number): Unit {
   const def = UNITS[kind];
   const ox = (rand() - 0.5) * 0.44;
   const oz = (rand() - 0.5) * 0.44;
   return {
-    id: nextId++, kind, team, role: 'builder',
+    id, kind, team, role: 'builder',
     x: cellX(cell) + 0.5 + ox, y: cellY(cell), z: cellZ(cell) + 0.5 + oz, vx: 0, vz: 0,
     cell, ox, oz, yaw: rand() * Math.PI * 2,
     hp: def.hp, maxHp: def.hp, alive: true, deadT: 0, speed: def.speed,
     path: null, pi: 0, seg: null, task: null, carry: null, carryN: 0, spoil: false, kit: BT.None,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
-    work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0,
+    work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0,
   };
-}
-
-/** How far up a flight of stairs a point is: 0 at its foot, 1 at its top. (dx, dz) is measured from the middle of the cell. */
-function stairLift(dir: number, dx: number, dz: number): number {
-  if (dir < 0) return 0;
-  const t = 0.5 + dx * DIR4X[dir] + dz * DIR4Z[dir];
-  return t < 0 ? 0 : t > 1 ? 1 : t;
 }
 
 /**

@@ -351,15 +351,23 @@ export class Convex {
   cut(nx: number, ny: number, nz: number, d: number): this {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
+    // A corner that lies on the plane (to within rounding) counts as on it, not as a hair to one
+    // side: otherwise the cut leaves a second corner a hair from the first, and a sliver between them.
+    const side = (p: Pt): number => {
+      const v = nx * p[0] + ny * p[1] + nz * p[2] - d;
+      return v > -1e-7 && v < 1e-7 ? 0 : v;
+    };
+    // Nothing beyond the plane: a plane that only touches the solid leaves it as it is.
+    if (!this.faces.some((f) => f.some((p) => side(p) > 0))) return this;
     const out: Pt[][] = [];
     const cap: Pt[] = [];
     for (const f of this.faces) {
       const res: Pt[] = [];
       for (let i = 0; i < f.length; i++) {
         const a = f[i], b = f[(i + 1) % f.length];
-        const da = nx * a[0] + ny * a[1] + nz * a[2] - d;
-        const db = nx * b[0] + ny * b[1] + nz * b[2] - d;
+        const da = side(a), db = side(b);
         if (da <= 0) res.push(a);
+        if (da === 0) cap.push(a);
         if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
           const t = da / (da - db);
           const p: Pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -415,7 +423,16 @@ export class Convex {
 
   geo(s: Skin): Geo {
     const pos: number[] = [];
-    for (const f of this.faces) for (let i = 1; i + 1 < f.length; i++) pos.push(...f[0], ...f[i], ...f[i + 1]);
+    for (const f of this.faces) {
+      for (let i = 1; i + 1 < f.length; i++) {
+        const p = f[0], q = f[i], r = f[i + 1];
+        // Three corners in a line make no triangle: leave it out.
+        const ax = q[0] - p[0], ay = q[1] - p[1], az = q[2] - p[2];
+        const bx = r[0] - p[0], by = r[1] - p[1], bz = r[2] - p[2];
+        if (Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) < 1e-9) continue;
+        pos.push(...p, ...q, ...r);
+      }
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     return dress(g, s);

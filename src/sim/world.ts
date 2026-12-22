@@ -1,6 +1,6 @@
 import {
-  MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, STAIR_SHIFT, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
+  MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, STAIR_SHIFT, winderCode, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -39,6 +39,8 @@ export interface Block {
   /** A stockpile: which material lies on it (null = empty), and how much. */
   store: ResKind | null;
   stock: number;
+  /** A stockpile: the one material it is set aside for (null = whatever is set down on it first). */
+  want: ResKind | null;
   /** A spark ward: sparks thrown since it last cooled, and the game time until which it is cooling. */
   heat: number;
   coolUntil: number;
@@ -48,7 +50,24 @@ export interface Block {
 export const LAMPS: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
 export const isLamp = (t: BT): boolean => t === BT.Relay || t === BT.Ward || t === BT.Spark || t === BT.Mend || t === BT.Kindler;
 
-/** An old lamp on a cairn, one on each skerry: cold until a kindling ward wakes it. */
+/** Goods lying loose on the ground, where they were set down or spilled. They are carried in when a store has room. */
+export interface Loose {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  kind: ResKind;
+  n: number;
+  /** The unit on its way to fetch it (0 = nobody). */
+  claim: number;
+  badUntil: number;
+  seed: number;
+}
+
+/**
+ * An old lamp on a cairn, one on each skerry. A cold one is nobody's until a kindling ward wakes it.
+ * A drowned one (`foe`) burns with the sea's own light and sends raiders ashore until it is kindled clean.
+ */
 export interface Cairn {
   id: number;
   /** The island it stands on. */
@@ -62,6 +81,14 @@ export interface Cairn {
   /** Game time at which a kindling ward last worked on it. */
   kindled: number;
   seed: number;
+  /** A drowned light: the sea's, and it sends raiders. */
+  foe: boolean;
+  /** It was a drowned light when the island was new (it keeps its place in the raid plan). */
+  foe0: boolean;
+  /** Game time at which it next calls wardens out of the water (while it is being kindled). */
+  nextCall: number;
+  /** The keeper has been told what it does when it is disturbed. */
+  told: boolean;
 }
 
 export type { NodeKind };
@@ -112,15 +139,17 @@ export interface PlanCell {
   y: number;
   z: number;
   type: BT;
-  /** Stairs: which way they climb. */
+  /** Stairs: which way they climb. Rounded stone: which corner is rounded. Corner stairs: the way in, +4 if they turn right. */
   dir?: number;
+  /** A stockpile: the material it is set aside for. */
+  want?: ResKind;
 }
 
 export class World {
   /** Block id + 1 for every occupied cell (built or blueprint), else 0. */
   readonly cellBlock = new Int32Array(GRID_N);
   /** Navigation / structure flags of built blocks only. */
-  readonly flags = new Uint8Array(GRID_N);
+  readonly flags = new Uint16Array(GRID_N);
   /** 1 = a resource node stands on this column, 2 = the beacon, 3 = a cairn light. */
   readonly colBlocked = new Uint8Array(MAP * MAP);
   readonly colNode = new Int32Array(MAP * MAP);
@@ -193,7 +222,12 @@ export class World {
       if (isle.cairnX < 0) continue;
       const c = colOf(isle.cairnX, isle.cairnZ);
       this.colBlocked[c] = 3;
-      this.cairns.push({ id: this.cairns.length + 1, isle: isle.id, x: isle.cairnX, z: isle.cairnZ, y: t.h[c], lit: false, progress: 0, kindled: -100, seed: rng.next() });
+      // The two skerries across the widest water are the sea's already: their lights are drowned.
+      const foe = (isle.strait?.gap ?? 0) >= 6;
+      this.cairns.push({
+        id: this.cairns.length + 1, isle: isle.id, x: isle.cairnX, z: isle.cairnZ, y: t.h[c], lit: false, progress: 0, kindled: -100,
+        seed: rng.next(), foe, foe0: foe, nextCall: 0, told: false,
+      });
     }
     this.placeNodes();
   }
@@ -220,7 +254,7 @@ export class World {
     if (y >= MAXY) return false;
     const i = idx(x, y, z);
     if (y < this.terrain.h[z * MAP + x] && !this.terrain.cave[i]) return true;
-    return (this.flags[i] & F_STRUCT) !== 0;
+    return (this.flags[i] & (F_STRUCT | F_THIN)) === F_STRUCT;
   }
 
   /** Terrain or any built block with one of the given flags. */
@@ -262,8 +296,8 @@ export class World {
     const def = BLOCKS[type];
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
-      claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: dir & 3, work: 0, lit: -100,
-      on: false, store: null, stock: 0, heat: 0, coolUntil: 0,
+      claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder ? dir & 7 : dir & 3, work: 0, lit: -100,
+      on: false, store: null, stock: 0, want: null, heat: 0, coolUntil: 0,
     };
     this.blocks.push(b);
     this.cellBlock[idx(x, y, z)] = b.id;
@@ -282,7 +316,9 @@ export class World {
     b.hp = def.hp;
     this.blueprints.delete(b.id);
     const i = idx(b.x, b.y, b.z);
-    this.flags[i] = b.type === BT.Stairs ? def.flags | (b.dir << STAIR_SHIFT) : def.flags;
+    // Stairs carry the way they are walked: in at the foot, out at the top (a straight flight goes out the way it came in).
+    const walk = b.type === BT.Stairs ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
+    this.flags[i] = def.flags | (walk << STAIR_SHIFT);
     const c = colOf(b.x, b.z);
     if (b.y + 1 > this.colTop[c]) this.colTop[c] = b.y + 1;
     if (def.flags & F_STRUCT) this.structs.add(b.id);
@@ -658,6 +694,51 @@ export class World {
       if (Math.max(Math.abs(c.x - x), Math.abs(c.z - z)) <= KINDLE.range) return c;
     }
     return null;
+  }
+
+  // ---- goods lying loose --------------------------------------------------------------------
+
+  readonly loose = new Map<number, Loose>();
+  /** Which heap lies in a cell: one of each material at most. */
+  private readonly looseByCell = new Map<number, number>();
+  private nextLoose = 1;
+
+  private looseKey(x: number, y: number, z: number, kind: ResKind): number {
+    return idx(x, y, z) * 16 + ALL_RES.indexOf(kind);
+  }
+
+  looseAt(x: number, y: number, z: number, kind: ResKind): Loose | undefined {
+    const id = this.looseByCell.get(this.looseKey(x, y, z, kind));
+    return id ? this.loose.get(id) : undefined;
+  }
+
+  /** Set goods down loose in a cell, on the heap of the same material if one lies there. */
+  addLoose(x: number, y: number, z: number, kind: ResKind, n: number): Loose {
+    let p = this.looseAt(x, y, z, kind);
+    if (p) p.n += n;
+    else {
+      p = { id: this.nextLoose++, x, y, z, kind, n, claim: 0, badUntil: 0, seed: this.rng.next() };
+      this.loose.set(p.id, p);
+      this.looseByCell.set(this.looseKey(x, y, z, kind), p.id);
+    }
+    this.ev({ t: 'loose', id: p.id, x, y, z, n: p.n, kind });
+    return p;
+  }
+
+  /** Take some of a loose heap up. Returns how much there was to take. */
+  takeLoose(p: Loose, n: number): number {
+    const k = Math.min(n, p.n);
+    p.n -= k;
+    if (p.n <= 0) this.removeLoose(p);
+    else this.ev({ t: 'loose', id: p.id, x: p.x, y: p.y, z: p.z, n: p.n, kind: p.kind });
+    return k;
+  }
+
+  removeLoose(p: Loose): void {
+    if (!this.loose.delete(p.id)) return;
+    this.looseByCell.delete(this.looseKey(p.x, p.y, p.z, p.kind));
+    p.n = 0;
+    this.ev({ t: 'loose', id: p.id, x: p.x, y: p.y, z: p.z, n: 0, kind: p.kind });
   }
 
   // ---- resource nodes -----------------------------------------------------------------------

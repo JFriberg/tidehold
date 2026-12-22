@@ -11,7 +11,11 @@ quarry the ground, work what they bring home into planks, rope and iron, and bui
 draw. At night things walk out of the water and head for the light. Hold it for seven nights.
 
 Four skerries lie off the home island, each across a strait that has to be bridged, each with
-richer lodes and a cold cairn light. Wake a cairn and one more islander arrives every dawn.
+richer lodes and a cairn light. Some lights are only cold; those across the widest straits the
+sea has taken, and they send raiders of their own. Wake a light and one more islander arrives
+every dawn.
+
+Several players can keep one hold together: see [Playing together](#playing-together).
 
 ## Run it
 
@@ -29,24 +33,36 @@ Other commands:
 | `npm run build` | Type-check and make a production build in `dist/` |
 | `npm run preview` | Serve the production build |
 | `npm run typecheck` | Type-check only |
+| `npm run host` | Build the game and serve it to the local network on port 5190, for [playing together](#playing-together) |
 | `npm run simtest` | Play the simulation headless and check it (no browser needed) |
 | `npm run balance` | Play seven nights with four styles of play on three islands and print how each fared |
+| `npm run nettest` | Play shared games headless, through a real relay, and check that every player's game stays the same game |
+| `npm run relaytest` | Check the relay by itself: joining, turns, late joins, limits, the wire format |
 
-Needs Node 18 or newer.
+Needs Node 18 or newer (the two network tests need Node 21 or newer).
 
 ## Playing
 
 - **Build:** the toolbar has four groups (Masonry, Works, War, Wards). `Tab` switches group
-  and `1`-`6` pick a piece of the open one; then drag on the ground. `R` / `F` raise and lower
+  and `1`-`8` pick a piece of the open one; then drag on the ground. `R` / `F` raise and lower
   the wall, `Shift`-drag fills a rectangle, `Alt`-drag draws a ring.
-- **Bridge (Masonry `5`):** drag from the shore out over the water. Spans carry themselves six
-  cells from their last support; a pier of stone or timber under the deck takes it further.
-- **Stockpile (Works `1`):** click or drag a row of pallets; `Shift`-drag lays a yard with
-  aisles.
-- **Stairs (`3`):** click to set one flight (`R` / `F` turn it), or drag from the bottom step
+- **Masonry:** stone `1`, timber `2`, rounded stone `3`, pillar `4`, stairs `5`, corner stairs
+  `6`, gate `7`, bridge span `8`.
+- **Rounded stone (`3`):** a block with one corner rounded off. At a wall corner the round side
+  turns outwards by itself (`Z` turns it by hand); `Shift`-drag two by two for a round turret.
+- **Pillar (`4`):** a slender post that carries what is built on it. The crew walks past it and
+  archers shoot past it; a deck reaches one cell out from each pillar.
+- **Stairs (`5`):** click to set one flight (`R` / `F` turn it), or drag from the bottom step
   to run a staircase up, with stone laid under each flight.
-- **Ground:** `G` and drag marks ground to dig, one level for each pass. `T` fills it back in
-  with earth.
+- **Corner stairs (`6`):** one flight that turns a quarter as it climbs. `R` turns the way in,
+  `F` swaps left for right. Stack them for a winding stair in a tower one cell wide.
+- **Bridge (`8`):** drag from the shore out over the water. Spans carry themselves six cells
+  from their last support; a pier of stone or timber under the deck takes it further.
+- **Stockpile (Works `1`):** click or drag a row of pallets; `Shift`-drag lays a yard with
+  aisles. `R` / `F` choose what the pallets are kept for before you lay them. Later, click a
+  pallet (`Shift`-click for its whole yard) and pick from the ring.
+- **Ground:** `G` and drag marks ground to dig; `R` / `F` set how deep, up to eight levels at
+  once. `T` fills it back in with earth.
 - **Tunnel (`U`):** point at a bank or a pit wall and drag into it, or drag across open ground
   to cut a way down. `R` / `F` slope it. `C` cuts the view open at a level so you can see
   inside; `,` and `.` move the cut.
@@ -54,6 +70,7 @@ Needs Node 18 or newer.
   bow. Click or box-select crew and right-click to send them, attack, gather, or work a workshop.
 - **View:** `W A S D` or arrows move, `Q` / `E` or right-drag turn, scroll zooms, `H` goes home.
 - **Other:** `X` take down, `B` ring the bell, `Space` pause, `+` / `-` speed, `F3` frame rate.
+- **In a shared hold:** `Enter` writes to the others, `V` points at what is under your cursor.
 
 The full list is under "How to play" in the game.
 
@@ -73,9 +90,15 @@ A crafter works the sawhorse, loom, furnace and lamp bench, whichever is shortes
 makes. Brimstone is scarce: it fires the furnace, goes into brimglass and fills powder kegs.
 
 Stores: the camp by the beacon holds 50 of each material, and a stockpile pallet holds 20 of
-whatever is brought to it first. The counts at the top are what all stores hold together, and a
-material shows `full` when nothing has room for more. Gatherers stop when there is no room; a
-dig or a tunnel you marked goes on, and what cannot be kept is tipped out and lost.
+one. A pallet left to itself takes whatever is brought to it first; one you have assigned takes
+only its material, shows it by the colour of its kerb, and has anything else carried off. The
+counts at the top are what all stores hold together, and a material shows `full` when nothing
+has room for more.
+
+Gatherers stop when there is no room. A dig or a tunnel you marked goes on, and what cannot be
+kept is set down by the work as a loose heap (up to 12 to a heap), shown as a dotted `+N` beside
+the count at the top and carried in as soon as a store has room. The same happens to what a smashed stockpile
+held, and to what a fallen islander was carrying.
 
 What matters most:
 
@@ -99,6 +122,52 @@ What matters most:
   | Mend ward | Heals the crew standing round it |
   | Kindling ward | Set within 3 cells of a cold cairn, wakes it in about a minute |
 
+- A drowned light is an enemy until you take it. Two in every ten raiders of each night come
+  from each drowned light, ashore where the island faces it, and sea-things stand the daylight
+  near it. A kindling ward needs twice as long on it, and while the ward works the light calls
+  wardens out of the water to break the ward. Once it burns clean, its share of every raid
+  stays in the sea and the light is yours like any other.
+
+## Playing together
+
+Several players can keep one hold: everyone commands the same crew, builds on the same walls
+and sees where the others point. There are no sides; pause and speed are everyone's.
+
+1. One player serves the game to the others:
+
+   ```bash
+   npm run host
+   ```
+
+   It prints the address to open, for example `http://192.168.1.20:5190`. (`npm run dev`
+   works too, but only for windows on the same machine.)
+2. On the title screen choose **Play together**, type a name and a name for the hold, and
+   join. **Copy the link to invite** gives a link that opens the same hold.
+3. The first player in the hold is the host: they choose the island and begin. Up to ten can
+   play. Whoever has the link can still join later; their game then runs forward from the
+   first morning until it is level with the others.
+
+How it works: every player's machine runs the whole game. Only orders travel, through a small
+relay that is part of the server (`server/relay.mjs`), which hands everyone the same orders in
+the same numbered turns, ten a second. Now and then the players' games send the relay a
+fingerprint, and the game says so if two of them are no longer the same.
+
+What to know before relying on it:
+
+- **There is no password.** Anyone who can reach the address and knows or guesses the hold's
+  name can join and give orders. Use it on a network you trust; it is not made for the open
+  internet as it stands.
+- **Use the same browser on every machine.** The games stay the same because every machine
+  does the same arithmetic. Different browser engines may round some of it differently, and
+  the games would then drift apart. The game reports a drift but cannot repair it: start a new
+  hold.
+- **If the line drops** the game goes on alone on that machine. Load the page again and join
+  the hold to get back; the game is replayed to where the others are, which takes longer the
+  further the game has come.
+- **When the game is won or lost** it is over for everyone; a new game needs a new hold.
+- **The server has to stay up.** If the player who ran `npm run host` stops it, the line drops
+  for everyone.
+
 ## Art
 
 Every model is built in code, in `src/art`, when the game starts. There are no model or texture
@@ -108,9 +177,9 @@ files to download or export.
 | --- | --- |
 | `kit.ts` | The modelling tools: bevelled boxes, lathes, tubes, cut stone, vertex colour, and shade baked into the corners of a model by casting rays against it |
 | `palette.ts` | The one palette every model draws from |
-| `build.ts` | Stone, timber, stairs and gate blocks, bridge spans and their rope rails, whole and damaged, rubble |
-| `machines.ts` | Stockpile pallet, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light and the beacon |
-| `goods.ts` | What lies in a store: a heap for each material, at three levels of fullness |
+| `build.ts` | Stone, timber, rounded stone, pillars, stairs, corner stairs and gate blocks, bridge spans and their rope rails, whole and damaged, rubble |
+| `machines.ts` | Stockpile pallet, sawhorse, loom, furnace, lamp bench, ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
+| `goods.ts` | What lies in a store: a heap for each material at five levels of fullness, the kerb that shows what a pallet is kept for, and the loose heaps left on the ground |
 | `folk.ts` | The crew: one body per trade (eight), limbs, tools, shield, and a load for each material |
 | `tideborn.ts` | The four raiders |
 | `nature.ts` | Pines, rowans, flax, boulders, ore outcrops, brimstone vents, lumps on bared lodes, turf, arrows, tar, thrown stone |
@@ -134,12 +203,18 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 | `src/render` | three.js scene, sky and water, terrain mesher, instanced blocks, units, particles, post-processing |
 | `src/ui` | HUD, menus, mouse and keyboard, minimap |
 | `src/audio` | Sound effects and music, all synthesised with WebAudio (no audio files) |
-| `scripts` | `simtest.ts` and `balance.ts` |
+| `src/net` | Shared play on the player's side: sends orders, runs the turns the relay hands out, catches up after a late join |
+| `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers |
+| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts` and `relaytest.mjs` |
 
 The simulation runs at a fixed 60 ticks a second and tells the rest of the game what happened
-through a list of events; game speed runs more ticks per frame. Physics is Rapier
+through a list of events; game speed runs more ticks per frame. Everything a player can order
+is a command (`src/sim/commands.ts`), a plain value that can be sent over a wire, and the
+simulation draws its chances from one seeded source: the same island given the same commands at
+the same ticks plays out the same, which is what shared play rests on. Physics is Rapier
 (`@dimforge/rapier3d-compat`): blocks that lose their support, rubble, felled trees, thrown
 stone and fallen units are rigid bodies.
 
 In the browser console, `tidehold` gives the running game for testing, for example
-`tidehold.advance(60)` to run a minute at once.
+`tidehold.advance(60)` to run a minute at once (in a shared hold, `tidehold.drain()` runs every
+turn that has arrived).

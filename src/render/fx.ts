@@ -199,6 +199,8 @@ export class Overlay {
   private h = 1;
   private dpr = 1;
   box: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  /** Where the other players point: a small marker in each one's colour, with their name. */
+  pointers: { x: number; y: number; z: number; color: string; name: string }[] = [];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -269,6 +271,32 @@ export class Overlay {
       ctx.fillText(t.s, o.x, o.y);
     }
     ctx.globalAlpha = 1;
+
+    // The other players' cursors.
+    if (this.pointers.length) {
+      ctx.font = '600 11px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'left';
+      for (const p of this.pointers) {
+        if (!this.project(cam, p.x, p.y, p.z, o)) continue;
+        if (o.x < -20 || o.y < -20 || o.x > this.w + 20 || o.y > this.h + 20) continue;
+        ctx.beginPath();
+        ctx.moveTo(o.x, o.y);
+        ctx.lineTo(o.x + 11, o.y + 4.5);
+        ctx.lineTo(o.x + 4.5, o.y + 11);
+        ctx.closePath();
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = 'rgba(8,12,16,0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fill();
+        const tw = ctx.measureText(p.name).width;
+        ctx.fillStyle = 'rgba(8,12,16,0.72)';
+        ctx.fillRect(o.x + 12, o.y + 9, tw + 8, 15);
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.name, o.x + 16, o.y + 20);
+      }
+      ctx.textAlign = 'center';
+    }
 
     // Pointers to where the raid lands.
     if (game.landing.length) {

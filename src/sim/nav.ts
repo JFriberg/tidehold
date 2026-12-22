@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, BLOCKS, BT, idx, cellX, cellY, cellZ,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, idx, cellX, cellY, cellZ,
 } from './config';
 import { World } from './world';
 
@@ -128,21 +128,24 @@ export class Nav {
 
   // ---- stairs -------------------------------------------------------------------------------
 
-  /** Which way the stairs in a cell climb (index into DIR4X / DIR4Z), or -1 if there are none. */
+  /**
+   * How the stairs in a cell are walked, or -1 if there are none: the way in at the foot in the low
+   * two bits, the way out at the top in the next two (see `stairIn` / `stairOut` in config.ts).
+   */
   stairAt(i: number): number {
     const f = this.w.flags[i];
-    return f & F_STAIR ? f >> STAIR_SHIFT : -1;
+    return f & F_STAIR ? (f >> STAIR_SHIFT) & 15 : -1;
   }
 
   /**
    * Seen from a cell S with stairs: is going to or from the cell O a move along the flight?
-   * There are three: on at the foot, off at the top, and to the step below in the same flight.
+   * There are three: on at the foot, off at the top, and to the step below that leads up into this one.
    */
-  private stairOK(sx: number, sy: number, sz: number, dir: number, ox: number, oy: number, oz: number, otherDir: number): boolean {
-    const fx = DIR4X[dir], fz = DIR4Z[dir];
+  private stairOK(sx: number, sy: number, sz: number, code: number, ox: number, oy: number, oz: number, otherCode: number): boolean {
+    const i = code & 3, o = (code >> 2) & 3;
     const dx = ox - sx, dz = oz - sz, dy = oy - sy;
-    if (dx === -fx && dz === -fz) return dy === 0 || (dy === -1 && otherDir === dir);
-    return dx === fx && dz === fz && dy === 1;
+    if (dx === -DIR4X[i] && dz === -DIR4Z[i]) return dy === 0 || (dy === -1 && otherCode >= 0 && ((otherCode >> 2) & 3) === i);
+    return dx === DIR4X[o] && dz === DIR4Z[o] && dy === 1;
   }
 
   /** Does the move between two neighbouring cells run along a flight of stairs? */
@@ -156,17 +159,15 @@ export class Nav {
 
   /** Is the lower cell a step that leads up into the upper one? (For raiders, who use stairs but are not bound to them.) */
   private stepsUp(lx: number, ly: number, lz: number, ux: number, uz: number): boolean {
-    const d = this.stairAt(idx(lx, ly, lz));
-    return d >= 0 && ux - lx === DIR4X[d] && uz - lz === DIR4Z[d];
+    const code = this.stairAt(idx(lx, ly, lz));
+    if (code < 0) return false;
+    const o = (code >> 2) & 3;
+    return ux - lx === DIR4X[o] && uz - lz === DIR4Z[o];
   }
 
   /** Height of the feet of a unit standing at (x, z) in a cell: half-way up if it is on stairs. */
   footY(cell: number, x: number, z: number): number {
-    const d = this.stairAt(cell);
-    const y = cellY(cell);
-    if (d < 0) return y;
-    const t = 0.5 + (x - cellX(cell) - 0.5) * DIR4X[d] + (z - cellZ(cell) - 0.5) * DIR4Z[d];
-    return y + (t < 0 ? 0 : t > 1 ? 1 : t);
+    return cellY(cell) + stairLift(this.stairAt(cell), x - cellX(cell) - 0.5, z - cellZ(cell) - 0.5);
   }
 
   // ---- how the crew gets from one cell to the next ---------------------------------------------

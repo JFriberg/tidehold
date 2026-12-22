@@ -1,4 +1,4 @@
-import { BEACON_DMG, BT, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
+import { BEACON_DMG, BT, DROWNED, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
 import type { Game } from './game';
 import { PK_TAR } from './game';
 import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, type Unit } from './units';
@@ -43,6 +43,13 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
   const w = g.world;
   const nav = g.nav;
   e.cd -= dt;
+
+  // A warden lives in the gloom of its drowned light, where the day does not touch it. Out of the
+  // gloom by day, or once its light has been kindled clean, it withers like any other.
+  const light = e.gloom ? w.cairns[e.gloom - 1] : undefined;
+  if (e.gloom) {
+    e.burn = !light || !light.foe || (!g.night && Math.max(Math.abs(light.x + 0.5 - e.x), Math.abs(light.z + 0.5 - e.z)) > DROWNED.gloom);
+  }
 
   if (e.burn) {
     // Daylight: what is left of the raid withers away.
@@ -159,6 +166,23 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
       e.target = 0;
       e.think = 1.2;
     }
+  }
+
+  // A warden has no business with the beacon: it goes for the kindling ward that is waking its light,
+  // and without one keeps close to the cairn.
+  if (light) {
+    const k = g.kindlerOf(light);
+    const tx = (k ? k.x : light.x) + 0.5, tz = (k ? k.z : light.z) + 0.5, ty = k ? k.y : light.y;
+    const d = Math.max(Math.abs(tx - e.x), Math.abs(tz - e.z));
+    if (k && d <= 1.6 && Math.abs(k.y - e.y) <= 1.5) {
+      e.breakId = k.id;
+      return;
+    }
+    if (d > (k ? 1.2 : 3)) {
+      const c = nav.chaseStep(e.cell, tx, ty, tz);
+      if (c >= 0) stepInto(nav, e, c, SEG_WALK, pace);
+    }
+    return;
   }
 
   // The beacon itself.

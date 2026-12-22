@@ -138,10 +138,19 @@ function setRoles(g: Game, want: [Role, number][]): void {
 
 /** Extra brimstone handed out at the start (`brim=N` on the command line): tells a shortage of it from other causes. */
 let extraBrim = 0;
+/**
+ * The day at whose dawn every drowned light is kindled clean (`douse=N` on the command line; 0: never).
+ * Shows what taking those lights is worth: their raiders stay in the sea, and islanders follow them in.
+ */
+let douseDay = 0;
 
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
   if (extraBrim > 0) g.grant('brim', extraBrim);
+  const douse = (): void => {
+    if (douseDay > 0 && g.day >= douseDay) for (const c of g.world.cairns) if (c.foe) g.lightCairn(c);
+  };
+  douse();
   const b = g.world.beacon;
   const logs: NightLog[] = [];
   const ring = ringCells(g, 4, 3);
@@ -336,6 +345,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       logs.push({ night: lastDay, beacon: Math.round(b.hp), crew: g.crew, kills: g.stats.kills, lost: g.stats.lost, fighters, machines: mach, res: `${r.wood}/${r.stone}/${r.iron}/${r.rope}/${r.brim}`, bp: g.world.blueprints.size });
       lastDay = g.day;
       armed = false;
+      douse();
       allocate('day');
     }
     if (g.day > FINAL_NIGHT) break;
@@ -364,10 +374,12 @@ async function main(): Promise<void> {
   const only = raw.find((a) => ['nothing', 'fighters', 'walls', 'fortress'].includes(a)) as Policy | undefined;
   const brim = raw.find((a) => a.startsWith('brim='));
   if (brim) extraBrim = Number(brim.slice(5)) || 0;
+  const douseArg = raw.find((a) => a.startsWith('douse='));
+  if (douseArg) douseDay = Number(douseArg.slice(6)) || 0;
   const args = raw.map(Number).filter((n) => Number.isFinite(n) && n > 0);
   const seeds = args.length ? args : [7, 11907, 71934];
   for (const seed of seeds) {
-    console.log(`island ${seed} (map ${MAP})`);
+    console.log(`island ${seed} (map ${MAP})${douseDay ? `, drowned lights kindled at dawn of day ${douseDay}` : ''}`);
     for (const p of ['nothing', 'fighters', 'walls', 'fortress'] as Policy[]) {
       if (only && p !== only) continue;
       play(seed, p);

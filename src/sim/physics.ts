@@ -134,8 +134,9 @@ export class Physics implements PhysHooks {
     const def = BLOCKS[b.type];
     if (b.type === BT.Spikes) return; // lies flat on the floor, nothing to bump into
     const tall = def.flags & 16 ? 0.4 : 0.5; // devices are a little lower than a full cell
+    const half = def.flags & 1024 ? 0.2 : 0.5; // a pillar is slender
     const col = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.5, tall, 0.5)
+      RAPIER.ColliderDesc.cuboid(half, tall, half)
         .setTranslation(b.x + 0.5, b.y + tall, b.z + 0.5)
         .setFriction(0.85)
         .setCollisionGroups(groups(G_STATIC, 0xffff)),

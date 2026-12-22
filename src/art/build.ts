@@ -195,6 +195,271 @@ export function planStairs(): Geo {
   return model(parts, false);
 }
 
+// ---- corner stairs ---------------------------------------------------------------------------------
+
+/** How far from the inner corner the steps of a corner stair stop, to leave room for the newel. */
+const NEWEL = 0.214;
+/** Height of tread `i` above the floor of its cell. */
+const treadAt = (i: number): number => (i + 0.5) / STEPS;
+/**
+ * Where the joint between step `k - 1` and step `k` lies, as the share of the way round the inner
+ * corner at which the rules (`stairLift`) have lifted a walker `k` steps. The rules ease the climb
+ * at both ends; this undoes the easing, so that the stones lie where the feet rise.
+ */
+function winderJoint(k: number): number {
+  const want = k / STEPS;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 40; i++) {
+    const t = (lo + hi) / 2;
+    if (t * t * (3 - 2 * t) < want) lo = t;
+    else hi = t;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * One stone of a corner stair. The steps fan round the inner corner of the cell, each one the
+ * wedge between two rays from that corner; the rays are placed so that the feet of someone
+ * walking the stair (see `stairLift` in the rules) rise one step for every wedge they cross.
+ * This is the part of wedge `k` between the heights `y0` and `y1` above the floor. `nose` takes
+ * the sharp edges off its top, where it is a tread.
+ */
+function winderStone(k: number, y0: number, y1: number, hand: number, nose = 0): Convex {
+  const top = -0.5 + y1;
+  const body = Convex.box(0.972, y1 - y0, 0.972).move(0, -0.5 + (y0 + y1) / 2, 0);
+  const px = -0.5, pz = 0.5 * hand;
+  const ray = (t: number): [number, number, number] => {
+    const nx = 1 - t, nz = hand * t, l = Math.hypot(nx, nz);
+    return [nx / l, nz / l, (nx * px + nz * pz) / l];
+  };
+  const q = Math.SQRT2;
+  if (k > 0) {
+    const [nx, nz, d] = ray(winderJoint(k));
+    body.cut(-nx, 0, -nz, -d);
+    if (nose > 0) body.cut(-nx / q, 1 / q, -nz / q, (top - d - nose) / q);
+  } else if (nose > 0) body.cut(-1 / q, 1 / q, 0, (0.486 + top - nose) / q);
+  if (k < STEPS - 1) {
+    const [nx, nz, d] = ray(winderJoint(k + 1));
+    body.cut(nx, 0, nz, d);
+  }
+  // Room for the newel in the inner corner.
+  if (k < STEPS / 2) body.cut(0, 0, hand, 0.5 - NEWEL);
+  else body.cut(-1, 0, 0, 0.5 - NEWEL);
+  if (nose > 0) {
+    // The two open ends of the tread, as on a straight flight.
+    body.cut(1 / q, 1 / q, 0, (0.486 + top - nose) / q);
+    body.cut(0, 1 / q, -hand / q, (0.486 + top - nose) / q);
+  }
+  return body;
+}
+
+/** One course of the newel post that stands in the inner corner of a corner stair. */
+function newelStone(y0: number, y1: number, hand: number): Convex {
+  const w = NEWEL - 0.014;
+  return Convex.box(w, y1 - y0, w).move(-0.486 + w / 2, -0.5 + (y0 + y1) / 2, hand * (0.486 - w / 2));
+}
+
+/**
+ * Corner stairs: one flight that turns a quarter as it climbs, its steps fanning round a square
+ * newel in the inner corner. The way in is at the -x edge, on the floor; the way out at the +z
+ * edge (`hand` 1, a turn to the right) or the -z edge (`hand` -1), level with the top of the
+ * cell. It is laid in courses like the walls: every step is a stone on the stones of the steps
+ * below it. `level` 0 is whole; 1 has a tread split and settled, a nose knocked off and the
+ * head of the newel gone.
+ */
+export function winderBlock(hand: number, level = 0): Geo {
+  const r = rnd(617 + level * 13 + (hand > 0 ? 0 : 5));
+  const parts: Geo[] = [];
+  for (let k = 0; k < STEPS; k++) {
+    for (let j = 0; j <= k; j++) {
+      const tread = j === k;
+      const st = winderStone(k, j ? treadAt(j - 1) : 0, treadAt(j), hand, tread ? 0.024 : 0);
+      const skin: Skin = { c: (j + k) % 2 ? P.stone : [P.stoneDark, P.stone], vary: 0.07, rough: 0.96 };
+      if (level === 1 && tread && k === 2) {
+        // Split across, the two halves a hair apart and one settled.
+        const c = st.centroid();
+        const nx = 0.64, nz = 0.5 * hand;
+        const at = nx * c[0] + nz * c[2];
+        const a = st.clone().cut(nx, 0, nz, at - 0.009);
+        const b = st.cut(-nx, 0, -nz, -at - 0.009).move(0, -0.03, 0);
+        for (const piece of [a, b]) parts.push(topTint(piece.geo({ c: P.stoneDark, vary: 0.09, rough: 0.97 }), P.stone, 0.4));
+        continue;
+      }
+      if (level === 1 && tread && k === 1) st.cut(0.55, 0.62, -0.56 * hand, 0.22); // the outer corner knocked off
+      const g = st.geo(skin);
+      // Treads are worn pale by feet.
+      if (tread) topTint(g, P.stoneLight, 0.5 + r() * 0.2, 3);
+      parts.push(g);
+    }
+  }
+  // The newel, in courses that line up with the steps, with its head dressed to a low point.
+  const marks = [0, treadAt(0), treadAt(1), treadAt(2), treadAt(3), 1];
+  for (let j = 0; j + 1 < marks.length; j++) {
+    const st = newelStone(marks[j], marks[j + 1], hand);
+    if (j === marks.length - 2) {
+      if (level === 1) st.cut(0.5, 0.8, -0.35 * hand, 0.2);
+      else {
+        const q = Math.SQRT2, w = (NEWEL - 0.014) / 2, cx = -0.486 + w, cz = hand * (0.486 - w);
+        for (const [sx, sz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) st.cut(sx / q, 1 / q, sz / q, (sx * cx + sz * cz + w + 0.5 - 0.035) / q);
+      }
+    }
+    parts.push(st.geo({ c: j % 2 ? [P.stoneLight, P.stone] : P.stoneLight, vary: 0.05, rough: 0.95 }));
+  }
+  // Shade gathers where a tread meets the riser above it. The wedges are wide, so it is kept light:
+  // at the strength the walls use, every joint of the fan turned into a black spoke.
+  return model(parts, { ground: null, dist: 0.2, strength: 0.42 });
+}
+
+/** The plain shape of a corner stair, for plans and the placing cursor. */
+export function planWinder(hand: number): Geo {
+  const parts: Geo[] = [];
+  for (let k = 0; k < STEPS; k++) parts.push(winderStone(k, 0, treadAt(k), hand).geo({ c: 0xffffff }));
+  parts.push(newelStone(0, 1, hand).geo({ c: 0xffffff }));
+  return model(parts, false);
+}
+
+// ---- rounded stone ---------------------------------------------------------------------------------
+
+/**
+ * A quarter of a round tower: flat on its -x and -z sides, round towards +x +z, the round side an
+ * arc about the block's inner corner. Four of them, turned, make a round turret two cells across;
+ * one of them rounds the corner where two walls meet.
+ */
+function roundSolid(size: number, bevel: number, facets = 6): Convex {
+  const c = Convex.box(size, size, size);
+  const half = size / 2;
+  const sides: [number, number, number][] = [[-1, 0, half], [0, -1, half]];
+  for (let i = 0; i <= facets; i++) {
+    const a = ((i / facets) * Math.PI) / 2;
+    const nx = Math.cos(a), nz = Math.sin(a);
+    const d = size - half * (nx + nz);
+    if (i > 0 && i < facets) c.cut(nx, 0, nz, d);
+    sides.push([nx, nz, d]);
+  }
+  if (bevel > 0) {
+    const q = Math.SQRT2;
+    for (const [nx, nz, d] of sides) for (const sy of [-1, 1]) c.cut(nx / q, sy / q, nz / q, (d + half - bevel) / q);
+    c.cut(-1 / q, 0, -1 / q, (size - bevel) / q);
+  }
+  return c;
+}
+
+/**
+ * Rounded stone: two courses of curved ashlar, dressed smooth where the square blocks are left
+ * rough, with the joints of one course over the middle of the stones below. `level` 0 is whole;
+ * 1 has a stone of the top course broken away and the rest settled.
+ */
+export function cornerBlock(level = 0): Geo {
+  const parts: Geo[] = [];
+  const whole = roundSolid(1, BEVEL);
+  // A core of mortar behind the joints: a hair smaller, and bevelled deeper than the stones, so
+  // that its own edges stay behind theirs.
+  parts.push(roundSolid(1, BEVEL + 0.03).shrink(0.955).geo({ c: 0x7d776d, rough: 1 }));
+  const joint = 0.011;
+  // Each course is split by an upright joint through the inner corner; `at` is where, in degrees round the arc.
+  const course = (lower: boolean, at: number): Convex[] => {
+    const slab = whole.clone();
+    if (lower) slab.cut(0, 1, 0, -joint);
+    else slab.cut(0, -1, 0, -joint);
+    const a = (at * Math.PI) / 180;
+    const nx = -Math.sin(a), nz = Math.cos(a);
+    const d = nx * -0.5 + nz * -0.5;
+    return [slab.clone().cut(nx, 0, nz, d - joint), slab.cut(-nx, 0, -nz, -d - joint)];
+  };
+  const stones = [...course(true, 52), ...course(false, 31)];
+  stones.forEach((st, i) => {
+    let skin: Skin = { c: i % 2 ? [P.stone, P.stoneLight] : P.stone, vary: 0.05, rough: 0.94 };
+    if (level === 1) {
+      skin = { c: i === 3 ? P.stoneDark : P.stone, vary: 0.09, rough: 0.97 };
+      // One stone has lost its upper corner and slipped; its neighbour is chipped where they met.
+      if (i === 3) st.cut(0.5, 0.62, 0.6, 0.39).move(0.012, -0.022, 0.01);
+      if (i === 2) st.cut(0.9, 0.3, -0.2, 0.6).move(0, -0.012, 0);
+    }
+    const g = st.geo(skin);
+    // The top of the block is weathered pale, like the treads of the stairs.
+    if (i >= 2) topTint(g, P.stoneLight, 0.35, 3);
+    parts.push(g);
+  });
+  return model(parts, BLOCK_AO);
+}
+
+/** The plain shape of a rounded stone, for plans and the placing cursor. */
+export function planCorner(): Geo {
+  return model([roundSolid(1, 0.05).geo({ c: 0xffffff })], false);
+}
+
+// ---- pillar ----------------------------------------------------------------------------------------
+
+/** An eight-sided drum standing on y = 0. */
+function drum(r: number, h: number, bevel = 0): Convex {
+  const c = Convex.box(r * 2, h, r * 2).move(0, h / 2, 0);
+  const q = Math.SQRT2;
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) c.cut(sx / q, 0, sz / q, r);
+  if (bevel > 0) {
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      for (const top of [true, false]) c.cut(Math.cos(a) / q, (top ? 1 : -1) / q, Math.sin(a) / q, (r + (top ? h : 0) - bevel) / q);
+    }
+  }
+  return c;
+}
+
+const SHAFT = 0.2;
+
+/**
+ * A pillar: a slender eight-sided shaft that fills the middle of its cell and leaves the rest to
+ * the air, so the crew walks past it and an arcade of them reads as open. Four pieces, so that a
+ * tall pillar is one column and not a pile of short ones: `piece` 0 stands alone (foot, shaft and
+ * head), 1 is the foot of a taller one, 2 a drum in the middle, 3 the head. `level` 1 is cracked.
+ */
+export function pillarBlock(piece: number, level = 0): Geo {
+  const foot = piece === 0 || piece === 1, head = piece === 0 || piece === 3;
+  const parts: Geo[] = [];
+  const stone: Skin = { c: [P.stone, P.stoneLight], vary: 0.05, rough: 0.94 };
+  const dark: Skin = { c: P.stoneDark, vary: 0.08, rough: 0.97 };
+  let y = -0.5;
+  if (foot) {
+    // A square plinth and a stepped base.
+    parts.push(box(0.6, 0.1, 0.6, { c: [P.stoneDark, P.stone], vary: 0.06, rough: 0.96 }, 0.014).translate(0, -0.45, 0));
+    parts.push(drum(0.265, 0.07, 0.016).geo(stone).translate(0, -0.4, 0));
+    y = -0.33;
+  }
+  const top = head ? 0.25 : 0.5;
+  // The shaft, in two drums with a joint between them, over a core that shows dark in the joint.
+  parts.push(drum(SHAFT - 0.02, top - y).geo({ c: 0x7d776d, rough: 1 }).translate(0, y, 0));
+  const mid = y + (top - y) * (piece === 2 ? 0.5 : 0.56);
+  const lower = drum(SHAFT, mid - y - 0.006, 0.012);
+  const upper = drum(SHAFT - 0.006, top - mid - 0.006, 0.012);
+  if (level === 1) {
+    // Cracked through and shifted: it still stands, and it shows that it should not.
+    lower.cut(0.7, 0.5, 0.3, 0.2);
+    upper.cut(-0.6, -0.55, 0.4, 0.19).move(0.016, 0, -0.012);
+  }
+  parts.push(lower.geo(level === 1 ? dark : stone).translate(0, y, 0));
+  parts.push(upper.geo(stone).translate(0, mid, 0));
+  if (head) {
+    // The head flares to carry what stands on it: a collar, a bell, a square slab no wider than the foot.
+    parts.push(drum(0.23, 0.04, 0.012).geo(stone).translate(0, 0.25, 0));
+    const bell = drum(0.29, 0.11);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      bell.cut(Math.cos(a) * 0.827, -0.562, Math.sin(a) * 0.827, 0.827 * 0.212);
+    }
+    parts.push(bell.geo({ c: [P.stone, P.stoneLight], vary: 0.05, rough: 0.94 }).translate(0, 0.29, 0));
+    parts.push(box(0.6, 0.1, 0.6, { c: [P.stoneDark, P.stone], vary: 0.06, rough: 0.96 }, 0.014).translate(0, 0.45, 0));
+  }
+  return model(parts, { ground: null, dist: 0.2, strength: 0.7 });
+}
+
+/** The plain shape of a pillar, for plans and the placing cursor. */
+export function planPillar(): Geo {
+  return model([
+    box(0.6, 0.1, 0.6, { c: 0xffffff }, 0.014).translate(0, -0.45, 0),
+    drum(SHAFT, 0.8).geo({ c: 0xffffff }).translate(0, -0.4, 0),
+    box(0.6, 0.1, 0.6, { c: 0xffffff }, 0.014).translate(0, 0.45, 0),
+  ], false);
+}
+
 // ---- timber ----------------------------------------------------------------------------------------
 
 const POST: Skin = { c: P.woodDark, vary: 0.08, rough: 0.9 };

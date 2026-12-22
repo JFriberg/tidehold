@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, BUILD_GROUPS, DIR4X, DIR4Z, F_STRUCT, KINDLE, LIGHT, LIT_BY_LIGHT, MAP, MAXY, PILE_CAP, RECIPES, RES_NAME, SEA, SPEND, TUNNEL, UNITS, colOf, costText, groupOf, idx, type Role } from '../sim/config';
+import { BT, BLOCKS, BUILD_GROUPS, DIG_DEPTH, DIR4X, DIR4Z, DROWNED, F_STRUCT, KINDLE, LIGHT, LIT_BY_LIGHT, MAP, MAXY, PILE_CAP, RECIPES, RES_NAME, SEA, SPEND, TUNNEL, UNITS, colOf, costText, groupOf, idx, type ResKind, type Role } from '../sim/config';
+import type { CmdResult, Command } from '../sim/commands';
 import type { Game } from '../sim/game';
 import type { Block, PlanCell, ResNode } from '../sim/world';
 import type { Unit } from '../sim/units';
@@ -42,6 +43,18 @@ export interface ControlHost {
   setCut(level: number | null): void;
   /** A short marker in the world where an order went. */
   ping(x: number, y: number, z: number, kind: 'move' | 'attack' | 'gather'): void;
+  /** Give an order. In a game of one it is carried out at once; in a shared hold a moment later, by everyone. */
+  issue(cmd: Command, done?: (r: CmdResult) => void): void;
+  /** A line in this player's own feed. */
+  note(text: string, kind: 'info' | 'warn' | 'good' | 'bad'): void;
+  /** Open the ring of materials for these stockpiles, at a point on screen. */
+  pileMenu(ids: number[], x: number, y: number): void;
+  /** Point a place out to the other players. */
+  mark(x: number, y: number, z: number): void;
+  /** Open the line for writing to the other players. */
+  openChat(): void;
+  /** Close whatever small menu is open. Returns whether there was one. */
+  closePopups(): boolean;
 }
 
 type DragKind = 'box' | 'build' | 'dig' | 'tunnel' | 'erase' | 'orbit' | 'pan';
@@ -71,10 +84,14 @@ interface BoreStart {
 }
 
 const MAX_PLAN = 900;
+/** The most columns one drag of the dig or take-down tool takes in. */
+const MAX_COLS = 6000;
+/** What a stockpile can be set aside for, in the order R / F step through (null = whatever is brought first). */
+export const PILE_KINDS: readonly (ResKind | null)[] = [null, 'logs', 'wood', 'stone', 'ore', 'iron', 'flax', 'rope', 'brim', 'glass'];
 /** The longest staircase one drag lays out. */
 const MAX_FLIGHT = 12;
 /** The keys of the pieces in the toolbar group that is open, in order. Tab opens the next group. */
-export const BUILD_KEYS = ['1', '2', '3', '4', '5', '6'] as const;
+export const BUILD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const;
 const KEY_TOOL = new Map<string, number>(BUILD_KEYS.map((k, i) => [`Digit${k}`, i]));
 const PITCH_NAME = ['sloping down', 'level', 'sloping up'];
 
@@ -125,6 +142,15 @@ export class Controls {
   stairDir = 0;
   /** The cell where the player turned the stairs by hand; there their choice stands. */
   private stairHeld = '';
+  /** Rounded stone: which corner is rounded off where the walls around do not say, and whether the player has taken it in hand. */
+  cornerDir = 2;
+  private cornerHeld = false;
+  /** Corner stairs: the way in at the foot (index into DIR4X / DIR4Z), +4 when they turn to the right. */
+  winderDir = 0;
+  /** How many levels one drag of the dig tool marks. */
+  digDepth = 1;
+  /** What stockpiles laid out now are set aside for (null = whatever is brought first). */
+  pileKind: ResKind | null = null;
   /** Which toolbar group is open: masonry, works, war or wards. */
   group = 0;
   /** How a tunnel runs once it is under a roof: -1 down a level every cell, 0 level, 1 up. */
@@ -202,6 +228,11 @@ export class Controls {
     this.height = 3;
     this.stairDir = 0;
     this.stairHeld = '';
+    this.cornerDir = 2;
+    this.cornerHeld = false;
+    this.winderDir = 0;
+    this.digDepth = 1;
+    this.pileKind = null;
     this.group = 0;
     this.pitch = 0;
     this.cut = null;
@@ -215,6 +246,7 @@ export class Controls {
   setTool(tool: Tool): void {
     const same = tool.kind === this.tool.kind && (tool.kind !== 'build' || (this.tool.kind === 'build' && this.tool.type === tool.type));
     this.tool = same && tool.kind !== 'select' ? { kind: 'select' } : tool;
+    this.cornerHeld = false;
     if (this.tool.kind === 'build' && this.tool.type !== BT.Earth) this.group = groupOf(this.tool.type);
     this.cancelDrag();
     this.ghostKey = '';
@@ -516,6 +548,7 @@ export class Controls {
     const out: PlanCell[] = [];
     if (type === BT.Stairs) return this.stairCells(s, cx, cz);
     if (type === BT.Earth) return this.fillCells(s, cx, cz);
+    if (type === BT.Winder) return [{ x: cx, y: s.y, z: cz, type, dir: this.winderDir }];
     if (!def.drag) {
       for (let k = 0; k < def.stack; k++) out.push({ x: cx, y: s.y + k, z: cz, type });
       return out;
@@ -542,7 +575,9 @@ export class Controls {
     for (const [x, z] of cols) {
       if (out.length >= MAX_PLAN) break;
       if (!struct) {
-        out.push({ x, y: this.baseOf(x, z), z, type }); // a trap lies on whatever is there
+        // A trap or a pallet lies on whatever is there.
+        if (type === BT.Depot && this.pileKind) out.push({ x, y: this.baseOf(x, z), z, type, want: this.pileKind });
+        else out.push({ x, y: this.baseOf(x, z), z, type });
       } else if (this.height === 1) {
         out.push({ x, y: s.y, z, type }); // one level layer: a floor or a walkway
       } else {
@@ -553,7 +588,40 @@ export class Controls {
         for (let y = Math.max(b, colTop - 11); y <= colTop; y++) out.push({ x, y, z, type });
       }
     }
+    if (type === BT.Corner) this.turnCorners(out);
     return out;
+  }
+
+  /**
+   * Rounded stone turns its round corner outwards: away from the two walls it joins. Where the
+   * walls around give no single answer (or the player has turned it by hand), the corner they chose.
+   */
+  private turnCorners(cells: PlanCell[]): void {
+    const w = this.game.world;
+    const mine = new Set<number>();
+    for (const c of cells) mine.add(idx(c.x, c.y, c.z));
+    const wall = (x: number, y: number, z: number): boolean => {
+      if (x < 0 || z < 0 || x >= MAP || z >= MAP) return false;
+      const i = idx(x, y, z);
+      if (mine.has(i)) return true;
+      const b = w.blocks[w.cellBlock[i]];
+      return !!b && (BLOCKS[b.type].flags & F_STRUCT) !== 0 && b.type !== BT.Pillar;
+    };
+    for (const c of cells) {
+      let dir = this.cornerDir;
+      if (!this.cornerHeld) {
+        let pair = -1, n = 0;
+        for (let a = 0; a < 4; a++) {
+          const b = (a + 1) & 3;
+          if (wall(c.x + DIR4X[a], c.y, c.z + DIR4Z[a]) && wall(c.x + DIR4X[b], c.y, c.z + DIR4Z[b])) {
+            pair = a;
+            n++;
+          }
+        }
+        if (n === 1) dir = (pair + 2) & 3;
+      }
+      c.dir = dir;
+    }
   }
 
   private refreshGhost(dt: number): void {
@@ -585,7 +653,7 @@ export class Controls {
         cz = s.z;
       }
       if (s) {
-        key = `b${tool.type}:${s.x},${s.y},${s.z}:${cx},${cz}:${this.shift ? 1 : 0}${this.alt ? 1 : 0}:${this.height}:${this.stairDir}${this.stairHeld}:${w.blocks.length}:${w.terrain.version}`;
+        key = `b${tool.type}:${s.x},${s.y},${s.z}:${cx},${cz}:${this.shift ? 1 : 0}${this.alt ? 1 : 0}:${this.height}:${this.stairDir}${this.stairHeld}:${this.cornerDir}${this.cornerHeld ? 'h' : ''}:${this.winderDir}:${this.pileKind ?? ''}:${w.blocks.length}:${w.terrain.version}`;
         if (key !== this.ghostKey || this.ghostAge > 0.4) {
           const plan = this.buildCells(tool.type, s, cx, cz);
           const placeable = plan.filter((c) => w.canPlace(c.type, c.x, c.y, c.z));
@@ -596,7 +664,13 @@ export class Controls {
           });
           this.lastPlan = plan;
           this.lastPlanOk = plan.map((c) => okSet.has(idx(c.x, c.y, c.z)));
-          cells = plan.map((c, i) => ({ x: c.x, y: c.y, z: c.z, ok: this.lastPlanOk[i], stair: c.type === BT.Stairs ? (c.dir ?? 0) : undefined }));
+          cells = plan.map((c, i) => ({
+            x: c.x, y: c.y, z: c.z, ok: this.lastPlanOk[i],
+            stair: c.type === BT.Stairs ? (c.dir ?? 0) : undefined,
+            winder: c.type === BT.Winder ? (c.dir ?? 0) : undefined,
+            corner: c.type === BT.Corner ? (c.dir ?? 0) : undefined,
+            thin: c.type === BT.Pillar ? true : undefined,
+          }));
           const good = plan.filter((_, i) => this.lastPlanOk[i]);
           const cost = this.game.costOf(good);
           const res = this.game.res;
@@ -605,7 +679,9 @@ export class Controls {
           if (tool.type === BT.Stairs) {
             const flights = good.filter((c) => c.type === BT.Stairs).length;
             if (flights > 1) tip += ` · ${flights} levels up`;
-          } else if (def.drag && (def.flags & F_STRUCT)) tip += `${tip ? ' · ' : ''}${this.height} high`;
+          } else if (tool.type === BT.Winder) tip += `${tip ? ' · ' : ''}turns ${this.winderDir & 4 ? 'right' : 'left'}`;
+          else if (tool.type === BT.Depot) tip += `${tip ? ' · ' : ''}${this.pileKind ? `for ${RES_NAME[this.pileKind]}` : 'for anything'}`;
+          else if (def.drag && (def.flags & F_STRUCT)) tip += `${tip ? ' · ' : ''}${this.height} high`;
           const refused = plan.length - good.length;
           if (good.length === 0) {
             tip = !plan.length ? '' : tool.type === BT.Earth ? 'Earth can only be tipped onto open ground, and only so high' : 'Nothing to stand on here';
@@ -618,9 +694,12 @@ export class Controls {
           if (good.length && LIT_BY_LIGHT.includes(tool.type) && !w.inLight(good[0].x, good[0].z)) {
             tip += tool.type === BT.Relay ? ' · no light reaches here to pass on' : ' · no light reaches here: it will stand dark';
             bad = true;
-          } else if (good.length && tool.type === BT.Kindler && !w.cairnNear(good[0].x, good[0].z)) {
-            tip = `Set it within ${KINDLE.range} cells of a cold cairn light`;
-            bad = true;
+          } else if (good.length && tool.type === BT.Kindler) {
+            const cairn = w.cairnNear(good[0].x, good[0].z);
+            if (!cairn) {
+              tip = `Set it within ${KINDLE.range} cells of a cold or a drowned cairn light`;
+              bad = true;
+            } else if (cairn.foe) tip += ' · a drowned light: it will fight back';
           }
           this.setTip(tip, bad || short);
           this.view.setGhost(cells);
@@ -675,16 +754,24 @@ export class Controls {
         cols = [[p.x, p.z]];
       }
       const single = cols.length === 1 && p;
-      key = `${tool.kind}:${cols.length ? cols[0].join(',') : ''}:${cols.length}:${single && p ? p.y : ''}:${w.blocks.length}:${w.terrain.version}`;
+      key = `${tool.kind}:${cols.length ? cols[0].join(',') : ''}:${cols.length}:${single && p ? p.y : ''}:${this.digDepth}:${w.blocks.length}:${w.terrain.version}`;
       if (key !== this.ghostKey || this.ghostAge > 0.4) {
         if (tool.kind === 'dig') {
+          // The whole depth is shown where there is room to show it; over a wide area, the top level only.
+          const deep = cols.length * this.digDepth <= MAX_PLAN ? this.digDepth : 1;
+          let n = 0;
           for (const [x, z] of cols) {
             if (cells.length > MAX_PLAN) break;
             const hh = w.terrain.h[colOf(x, z)];
-            cells.push({ x, y: hh - 1, z, ok: w.canDig(x, z) });
+            const ok = w.canDig(x, z);
+            if (ok) n++;
+            for (let k = 1; k <= deep; k++) {
+              if (k > 1 && hh - k < SEA) break;
+              cells.push({ x, y: hh - k, z, ok });
+            }
           }
-          const n = cells.filter((c) => c.ok).length;
-          this.setTip(n ? `Dig ${n} ${n === 1 ? 'cell' : 'cells'} one level down` : 'Cannot dig here', n === 0);
+          const lv = this.digDepth === 1 ? 'one level' : `${this.digDepth} levels`;
+          this.setTip(n ? `Dig ${n} ${n === 1 ? 'cell' : 'cells'} ${lv} down (R / F)` : 'Cannot dig here', n === 0);
           this.view.setGhost(cells, 0xffb040, 0x8a3a30);
         } else {
           if (single && p && p.block) {
@@ -776,6 +863,12 @@ export class Controls {
     return out;
   }
 
+  /** Where the cursor rests on the world, for showing it to the other players. */
+  cursorWorld(): { x: number; y: number; z: number } | null {
+    const p = this.inside ? this.pick : null;
+    return p ? { x: p.px, y: p.py, z: p.pz } : null;
+  }
+
   /** What the thing under the cursor is and how it stands, when it is a store, a lamp or a cairn light. */
   private hoverText(ray: THREE.Ray): string {
     const g = this.game;
@@ -790,12 +883,30 @@ export class Controls {
       if (tc < 0 || tc > maxT + 1) continue;
       if (cx * cx + cy * cy + cz * cz - tc * tc > 1.1) continue;
       if (c.lit) return `Cairn light · lit. Wards work within ${LIGHT.cairn} cells of it`;
+      if (c.foe) {
+        if (g.time - c.kindled < 2) return `Drowned light · burning clean, ${Math.round(c.progress * 100)}%. Guard the kindling ward`;
+        return `Drowned light · it sends two in every ten of each night's raiders. A kindling ward within ${KINDLE.range} cells burns it clean in ${Math.round(KINDLE.time * DROWNED.slow)} s, and it will fight back`;
+      }
       if (g.time - c.kindled < 2) return `Cairn light · waking, ${Math.round(c.progress * 100)}%`;
       return `Cairn light · cold. Set a kindling ward within ${KINDLE.range} cells to wake it`;
     }
+    for (const h of w.loose.values()) {
+      if (this.cut !== null && h.y >= this.cut) continue;
+      const cx = h.x + 0.5 - o.x, cy = h.y + 0.25 - o.y, cz = h.z + 0.5 - o.z;
+      const tc = cx * d.x + cy * d.y + cz * d.z;
+      if (tc < 0 || tc > maxT + 0.5) continue;
+      if (cx * cx + cy * cy + cz * cz - tc * tc > 0.3) continue;
+      return `${h.n} ${RES_NAME[h.kind]} lying loose · ${g.roomFor(h.kind) > 0 ? 'the crew will carry it in' : 'no store has room for it: lay out a stockpile'}`;
+    }
     const b = p?.block;
-    if (!b || !b.built) return '';
-    if (b.type === BT.Depot) return b.stock > 0 && b.store ? `Stockpile · ${b.stock} of ${PILE_CAP} ${RES_NAME[b.store]}` : 'Stockpile · empty: it takes whatever is brought first';
+    if (!b) return '';
+    if (b.type === BT.Depot) {
+      const aside = b.want ? ` · kept for ${RES_NAME[b.want]}` : '';
+      if (!b.built) return `Stockpile, not yet built${aside}. Click to choose what it holds`;
+      if (b.stock > 0 && b.store) return `Stockpile · ${b.stock} of ${PILE_CAP} ${RES_NAME[b.store]}${b.want && b.want !== b.store ? ` · being cleared for ${RES_NAME[b.want]}` : aside}. Click to choose what it holds`;
+      return `Stockpile · empty${b.want ? aside : ': it takes whatever is brought first'}. Click to choose what it holds`;
+    }
+    if (!b.built) return '';
     if (LIT_BY_LIGHT.includes(b.type)) {
       const state = !b.on ? 'dark: no light reaches it' : b.type === BT.Spark && b.coolUntil > g.time ? 'cooling down' : 'lit';
       return `${BLOCKS[b.type].name} · ${state}`;
@@ -910,60 +1021,76 @@ export class Controls {
         break;
       case 'box':
         if (d.moved) this.boxSelect(d, e);
-        else this.clickSelect(ray, e.shiftKey);
+        else this.clickSelect(ray, e.shiftKey, e.clientX, e.clientY);
         break;
       case 'build': {
         if (this.tool.kind !== 'build' || !d.start) break;
         const type = this.tool.type;
         const c = BLOCKS[type].drag && d.moved ? (this.planeCell(ray, d.planeY) ?? d.start) : d.start;
         const plan = this.buildCells(type, d.start, c.x, c.z);
-        const res = game.placeBlueprints(plan);
-        if (res.placed > 0) {
-          this.host.sfx('blueprint');
-          if (res.refused > 0 && plan.length > 1) game.note(`${res.placed} laid out. ${res.refused} ${type === BT.Earth ? 'could not be filled' : 'had nothing to stand on'}.`, 'info');
-        } else {
-          this.host.sfx('error');
-          game.note(
+        const host = this.host;
+        const nothing = (): void => {
+          host.sfx('error');
+          host.note(
             type === BT.Earth
               ? 'Earth can only be tipped onto open ground, and no more than four levels above where the ground first lay.'
               : 'Nothing can stand there. Blocks need the ground, or another block, to carry them.',
             'warn',
           );
+        };
+        if (!plan.length) {
+          nothing();
+          break;
         }
+        host.issue({ k: 'plan', cells: plan }, (res) => {
+          if (res.n > 0) {
+            host.sfx('blueprint');
+            if (res.refused > 0 && plan.length > 1) host.note(`${res.n} laid out. ${res.refused} ${type === BT.Earth ? 'could not be filled' : 'had nothing to stand on'}.`, 'info');
+          } else nothing();
+        });
         break;
       }
       case 'tunnel': {
         if (!d.bore) break;
         const c = d.moved ? this.planeCell(ray, d.planeY) : null;
         const path = this.borePath(d.bore, c ? c.x : d.bore.x, c ? c.z : d.bore.z);
-        const n = game.markTunnel(path);
-        this.host.sfx(n ? 'blueprint' : 'error');
-        if (!n) game.note('No tunnel can be bored there: it is open already, at the waterline, or under the beacon.', 'warn');
+        const host = this.host;
+        const done = (r: CmdResult): void => {
+          host.sfx(r.n ? 'blueprint' : 'error');
+          if (!r.n) host.note('No tunnel can be bored there: it is open already, at the waterline, or under the beacon.', 'warn');
+        };
+        if (path.length) host.issue({ k: 'tunnel', path }, done);
+        else done({ n: 0, refused: 0 });
         break;
       }
       case 'dig': {
         if (!d.start) break;
         const c = this.planeCell(ray, d.planeY) ?? d.start;
-        const cols = rectCols(d.start.x, d.start.z, d.moved ? c.x : d.start.x, d.moved ? c.z : d.start.z, false).map(([x, z]) => ({ x, z }));
-        const n = game.markDig(cols);
-        this.host.sfx(n ? 'blueprint' : 'error');
-        if (!n) game.note('That ground cannot be dug: it is at the waterline, built on, or under the beacon.', 'warn');
+        const cols = rectCols(d.start.x, d.start.z, d.moved ? c.x : d.start.x, d.moved ? c.z : d.start.z, false).slice(0, MAX_COLS).map(([x, z]) => ({ x, z }));
+        const host = this.host;
+        host.issue({ k: 'dig', cols, depth: this.digDepth }, (r) => {
+          host.sfx(r.n ? 'blueprint' : 'error');
+          if (!r.n) host.note('That ground cannot be dug: it is at the waterline, built on, or under the beacon.', 'warn');
+        });
         break;
       }
       case 'erase': {
         if (!d.start) break;
+        const host = this.host;
         if (!d.moved) {
           const p = this.pickVoxel(ray);
           if (p && p.block) {
-            game.eraseBlock(p.block);
-            this.host.sfx('click');
-          } else if (p && game.eraseColumns([{ x: p.x, z: p.z }])) this.host.sfx('click');
+            host.issue({ k: 'erase', block: p.block.id });
+            host.sfx('click');
+          } else if (p)
+            host.issue({ k: 'eraseCols', cols: [{ x: p.x, z: p.z }] }, (r) => {
+              if (r.n) host.sfx('click');
+            });
           break;
         }
         const c = this.planeCell(ray, d.planeY) ?? d.start;
-        const cols = rectCols(d.start.x, d.start.z, c.x, c.z, false).map(([x, z]) => ({ x, z }));
-        const n = game.eraseColumns(cols);
-        this.host.sfx(n ? 'click' : 'error');
+        const cols = rectCols(d.start.x, d.start.z, c.x, c.z, false).slice(0, MAX_COLS).map(([x, z]) => ({ x, z }));
+        host.issue({ k: 'eraseCols', cols }, (r) => host.sfx(r.n ? 'click' : 'error'));
         break;
       }
     }
@@ -981,7 +1108,25 @@ export class Controls {
 
   // ---- selecting and ordering ---------------------------------------------------------------
 
-  private clickSelect(ray: THREE.Ray, add: boolean): void {
+  /** Every stockpile of the yard this one stands in (pallets no more than an aisle apart). */
+  private yardOf(b: Block): number[] {
+    const w = this.game.world;
+    const all = [...w.depots].map((id) => w.blocks[id]!);
+    for (const o of w.blocks) if (o && !o.built && o.type === BT.Depot) all.push(o);
+    const seen = new Set<number>([b.id]);
+    const queue = [b];
+    while (queue.length) {
+      const c = queue.pop()!;
+      for (const o of all) {
+        if (seen.has(o.id) || Math.abs(o.y - c.y) > 1 || Math.max(Math.abs(o.x - c.x), Math.abs(o.z - c.z)) > 2) continue;
+        seen.add(o.id);
+        queue.push(o);
+      }
+    }
+    return [...seen];
+  }
+
+  private clickSelect(ray: THREE.Ray, add: boolean, sx = 0, sy = 0): void {
     const pick = this.pickVoxel(ray);
     const u = this.pickUnit(ray, pick ? pick.t : 400, 0);
     const now = performance.now();
@@ -1009,6 +1154,13 @@ export class Controls {
       return;
     }
     this.lastClickId = 0;
+    // A stockpile: choose what it holds (with Shift, the whole yard).
+    const pile = pick?.block;
+    if (pile && pile.type === BT.Depot) {
+      this.host.pileMenu(add ? this.yardOf(pile) : [pile.id], sx, sy);
+      this.host.sfx('select');
+      return;
+    }
     if (!add && this.selected.size) this.select([]);
   }
 
@@ -1045,12 +1197,12 @@ export class Controls {
         return r === 'guard' || r === 'archer';
       });
       if (fighters.length) {
-        game.orderAttack(fighters, foe.id);
+        this.host.issue({ k: 'attack', ids: fighters, target: foe.id });
         this.host.ping(foe.x, foe.y + 0.2, foe.z, 'attack');
         this.host.sfx('order');
       } else {
         this.host.sfx('error');
-        game.note('Only guards and archers fight. Arm some of the crew in the Crew panel.', 'warn');
+        this.host.note('Only guards and archers fight. Arm some of the crew in the Crew panel.', 'warn');
       }
       return;
     }
@@ -1059,7 +1211,7 @@ export class Controls {
     if (shop && shop.built && RECIPES[shop.type]) {
       const hands = ids.map((id) => game.byId.get(id)!).filter((u) => u.role !== 'guard' && u.role !== 'archer');
       if (hands.length) {
-        for (const u of hands) if (u.role !== 'crafter') game.setRole(u, 'crafter');
+        this.host.issue({ k: 'craft', ids: hands.map((u) => u.id) });
         this.host.ping(shop.x + 0.5, shop.y + 0.1, shop.z + 0.5, 'gather');
         this.host.sfx('order');
       } else this.host.sfx('error');
@@ -1072,7 +1224,7 @@ export class Controls {
         return r !== 'guard' && r !== 'archer';
       });
       if (hands.length) {
-        game.orderGather(hands, node);
+        this.host.issue({ k: 'gather', ids: hands, node: node.id });
         this.host.ping(node.x + 0.5, node.y + 0.1, node.z + 0.5, 'gather');
         this.host.sfx('order');
       } else this.host.sfx('error');
@@ -1085,7 +1237,7 @@ export class Controls {
       this.host.sfx('error');
       return;
     }
-    game.orderMove(ids, cell);
+    this.host.issue({ k: 'move', ids, cell });
     const cx = cell % MAP;
     const cz = ((cell / MAP) | 0) % MAP;
     const cy = (cell / (MAP * MAP)) | 0;
@@ -1111,6 +1263,7 @@ export class Controls {
     if (e.metaKey || e.ctrlKey) return;
     if (e.code === 'Escape') {
       e.preventDefault();
+      if (this.host.closePopups()) return;
       if (!this.enabled) {
         this.host.openMenu();
         return;
@@ -1136,6 +1289,7 @@ export class Controls {
     }
     if (e.code.startsWith('Digit')) return;
     const stairs = this.tool.kind === 'build' && this.tool.type === BT.Stairs;
+    const piece = this.tool.kind === 'build' ? this.tool.type : BT.None;
     // The two level keys are also read by the character typed, so they sit right on any keyboard layout.
     const code = e.key === ',' ? 'Comma' : e.key === '.' ? 'Period' : e.code;
     switch (code) {
@@ -1182,10 +1336,32 @@ export class Controls {
           const now = s ? this.stairDirAt(s) : this.stairDir;
           this.stairDir = (now + (e.code === 'KeyR' ? 1 : 3)) & 3;
           this.stairHeld = s ? `${s.x},${s.y},${s.z}` : '';
+        } else if (piece === BT.Winder) {
+          // R turns the way in a quarter; F swaps the hand the stairs turn to.
+          this.winderDir = e.code === 'KeyR' ? (this.winderDir & 4) | ((this.winderDir + 1) & 3) : this.winderDir ^ 4;
+        } else if (piece === BT.Depot) {
+          const i = PILE_KINDS.indexOf(this.pileKind);
+          this.pileKind = PILE_KINDS[(i + (e.code === 'KeyR' ? 1 : PILE_KINDS.length - 1)) % PILE_KINDS.length];
         } else if (this.tool.kind === 'tunnel') this.pitch = Math.max(-1, Math.min(1, this.pitch + (e.code === 'KeyR' ? 1 : -1)));
+        else if (this.tool.kind === 'dig') this.digDepth = Math.max(1, Math.min(DIG_DEPTH, this.digDepth + (e.code === 'KeyR' ? 1 : -1)));
         else this.height = e.code === 'KeyR' ? Math.min(8, this.height + 1) : Math.max(1, this.height - 1);
         this.ghostKey = '';
         this.host.toolChanged();
+        break;
+      case 'KeyZ':
+        if (piece === BT.Corner) {
+          // Turn the round corner by hand; it stays as turned until another tool is taken up.
+          this.cornerDir = (this.cornerHeld ? this.cornerDir + 1 : this.cornerDir) & 3;
+          this.cornerHeld = true;
+          this.ghostKey = '';
+        }
+        break;
+      case 'KeyV':
+        if (this.pick) this.host.mark(this.pick.px, this.pick.py, this.pick.pz);
+        break;
+      case 'Enter':
+        e.preventDefault();
+        this.host.openChat();
         break;
       case 'KeyB':
         this.host.toggleBell();
@@ -1289,9 +1465,14 @@ export class Controls {
       if (t.type === BT.Stairs) return 'Stairs: click to set one flight (R / F turn it), or drag from the bottom step to run a staircase up, with stone laid under it. Right-click to finish.';
       if (t.type === BT.Earth) return 'Fill: drag over the ground to raise it one level with earth you have dug. Drag again to go higher. Right-click to finish.';
       if (t.type === BT.Span) return 'Bridge span: drag from the shore out over the water. Spans carry themselves six cells from their last support; a pier of stone or timber under the deck takes a bridge further. Shift-drag lays a wider deck.';
-      if (t.type === BT.Depot) return 'Stockpile: click or drag a row of pallets; Shift-drag lays out a yard with aisles. Each pallet holds 20 of one material, whatever is brought to it first.';
+      if (t.type === BT.Depot) {
+        return `Stockpile: click or drag a row of pallets; Shift-drag lays out a yard with aisles. Each holds 20 of one material: ${this.pileKind ? `these are kept for ${RES_NAME[this.pileKind]}` : 'whatever is brought first'} (R / F choose). Click a pallet later to change it.`;
+      }
+      if (t.type === BT.Corner) return `Rounded stone: a block with one corner rounded off, for towers and wall corners. Drag like a wall, ${this.height} high (R / F); the round side turns outwards by itself, or press Z to turn it. Shift-drag two by two for a round turret.`;
+      if (t.type === BT.Pillar) return `Pillar: a slender post, ${this.height} high (R / F), that carries what is built on it. The crew walks past it and archers shoot past it. A deck reaches one cell out from each pillar.`;
+      if (t.type === BT.Winder) return `Corner stairs: one flight that turns a quarter as it climbs, ${this.winderDir & 4 ? 'to the right' : 'to the left'}. R turns the way in, F swaps the hand. Stack them for a winding stair in a tower one cell wide.`;
       if (t.type === BT.Relay) return 'Relay lamp: set it inside the ring of light and it throws a ring of its own. Wards only work where light reaches. Right-click to finish.';
-      if (t.type === BT.Kindler) return 'Kindling ward: set it within three cells of a cold cairn light on a skerry. It wakes the cairn in under a minute, and needs no light of its own.';
+      if (t.type === BT.Kindler) return 'Kindling ward: set it within three cells of a cairn light on a skerry. A cold one wakes in under a minute. A drowned one takes twice as long and calls things out of the water to break the ward: bring guards.';
       if (LIT_BY_LIGHT.includes(t.type)) return `${def.name}: click to place, inside a ring of light. Outside the rings it stands dark and does nothing. Right-click to finish.`;
       if (def.drag && def.flags & F_STRUCT) {
         return `${def.name}: drag to draw a wall, ${this.height} high (R / F). Shift-drag fills, Alt-drag draws a ring. Two high stops raiders. Right-click to finish.`;
@@ -1299,7 +1480,7 @@ export class Controls {
       if (def.drag) return `${def.name}: click or drag along the ground. Right-click to finish.`;
       return `${def.name}: click to place. Right-click to finish.`;
     }
-    if (t.kind === 'dig') return 'Dig: drag over ground to lower it one level; drag again to go deeper. Soil gives earth, rock gives stone, lodes give ore and brimstone. Right-click to finish.';
+    if (t.kind === 'dig') return `Dig: drag over ground to lower it ${this.digDepth === 1 ? 'one level' : `${this.digDepth} levels`} (R / F set the depth, up to ${DIG_DEPTH}). Soil gives earth, rock gives stone, lodes give ore and brimstone. Right-click to finish.`;
     if (t.kind === 'tunnel') {
       return 'Tunnel: point at a bank or a pit wall and drag into it, or drag across open ground to cut a way down. R / F slope it up or down. C cuts the view open so you can see inside (, and . move the cut).';
     }

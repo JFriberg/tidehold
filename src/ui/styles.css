@@ -283,6 +283,37 @@ button:disabled {
   font-style: normal;
   font-size: 11px;
   color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+/*
+ * Goods of this kind lie loose on the ground: outside the stores, so outside a solid outline. The tag
+ * sits on the corner of the chip, where it takes no room in a row that has none to spare.
+ */
+.chip {
+  position: relative;
+}
+
+#resources .chip.lying:not(.raw) i {
+  display: block;
+  position: absolute;
+  top: -6px;
+  right: 0;
+  padding: 0 4px;
+  border: 1px dotted var(--amber);
+  border-radius: 6px;
+  background: rgba(16, 20, 26, 0.94);
+  color: var(--amber);
+  font-size: 10px;
+  line-height: 13px;
+  pointer-events: none;
+}
+
+.chip.raw.lying i {
+  padding: 1px 4px;
+  border: 1px dotted currentColor;
+  border-radius: 6px;
+  color: var(--amber);
 }
 
 .chip.short b {
@@ -1384,5 +1415,274 @@ button.link {
   * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ---- playing together: the lobby on the title screen ------------------------------------------ */
+
+.lobby {
+  margin-top: 18px;
+  padding: 14px 16px;
+  width: min(460px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.lobby-lede {
+  margin: 0 0 12px;
+  color: var(--ink-dim);
+  line-height: 1.45;
+}
+
+.lobby-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.lobby-row label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-dim);
+}
+
+#mp-name,
+#mp-room {
+  width: 132px;
+}
+
+.lobby-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-family: var(--serif);
+  font-size: 16px;
+}
+
+.lobby-head b {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.lobby-head .link {
+  font-family: var(--sans);
+  font-size: 12px;
+}
+
+#mp-players {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 8px;
+}
+
+.pchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  background: rgba(233, 228, 214, 0.07);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.pchip i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--c, #fff);
+  box-shadow: 0 0 6px var(--c, #fff);
+}
+
+.pchip em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+
+#mp-chat {
+  height: 92px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+#mp-chat div b,
+.note b {
+  font-weight: 600;
+}
+
+#mp-say {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.lobby-status {
+  margin-top: 8px;
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.lobby-status.bad {
+  color: var(--red);
+}
+
+/* ---- playing together: in the game ------------------------------------------------------------ */
+
+#players {
+  position: absolute;
+  left: 12px;
+  top: 404px;
+  width: 218px;
+  padding: 7px 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+#players .pchip {
+  font-size: 12px;
+  padding: 2px 8px 2px 6px;
+}
+
+#chatbar {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 24px));
+  padding: 6px;
+  pointer-events: auto;
+}
+
+#chatbar input {
+  width: 100%;
+}
+
+#catchup {
+  position: absolute;
+  top: 120px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  font-family: var(--serif);
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+#catchup .bar {
+  margin-top: 6px;
+  width: 220px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(233, 228, 214, 0.14);
+  overflow: hidden;
+}
+
+#catchup .bar > div {
+  height: 100%;
+  background: var(--amber);
+}
+
+/* ---- the ring of materials: what a stockpile is kept for --------------------------------------- */
+
+#pilemenu {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+#pilemenu .hoop {
+  position: absolute;
+  left: -84px;
+  top: -84px;
+  width: 168px;
+  height: 168px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: radial-gradient(circle, rgba(13, 21, 29, 0) 34%, rgba(13, 21, 29, 0.72) 36%, rgba(13, 21, 29, 0.72) 100%);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+}
+
+#pilemenu button {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  pointer-events: auto;
+  transition: transform 0.08s ease, border-color 0.08s ease;
+}
+
+#pilemenu button svg {
+  width: 21px;
+  height: 21px;
+}
+
+#pilemenu button:hover {
+  transform: scale(1.14);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+#pilemenu button.on {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #1b1408;
+}
+
+#pilemenu .what {
+  position: absolute;
+  left: -110px;
+  top: 92px;
+  width: 220px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  #players {
+    position: static;
+    width: auto;
+    max-width: 100%;
+  }
+
+  #chatbar {
+    bottom: 150px;
+  }
+}
+
+@media (max-width: 520px) {
+  .lobby {
+    padding: 11px 12px;
+  }
+
+  #mp-name,
+  #mp-room {
+    width: 110px;
   }
 }

@@ -551,6 +551,10 @@ function kindler(root: THREE.Group): void {
  * skerry. About two metres to its copper cap. It is the beacon's small cousin: the same green cap
  * and iron bars, but squat and rough. Two lenses, of which the game shows one: `cold` (dull, grey)
  * until it has been woken, `light` after; `beams` is a shaft of light standing up from it in the dark.
+ *
+ * A drowned light is the same lamp after the sea has had it: `growth` is the dark shell that has
+ * closed over the cairn, with weed hung from the cap; `coldfire` is the raiders' own cold fire in
+ * the lens, and `gloom` the shaft of it that stands over the skerry. Lit clean, all three go.
  * Origin: the middle of its cell, at ground level.
  */
 export function cairnObject(seed: number): THREE.Group {
@@ -614,6 +618,62 @@ export function cairnObject(seed: number): THREE.Group {
   beams.renderOrder = 4;
   beams.frustumCulled = false;
   root.add(beams);
+
+  // What the sea makes of a lamp it has taken: plates of the same dark shell the raiders wear,
+  // lapped over the boulders like scales, barnacles in the joints, weed hanging from the cap.
+  const growth: Geo[] = [];
+  const shell: Skin = { c: [P.chitin, P.chitinLight], rough: 0.42, vary: 0.1 };
+  const rg = (k: number): number => ((Math.sin((s0 + k) * 12.9898) * 43758.5453) % 1 + 1) % 1;
+  for (let i = 0; i < 9; i++) {
+    const tier = i % 3;
+    const a = (i / 9) * Math.PI * 2 + tier * 0.7;
+    const rr = 0.56 - tier * 0.13;
+    const plate = boulder(0.4 - tier * 0.05, 0.09, 0.32 - tier * 0.04, 5, s0 + 300 + i, shell);
+    // Each plate leans in against the cairn, its upper edge under the one above.
+    growth.push(plate.rotateZ(1.05 - tier * 0.12).rotateY(-a).translate(Math.cos(a) * rr, 0.2 + tier * 0.3, Math.sin(a) * rr));
+  }
+  growth.push(boulder(0.42, 0.11, 0.4, 5, s0 + 333, shell).rotateZ(0.2).translate(0.02, 1.08, 0));
+  for (let i = 0; i < 10; i++) {
+    const a = rg(i) * Math.PI * 2;
+    const y = 0.12 + rg(i + 40) * 0.9;
+    const rr = 0.56 - y * 0.3;
+    growth.push(cyl(0.014, 0.038, 0.05, 5, { c: P.barnacle, rough: 1, vary: 0.08 }).rotateZ(-1.1).rotateY(-a).translate(Math.cos(a) * rr, y, Math.sin(a) * rr));
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + 0.3;
+    const cx = Math.cos(a), cz = Math.sin(a);
+    const len = 0.5 + rg(i + 80) * 0.5;
+    growth.push(
+      tube([[cx * 0.27, 1.62, cz * 0.27], [cx * 0.34, 1.62 - len * 0.5, cz * 0.34], [cx * (0.36 + rg(i) * 0.1), 1.62 - len, cz * (0.36 + rg(i) * 0.1)]], (t) => 0.034 - t * 0.02, 4, {
+        c: [P.kelp, P.leafDark], rough: 0.5, vary: 0.1,
+      }),
+    );
+  }
+  const grown = part(model(growth, { dist: 0.35, strength: 0.7 }), 'growth');
+  grown.visible = false;
+  root.add(grown);
+  const coldfire = part(model([lathe([[0, 0], [0.1, 0.05], [0.15, 0.18], [0.1, 0.31], [0, 0.36]], 8, { c: P.glow, glow: 3.2, rough: 1, smooth: true }, 'none')], false), 'coldfire', false);
+  coldfire.position.set(0, 1.22, 0);
+  coldfire.visible = false;
+  root.add(coldfire);
+  const murk = new THREE.CylinderGeometry(1.3, 0.14, 13, 12, 1, true).translate(0, 6.5, 0).toNonIndexed();
+  const mp = murk.getAttribute('position');
+  const mcol: number[] = [];
+  for (let i = 0; i < mp.count; i++) {
+    const k = (1 - Math.min(1, mp.getY(i) / 13)) ** 2.2;
+    mcol.push(k * 0.34, k * 0.9, k);
+  }
+  murk.setAttribute('color', new THREE.Float32BufferAttribute(mcol, 3));
+  const gloom = new THREE.Mesh(
+    murk,
+    new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }),
+  );
+  gloom.name = 'gloom';
+  gloom.position.set(0, 1.5, 0);
+  gloom.renderOrder = 4;
+  gloom.frustumCulled = false;
+  gloom.visible = false;
+  root.add(gloom);
   return root;
 }
 

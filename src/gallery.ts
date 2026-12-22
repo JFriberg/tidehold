@@ -11,7 +11,7 @@ import { P } from './art/palette';
 import * as build from './art/build';
 import { BT } from './sim/config';
 import { beaconObject, cairnObject, deviceObject } from './art/machines';
-import { GOODS, goods } from './art/goods';
+import { FILL_LEVELS, GOODS, goods, looseGoods, pileKerb } from './art/goods';
 import * as nature from './art/nature';
 import { LOAD } from './art/folk';
 import { ROLES, UNITS, type ResKind, type Role, type UnitKind } from './sim/config';
@@ -204,42 +204,113 @@ scenes.lamps = {
     const hotOne = add(deviceObject(BT.Spark), 4.5, 0, -2.4);
     hotOne.getObjectByName('light')!.visible = false;
     hotOne.getObjectByName('hot')!.visible = true;
-    // A cairn light cold, and one woken.
+    // A cairn light cold, one woken, and one drowned.
     add(cairnObject(0.2), -2.2, 0, 2.8);
     const lit = add(cairnObject(0.7), 1.2, 0, 2.8);
     lit.getObjectByName('cold')!.visible = false;
     lit.getObjectByName('light')!.visible = true;
+    const drowned = add(cairnObject(0.45), 4.6, 0, 2.8);
+    drowned.getObjectByName('cold')!.visible = false;
+    for (const name of ['growth', 'coldfire', 'gloom']) drowned.getObjectByName(name)!.visible = true;
     unit('worker', 'crafter', -4.5, 0.9, Math.PI);
     unit('worker', 'builder', -0.5, 2.8, Math.PI / 2);
   },
 };
 
-// A stockpile yard with every material at its three sizes, and a bridge of spans with its rails.
+// The pieces this round added to the masonry: rounded stone, pillars and corner stairs, alone and built with.
+scenes.masonry = {
+  view: [0, 1.4, 0, 12],
+  build() {
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    const round = [build.cornerBlock(0), build.cornerBlock(1)];
+    const pil = [0, 1, 2, 3].map((p) => build.pillarBlock(p));
+    const turnR = build.winderBlock(1), turnL = build.winderBlock(-1);
+    const Q = Math.PI / 2;
+    let k = 5;
+    const pick = (): Geo => stone[(k = (k * 73 + 11) % 101) % 3];
+    // One of each, in a row at the front: rounded whole and broken, a pillar alone and cracked, both hands of corner stair, and one damaged.
+    put(round[0], -6, 0.5, 4.5);
+    put(round[1], -4.5, 0.5, 4.5);
+    put(pil[0], -3, 0.5, 4.5);
+    put(build.pillarBlock(0, 1), -1.5, 0.5, 4.5);
+    put(turnR, 0, 0.5, 4.5);
+    put(turnL, 1.5, 0.5, 4.5);
+    put(build.winderBlock(1, 1), 3, 0.5, 4.5);
+    // A round turret, two cells across and four high, with a wall running into it and its corner rounded.
+    for (let y = 0; y < 4; y++) {
+      for (let d = 0; d < 4; d++) {
+        const x = d === 0 || d === 3 ? -5 : -6, z = d < 2 ? 0 : -1;
+        // dir d: the round corner lies between DIR4[d] and DIR4[d + 1].
+        const dir = x === -5 ? (z === 0 ? 0 : 3) : z === 0 ? 1 : 2;
+        put(round[y === 1 && d === 2 ? 1 : 0], x + 0.5, y + 0.5, z + 0.5, -dir * Q);
+      }
+    }
+    for (let x = -4; x < 0; x++) for (let y = 0; y < 3; y++) put(pick(), x + 0.5, y + 0.5, 0.5);
+    for (let z = -3; z < 0; z++) for (let y = 0; y < 3; y++) put(pick(), 0.5, y + 0.5, z + 0.5);
+    for (let y = 0; y < 3; y++) put(round[0], 0.5, y + 0.5, 0.5, 0);
+    // An arcade: pillars three high carrying a deck of stone, open underneath.
+    for (let i = 0; i < 4; i++) {
+      const x = 2.5 + i * 2;
+      put(pil[1], x, 0.5, -2.5);
+      put(pil[2], x, 1.5, -2.5);
+      put(pil[3], x, 2.5, -2.5);
+    }
+    for (let x = 2; x < 9; x++) put(pick(), x + 0.5, 3.5, -2.5);
+    unit('worker', 'builder', 5.5, -2.5, Q);
+    // A winding stair: four right-hand flights round one newel, each a level up and carried on stone.
+    const well: [number, number, number][] = [[0, 0, 0], [0, 1, 1], [-1, 1, 2], [-1, 0, 3]];
+    well.forEach(([cx, cz, dir], lvl) => {
+      for (let y = 0; y < lvl; y++) put(pick(), 7.5 + cx, y + 0.5, 3.5 + cz);
+      put(turnR, 7.5 + cx, lvl + 0.5, 3.5 + cz, -dir * Q);
+    });
+    unit('worker', 'quarrier', 7.5, 3.5, Q).y = GROUND + 0.5;
+    // A stair that turns a corner: a straight flight, a corner stair, a straight flight, up to a landing.
+    const flight = build.stairsBlock(0);
+    put(flight, 2.5, 0.5, 1.5);
+    put(pick(), 3.5, 0.5, 1.5);
+    put(turnR, 3.5, 1.5, 1.5);
+    for (let y = 0; y < 2; y++) put(pick(), 3.5, y + 0.5, 2.5);
+    put(flight, 3.5, 2.5, 2.5, -Q);
+    for (let y = 0; y < 3; y++) put(pick(), 3.5, y + 0.5, 3.5);
+    unit('worker', 'woodcutter', 3.5, 3.5, 0).y = GROUND + 3;
+  },
+};
+
+// A stockpile yard with every material at its five sizes, the same materials lying loose, and a bridge of spans with its rails.
 scenes.stores = {
   view: [0, 0.6, 0, 9.5],
   build() {
+    const kerb = pileKerb();
+    const paint: Partial<Record<ResKind, number>> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc };
     GOODS.forEach((k, i) => {
-      for (let level = 0; level < 3; level++) {
-        const x = -4.95 + i * 1.1, z = -3.6 + level * 1.3;
+      for (let level = 0; level < FILL_LEVELS; level++) {
+        const x = -4.95 + i * 1.1, z = -5.2 + level * 1.15;
         add(deviceObject(BT.Depot), x, 0, z);
         put(goods(k, level), x, 0.085, z);
+        if (level === 0 && paint[k]) {
+          const m = put(kerb, x, 0, z);
+          m.material = (m.material as THREE.MeshStandardMaterial).clone();
+          (m.material as THREE.MeshStandardMaterial).color.setHex(paint[k]!);
+        }
       }
+      // And lying loose, at its three sizes.
+      if (k !== 'earth') for (let level = 0; level < 3; level++) put(looseGoods(k, level), -4.95 + i * 1.1, 0, 5 + level * 1.1, i * 0.7);
     });
     // A bridge: six spans in a row, the fourth one damaged, rails on both open sides.
     const span = [build.spanBlock(0), build.spanBlock(1)];
     const rail = build.spanRail();
     const stone = build.stoneBlock(0);
-    for (const x of [-4.5, 2.5]) put(stone, x, 0.5, 2.5);
+    for (const x of [-4.5, 2.5]) put(stone, x, 0.5, 2.6);
     for (let i = 0; i < 6; i++) {
-      put(span[i === 3 ? 1 : 0], -3.5 + i, 0.5, 2.5);
-      put(rail, -3.5 + i, 0.5, 2.5);
-      put(rail, -3.5 + i, 0.5, 2.5, Math.PI);
+      put(span[i === 3 ? 1 : 0], -3.5 + i, 0.5, 2.6);
+      put(rail, -3.5 + i, 0.5, 2.6);
+      put(rail, -3.5 + i, 0.5, 2.6, Math.PI);
     }
     // One span and one rail alone.
-    put(span[0], 4.6, 0.5, 2.5);
-    put(span[1], 6.2, 0.5, 2.5);
-    put(rail, 4.6, 0.5, 4.3);
-    unit('worker', 'builder', -1.5, 2.5, Math.PI / 2).y = GROUND + 1;
+    put(span[0], 4.6, 0.5, 2.6);
+    put(span[1], 6.2, 0.5, 2.6);
+    put(rail, 7.6, 0.5, 2.6);
+    unit('worker', 'builder', -1.5, 2.6, Math.PI / 2).y = GROUND + 1;
   },
 };
 
@@ -262,7 +333,7 @@ stage.scene.add(unitsView.group);
 let pose = 'idle';
 
 function unit(kind: UnitKind, role: Role, x: number, z: number, yaw = 0): Unit {
-  const u = makeUnit(kind, kind === 'worker' ? 0 : 1, 0, Math.random);
+  const u = makeUnit(1, kind, kind === 'worker' ? 0 : 1, 0, Math.random);
   u.role = role;
   u.x = root.position.x + x;
   u.y = GROUND;
