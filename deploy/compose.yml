@@ -21,7 +21,7 @@ services:
     build:
       # The game already built, from the branch CI publishes: the build is a copy of files.
       # (CI points this at the folder it has just put together, to test it before publishing.)
-      context: ${TIDEHOLD_CONTEXT:-https://github.com/JFriberg/castle-story.git#deploy}
+      context: ${TIDEHOLD_CONTEXT:-https://github.com/JFriberg/tidehold.git#deploy}
     # A public game server, held tightly: nothing to write to, no capabilities, and a ceiling on
     # memory, processor, processes and log size.
     read_only: true

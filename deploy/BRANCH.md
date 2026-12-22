@@ -10,7 +10,7 @@ deploys, and a deploy that cannot find the branch fails.
 A server builds the image straight from this branch, without npm:
 
 ```
-docker build -t tidehold https://github.com/JFriberg/castle-story.git#deploy
+docker build -t tidehold https://github.com/JFriberg/tidehold.git#deploy
 docker run --rm -p 8080:8080 tidehold
 ```
 
