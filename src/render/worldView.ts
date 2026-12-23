@@ -1,16 +1,18 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, F_STRUCT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
+import { BT, BLOCKS, BEACON, F_STRUCT, MAP, TURNS_FLAT, extent, isShaped, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
 import { PK_ARROW, PK_BOLT, PK_SPARK } from '../sim/game';
 import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG, DK_ROCK } from '../sim/physics';
 import { hash2 } from '../sim/rng';
-import type { Cairn, Ev } from '../sim/world';
-import { GATE_HINGE, cornerBlock, gateFrame, gateLeaf, longStone, planGate, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { isLamp } from '../sim/world';
+import type { Block, Cairn, Ev } from '../sim/world';
+import { GATE_HINGE, cornerBlock, gateFrame, gateLeaf, longStone, planGate, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, lampBracket, ropeCleat, ropeLine, RAIL_TOP, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { masonryBlock, planMasonry } from '../art/masonry';
 import { isMat, keptGoods, keptLevel, lyingGoods, lyingLevel, rackFlag } from '../art/arms';
 import { type Mat, fillLevel, goods, logPiece, pileKerb } from '../art/goods';
 import { artMaterial, modelMaterial } from '../art/kit';
-import { beaconObject, cairnObject, deviceObject } from '../art/machines';
-import { arrow, brimCrystals, fallenRock, flaxPlant, orderMark, oreLumps, oreRock, pebbles, pine, pineFar, pineShade, rock, rowan, rowanFar, rowanShade, shotStone, sparkMote, spiritWisp, tarBall, tuft, vent } from '../art/nature';
+import { SAW, WORK_SIZE, beaconObject, cairnObject, deviceObject } from '../art/machines';
+import { areaPeg, arrow, brimCrystals, fallenRock, flaxPlant, orderMark, oreLumps, oreRock, pebbles, pine, pineFar, pineShade, rock, rowan, rowanFar, rowanShade, shotStone, sparkMote, spiritWisp, tarBall, tuft, vent } from '../art/nature';
 import { PAL, TRADE } from '../art/palette';
 
 /** A growable instanced mesh that is refilled from scratch whenever its contents change. */
@@ -247,6 +249,7 @@ const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
 const ROCK_TINT: Record<number, THREE.Color> = { 0: new THREE.Color(0.86, 0.86, 0.85), 2: new THREE.Color(0.95, 0.62, 0.5), 5: new THREE.Color(1.0, 0.86, 0.38) };
 /** What a loose block is drawn as once it has come down: built of stone, or of timber. */
 const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+for (let t = BT.Loop; t <= BT.Bollard; t++) STONE_BUILT.add(t);
 /** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
 const KERB: Record<ResKind, number> = {
   logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, gravel: 0x8d857a,
@@ -267,6 +270,14 @@ const QUARTER = Math.PI / 2;
 const LAMP_LIFT: Partial<Record<BT, number>> = { [BT.Relay]: 1.66, [BT.Ward]: 1.25, [BT.Spark]: 0.8, [BT.Mend]: 0.75, [BT.Kindler]: 0.8 };
 /** A stockpile is turned by quarters; its kerb and what lies on it turn with it. */
 const pileTurn = (seed: number): number => (Math.floor(seed * 64) & 3) * QUARTER;
+/** The middle of a piece's foot. */
+const midOf = (b: Block): [number, number] => {
+  const [ex, , ez] = extent(b.type, b.dir);
+  return [b.x + ex / 2, b.z + ez / 2];
+};
+/** How a device is turned: a piece two cells long lies the way it was laid (either way round), a lamp any way, a pallet by quarters. */
+const deviceTurn = (b: Block): number =>
+  TURNS_FLAT.includes(b.type) ? (b.dir & 1 ? QUARTER : 0) + (b.seed > 0.5 ? Math.PI : 0) : TURNED.has(b.type) ? b.seed * Math.PI * 2 : SQUARED.has(b.type) ? pileTurn(b.seed) : 0;
 
 /** One thread of light, from where it comes to where it goes; a mote runs along it that way. */
 interface Thread {
@@ -297,6 +308,26 @@ export interface GhostCell {
   thin?: boolean;
   /** Set when the piece fills more than this one cell: how many cells along x, up and along z, from this corner. */
   box?: readonly [number, number, number];
+  /** Set when the cell is a shaped stone: which, and the way it is turned. */
+  shaped?: BT;
+  turn?: number;
+}
+
+/** The shaped stones, in the order of their numbers. */
+const SHAPED: readonly BT[] = Array.from({ length: BT.Bollard - BT.Loop + 1 }, (_, i) => (BT.Loop + i) as BT);
+/**
+ * How a shaped stone is turned and where its middle is. The models face +z; `dir` names the side
+ * the face is turned to. The long bay stone lies over two cells: `dir` & 1 says along which axis,
+ * `dir` & 2 that its curve faces the other way.
+ */
+function shapedPose(type: BT, x: number, y: number, z: number, dir: number, p: THREE.Vector3): number {
+  if (type === BT.LongBay) {
+    const turned = (dir & 1) === 1;
+    p.set(x + (turned ? 0.5 : 1), y + 0.5, z + (turned ? 1 : 0.5));
+    return (turned ? QUARTER : 0) + (dir & 2 ? Math.PI : 0);
+  }
+  p.set(x + 0.5, y + 0.5, z + 0.5);
+  return (1 - (dir & 3)) * QUARTER;
 }
 
 /** A lamp the night shows: a brazier, a ward, a furnace at work. */
@@ -358,6 +389,10 @@ export class WorldView {
   private readonly bpCorner: Pool;
   private readonly bpPillar: Pool;
   private readonly bpWinder: Pool[];
+  /** The shaped stones: whole and broken of each, and their plain shapes for plans and for the cursor. */
+  private readonly masonry = new Map<number, Pool[]>();
+  private readonly bpMasonry = new Map<number, Pool>();
+  private readonly ghostMasonry = new Map<number, Pool>();
   private readonly ghostCorner: Pool;
   private readonly ghostPillar: Pool;
   private readonly ghostWinder: Pool[];
@@ -388,11 +423,20 @@ export class WorldView {
   private readonly motes: Pool;
   /** The fallen who wait by the lamp, and the marks over what the keeper pointed at. */
   private readonly wisps: Pool;
+  private readonly pegs: Pool;
+  /** The place of work to show lit (the one the pointer is over in the Work panel), or 0. */
+  hotArea = 0;
   private readonly marks: Pool;
   private readonly digs: Pool;
   private readonly bores: Pool;
   private readonly spans: Pool[];
   private readonly rails: Pool;
+  /** The ropes a bridge hangs from, and where they are made fast on their posts. */
+  private readonly ropeLines: Pool;
+  private readonly cleats: Pool;
+  private ropeSeen = -1;
+  /** The brackets under lamps that hang on a wall. */
+  private readonly brackets: Pool;
   private readonly heaps = new Map<string, Pool>();
   /** What lies on the stockpiles: one model for each material at each of its levels, made when first needed. */
   private readonly piles = new Map<string, Pool>();
@@ -473,6 +517,9 @@ export class WorldView {
     this.flags = new Pool(rackFlag(), art, 16, g);
     this.spans = [spanBlock(0), spanBlock(1)].map((geo, i) => new Pool(geo, art, i ? 8 : 32, g));
     this.rails = new Pool(spanRail(), art, 64, g);
+    this.ropeLines = new Pool(ropeLine(), art, 128, g);
+    this.cleats = new Pool(ropeCleat(), art, 16, g);
+    this.brackets = new Pool(lampBracket(), art, 16, g);
     this.longs = [longStone(0), longStone(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
     this.gateFrames = new Pool(gateFrame(), art, 8, g);
     this.gateLeaves = [gateLeaf(0), gateLeaf(1)].map((geo) => new Pool(geo, art, 16, g));
@@ -491,6 +538,15 @@ export class WorldView {
     for (const pool of [this.bpLong, this.bpGate]) pool.mesh.renderOrder = 6;
     this.bpWinder = planTurn.map((geo) => new Pool(geo, bpMat, 8, g, false));
     for (const pool of [this.bpCorner, this.bpPillar, ...this.bpWinder]) pool.mesh.renderOrder = 6;
+    const planShaped = new Map<number, THREE.BufferGeometry>();
+    for (const type of SHAPED) {
+      this.masonry.set(type, [new Pool(masonryBlock(type, 0), art, 16, g), new Pool(masonryBlock(type, 1), art, 4, g)]);
+      const plain = planMasonry(type);
+      planShaped.set(type, plain);
+      const bp = new Pool(plain, bpMat, 8, g, false);
+      bp.mesh.renderOrder = 6;
+      this.bpMasonry.set(type, bp);
+    }
     const treeGeo = [pine(0), pine(1), rowan()];
     // (A tree is drawn at up to 1.1 of its size, and a fifth taller again.)
     const treeShade = [pineShade(0), pineShade(1), rowanShade()];
@@ -513,8 +569,9 @@ export class WorldView {
     this.shafts = new Pool(arrow(), art, 128, g, false);
     this.tars = new Pool(tarBall(), art, 32, g, false);
     this.motes = new Pool(sparkMote(), art, 32, g, false);
-    this.wisps = new Pool(spiritWisp(), art, 12, g, false);
+    this.wisps = new Pool(spiritWisp(), art, 32, g, false);
     this.marks = new Pool(orderMark(), art, 16, g, false);
+    this.pegs = new Pool(areaPeg(), art, 256, g, false);
     // (Dimmer than what a spark ward throws: these are many, and seen by day.)
     this.pulses = new Pool(sparkMote(1.25), art, 64, g, false);
     this.threads.frustumCulled = false;
@@ -542,14 +599,21 @@ export class WorldView {
     this.ghostPillar = new Pool(planPost, ghostMat, 32, g, false);
     this.ghostWinder = planTurn.map((geo) => new Pool(geo, ghostMat, 4, g, false));
     for (const pool of [this.ghostCorner, this.ghostPillar, ...this.ghostWinder]) pool.mesh.renderOrder = 7;
+    for (const type of SHAPED) {
+      const ghost = new Pool(planShaped.get(type)!, ghostMat, 8, g, false);
+      ghost.mesh.renderOrder = 7;
+      this.ghostMasonry.set(type, ghost);
+    }
 
     this.beacon = beaconObject();
     const b = game.world.beacon;
-    this.beacon.position.set(b.x + 1, b.y, b.z + 1);
+    // The model was made two cells square: it stands twice that, a house for a crew two cells tall.
+    this.beacon.position.set(b.x + BEACON.half, b.y, b.z + BEACON.half);
+    this.beacon.scale.setScalar(BEACON.size / 2);
     g.add(this.beacon);
     this.lamp = this.beacon.getObjectByName('lamp') as THREE.Mesh;
     this.beams = this.beacon.getObjectByName('beams') as THREE.Mesh;
-    this.beaconLight.position.set(b.x + 1, b.y + 4.8, b.z + 1);
+    this.beaconLight.position.set(b.x + BEACON.half, b.y + BEACON.lamp, b.z + BEACON.half);
     g.add(this.beaconLight);
     for (let i = 0; i < 6; i++) {
       const l = new THREE.PointLight(0xff9a48, 0, 12, 2);
@@ -609,7 +673,10 @@ export class WorldView {
       }
       // Two kinds may share a cell: each lies a little to its own side of it.
       const off = h.seed * Math.PI * 2;
-      m.compose(this.p.set(h.x + 0.5 + Math.cos(off) * 0.12, h.y, h.z + 0.5 + Math.sin(off) * 0.12), this.q.setFromAxisAngle(Y_AXIS, h.seed * 6.283), this.s.set(1, 1, 1));
+      const hx = h.x + 0.5 + Math.cos(off) * 0.12, hz = h.z + 0.5 + Math.sin(off) * 0.12;
+      // Lying on the ground itself, it lies on the slope of it.
+      const up = h.y === w.terrain.h[h.z * MAP + h.x] ? w.terrain.liftAt(hx, hz) : 0;
+      m.compose(this.p.set(hx, h.y + up, hz), this.q.setFromAxisAngle(Y_AXIS, h.seed * 6.283), this.s.set(1, 1, 1));
       pool.push(m, WHITE);
     }
     for (const pool of this.looseHeaps.values()) {
@@ -647,7 +714,8 @@ export class WorldView {
         if (!b.built) this.c.lerp(PLAN_BLUE, 0.35);
         this.kerbs.push(m, this.c);
       } else if (b.type === BT.Rack && b.built) {
-        m.compose(this.p.set(b.x + 0.5, b.y, b.z + 0.5), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+        const [mx, mz] = midOf(b);
+        m.compose(this.p.set(mx, b.y, mz), this.q.setFromAxisAngle(Y_AXIS, deviceTurn(b)), this.s.setScalar(WORK_SIZE[BT.Rack] ?? 1));
         const kind = b.want ?? (b.stock > 0 ? b.store : null);
         this.flags.push(m, this.c.setHex(kind ? KERB[kind] : FLAG_PLAIN));
       }
@@ -661,8 +729,8 @@ export class WorldView {
           const a = b.seed * 6.283 + i * 2.1;
           const size = b.built ? 0.42 : 0.5;
           const off = b.built ? 0.3 : i === 0 ? 0 : 0.2;
-          const half = sizeOf(b.type) / 2;
-          m.compose(this.p.set(b.x + half + Math.cos(a) * off, b.y, b.z + half + Math.sin(a) * off), this.q.setFromAxisAngle(Y_AXIS, a), this.s.set(size, size, size));
+          const [mx, mz] = midOf(b);
+          m.compose(this.p.set(mx + Math.cos(a) * off, b.y, mz + Math.sin(a) * off), this.q.setFromAxisAngle(Y_AXIS, a), this.s.set(size, size, size));
           use(this.heap(kind, fillLevel(n, 6))).push(m, WHITE);
           i++;
         }
@@ -681,8 +749,8 @@ export class WorldView {
         pool = new Pool(keptGoods(b.store, level), this.heapMat, 4, this.group);
         this.piles.set(key, pool);
       }
-      const half = b.type === BT.Rack ? 0.5 : 1;
-      m.compose(this.p.set(b.x + half, b.y, b.z + half), this.q.setFromAxisAngle(Y_AXIS, pileTurn(b.seed)), this.s.set(1, 1, 1));
+      const [mx, mz] = midOf(b);
+      m.compose(this.p.set(mx, b.y, mz), this.q.setFromAxisAngle(Y_AXIS, deviceTurn(b)), this.s.setScalar(b.type === BT.Rack ? (WORK_SIZE[BT.Rack] ?? 1) : 1));
       use(pool).push(m, WHITE);
     }
     for (const pool of [...this.heaps.values(), ...this.piles.values()]) {
@@ -847,10 +915,9 @@ export class WorldView {
     if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.Winder) return;
     const o = deviceObject(b.type);
     // A stockpile stands on two cells by two: its model's origin is the middle of them.
-    const half = sizeOf(b.type) / 2;
-    o.position.set(b.x + half, b.y, b.z + half);
-    if (TURNED.has(b.type)) o.rotation.y = b.seed * Math.PI * 2;
-    else if (SQUARED.has(b.type)) o.rotation.y = pileTurn(b.seed);
+    const [mx, mz] = midOf(b);
+    o.position.set(mx, b.y, mz);
+    o.rotation.y = deviceTurn(b);
     this.group.add(o);
     this.devices.set(id, o);
   }
@@ -925,12 +992,18 @@ export class WorldView {
     (this.ghost.mesh.material as THREE.Material).depthTest = !xray;
     const pool = this.ghost;
     const flights = this.ghostStairs;
-    const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder];
+    const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder, ...this.ghostMasonry.values()];
     pool.begin();
     for (const sp of shaped) sp.begin();
     const m = this.m;
     for (const cell of cells) {
       const c = this.c.setHex(cell.ok ? okColor : badColor);
+      if (cell.shaped !== undefined) {
+        const angle = shapedPose(cell.shaped, cell.x, cell.y, cell.z, cell.turn ?? 0, this.p);
+        m.compose(this.p, this.q.setFromAxisAngle(Y_AXIS, angle), this.s.set(1.02, 1.02, 1.02));
+        this.ghostMasonry.get(cell.shaped)!.push(m, c);
+        continue;
+      }
       // A piece with a shape of its own is shown as that shape, turned the way it will stand.
       const turn = cell.stair ?? (cell.winder !== undefined ? cell.winder & 3 : cell.corner);
       if (turn !== undefined || cell.thin) {
@@ -959,7 +1032,8 @@ export class WorldView {
     const q = this.q;
     const p = this.p;
     const s = this.s;
-    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateFrames];
+    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateFrames, this.brackets];
+    for (const pair of this.masonry.values()) pools.push(...pair);
     for (const pool of pools) pool.begin();
     this.gates.length = 0;
     const t = w.terrain;
@@ -977,6 +1051,10 @@ export class WorldView {
         const pool = health > 0.66 ? this.stone[Math.floor(b.seed * 31) % 3] : health > 0.33 ? this.stone[3] : this.stone[4];
         m.compose(p, q.setFromAxisAngle(Y_AXIS, turns * QUARTER), s);
         pool.push(m, c);
+      } else if (isShaped(b.type)) {
+        const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s);
+        this.masonry.get(b.type)![health > 0.5 ? 0 : 1].push(m, c);
       } else if (b.type === BT.Corner) {
         // The round side is modelled towards +x +z; `dir` says which corner it is turned to.
         m.compose(p, q.setFromAxisAngle(Y_AXIS, -b.dir * QUARTER), s);
@@ -1025,6 +1103,15 @@ export class WorldView {
         this.gates.push({ id, x: gx, y: gy, z: gz, turned, tone, hurt: health <= 0.5 });
       }
     }
+    // A lamp that hangs on a wall: the bracket it stands on, turned to that wall.
+    for (const id of w.devices) {
+      const b = w.blocks[id]!;
+      if (!b.built || !isLamp(b.type)) continue;
+      const side = w.hungOn(b);
+      if (side < 0) continue;
+      m.compose(p.set(b.x + 0.5, b.y, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -side * QUARTER), s.set(1, 1, 1));
+      this.brackets.push(m, WHITE);
+    }
     // Flights of stairs: a device as far as the rules go, drawn like a block. The model climbs towards +x.
     for (const id of w.devices) {
       const b = w.blocks[id]!;
@@ -1039,7 +1126,7 @@ export class WorldView {
       else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
-    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, this.bpGate];
+    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, this.bpGate, ...this.bpMasonry.values()];
     this.bpPool.begin();
     for (const pool of bpShaped) pool.begin();
     const now = this.game.time;
@@ -1055,6 +1142,14 @@ export class WorldView {
         pool.push(m, c);
         continue;
       }
+      if (isShaped(b.type)) {
+        const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s.set(0.95, 0.95, 0.95));
+        if (bad) c.setRGB(1.0, 0.42, 0.34);
+        else c.copy(PAL.stone).lerp(PLAN_BLUE, 0.5);
+        this.bpMasonry.get(b.type)!.push(m, c);
+        continue;
+      }
       if (b.type === BT.Long || b.type === BT.Gate) {
         // A piece of several cells is shown whole, the way it will lie.
         const turned = (b.dir & 1) === 1;
@@ -1067,11 +1162,12 @@ export class WorldView {
       }
       // Earth to be tipped in fills its cell, like a block; a device is smaller than its cell.
       const dev = !(BLOCKS[b.type].flags & F_STRUCT) && b.type !== BT.Earth;
-      const n = sizeOf(b.type);
-      if (n > 1) {
-        // A stockpile to be: the whole cube it will keep for itself.
-        m.makeScale(n * 0.95, n * 0.95, n * 0.95);
-        m.setPosition(b.x + n / 2, b.y + n * 0.48, b.z + n / 2);
+      const [ex, ey, ez] = extent(b.type, b.dir);
+      if (ex > 1 || ez > 1) {
+        // A stockpile, an engine or a workshop to be: the whole of the room it will keep for itself.
+        const tall = dev && ey === 1 ? 0.8 : ey * 0.95;
+        m.makeScale(ex * 0.95, tall, ez * 0.95);
+        m.setPosition(b.x + ex / 2, b.y + tall / 2 + 0.01, b.z + ez / 2);
       } else {
         m.makeScale(dev ? 0.8 : 0.94, dev ? 0.7 : 0.94, dev ? 0.8 : 0.94);
         m.setPosition(b.x + 0.5, b.y + (dev ? 0.36 : 0.5), b.z + 0.5);
@@ -1085,6 +1181,91 @@ export class WorldView {
     }
     this.bpPool.end();
     for (const pool of bpShaped) pool.end();
+  }
+
+  /**
+   * The ropes a bridge hangs from. Along each open side of the deck a main rope comes down from the
+   * head of the post on that side, sagging to the height of the rail where the post's reach ends; at
+   * every cell a hanger goes from it down to the deck. Where the ropes of two banks meet they are
+   * joined. All of it follows from what the structure says hangs from which post.
+   */
+  private rebuildRopes(): void {
+    const w = this.game.world;
+    const t = w.terrain;
+    const m = this.m, q = this.q, v = this.v;
+    this.ropeLines.begin();
+    this.cleats.begin();
+    const seg = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): void => {
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 0.03) return;
+      m.compose(this.p.set(ax, ay, az), q.setFromUnitVectors(Y_AXIS, v.set(dx / len, dy / len, dz / len)), this.s.set(1, len, 1));
+      this.ropeLines.push(m, WHITE);
+    };
+    // How high above the deck the rail's upper rope runs: where the main rope comes down to.
+    const rail = RAIL_TOP - 0.5;
+    interface Pt { x: number; y: number; z: number; post: number; top: number; dist: number }
+    const pts = new Map<number, Pt>();
+    for (const [cell, posts] of w.ropes) {
+      if (posts.length < 8) continue;
+      const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+      for (let d = 0; d < 4; d++) {
+        const nx = DX4[d], nz = DZ4[d];
+        if (w.blockAt(x + nx, y, z + nz) || t.ground(x + nx, y, z + nz)) continue;
+        // The post for this side: one that stands on this side of the cell (or in line with it), the
+        // one with the most reach to spare; failing that, whichever holds the cell best.
+        let pick = -1, score = -1e9;
+        for (let i = 0; i < 8; i += 2) {
+          if (posts[i] < 0) continue;
+          const dx = (posts[i] % MAP) - x, dz = Math.floor(posts[i] / MAP) - z;
+          const side = dx * nx + dz * nz;
+          const spare = 2 * (posts[i + 1] - y) - Math.abs(dx) - Math.abs(dz);
+          const sc = (side >= 0 ? 1000 : 0) + spare * 4 + Math.min(side, 3);
+          if (sc > score) {
+            score = sc;
+            pick = i;
+          }
+        }
+        if (pick < 0) continue;
+        const px = posts[pick] % MAP, pz = Math.floor(posts[pick] / MAP), top = posts[pick + 1];
+        // A rope runs along the side of a deck, towards its post - not across the deck's end.
+        const across = Math.abs((px - x) * nx + (pz - z) * nz);
+        const along = Math.abs((px - x) * nz) + Math.abs((pz - z) * nx);
+        if (along < across) continue;
+        const k = top - y;
+        const dist = Math.abs(px - x) + Math.abs(pz - z);
+        const out = 1 - Math.min(1, dist / (2 * k));
+        pts.set(cell * 4 + d, { x: x + 0.5 + nx * 0.455, y: y + 1 + rail + (k + 0.2 - rail) * out * out, z: z + 0.5 + nz * 0.455, post: posts[pick], top, dist });
+      }
+    }
+    const heads = new Set<number>();
+    for (const [key, pt] of pts) {
+      const cell = Math.floor(key / 4), d = key & 3;
+      // The hanger, from the rope down to the deck's edge.
+      seg(pt.x, cellY(cell) + 0.92, pt.z, pt.x, pt.y, pt.z);
+      // The main rope: on to the next cell nearer the post, or up to the post's head from the nearest.
+      const step = DZ4[d] !== 0 ? 1 : MAP;
+      const a = pts.get((cell - step) * 4 + d), b = pts.get((cell + step) * 4 + d);
+      const inward = a && a.post === pt.post && a.dist < pt.dist ? a : b && b.post === pt.post && b.dist < pt.dist ? b : null;
+      if (inward) seg(pt.x, pt.y, pt.z, inward.x, inward.y, inward.z);
+      else {
+        const px = pt.post % MAP, pz = Math.floor(pt.post / MAP);
+        seg(pt.x, pt.y, pt.z, px + 0.5, pt.top + 1.2, pz + 0.5);
+        heads.add(pt.post * 64 + pt.top);
+      }
+      // Where the ropes of two posts meet over the deck, they are tied together.
+      if (b && b.post !== pt.post) seg(pt.x, pt.y, pt.z, b.x, b.y, b.z);
+    }
+    for (const head of heads) {
+      const col = Math.floor(head / 64), top = head % 64;
+      const px = col % MAP, pz = Math.floor(col / MAP);
+      // (A post that goes on up, as a wall does, takes the rope straight into its face.)
+      if (w.blockAt(px, top + 1, pz) || t.ground(px, top + 1, pz)) continue;
+      m.compose(this.p.set(px + 0.5, top + 1, pz + 0.5), q.identity(), this.s.set(1, 1, 1));
+      this.cleats.push(m, WHITE);
+    }
+    this.ropeLines.end();
+    this.cleats.end();
   }
 
   /** Gate doors swing open while one of the crew is close, and shut behind them. */
@@ -1192,7 +1373,8 @@ export class WorldView {
     for (const pool of pools) pool.begin();
     for (const n of w.nodes) {
       if (!n) continue;
-      p.set(n.x + 0.5, n.y, n.z + 0.5);
+      // (On a slope, what grows or lies there stands on the slope.)
+      p.set(n.x + 0.5, n.y + w.terrain.liftAt(n.x + 0.5, n.z + 0.5), n.z + 0.5);
       if (n.kind === 'tree') {
         const k = treeSize(n.seed);
         m.compose(p, q.setFromAxisAngle(Y_AXIS, treeTurn(n.seed)), s.set(k, k * (0.92 + ((n.seed * 5.1) % 1) * 0.2), k));
@@ -1235,7 +1417,7 @@ export class WorldView {
         const col = z * MAP + x;
         const h = t.h[col];
         if (t.wet(col)) continue;
-        if (x >= bc.x - 1 && x <= bc.x + 2 && z >= bc.z - 1 && z <= bc.z + 2) continue;
+        if (x >= bc.x - 1 && x <= bc.x + BEACON.size && z >= bc.z - 1 && z <= bc.z + BEACON.size) continue;
         const mat = t.mat[col];
         const r = hash2(x, z, t.seed + 91);
         if (mat === M_ORE || mat === M_BRIM) {
@@ -1269,7 +1451,10 @@ export class WorldView {
       const x = col % MAP;
       const z = (col / MAP) | 0;
       m.makeScale(0.82, 1, 0.82);
-      m.setPosition(x + 0.5, w.terrain.h[col] + 0.03, z + 0.5);
+      // A mark on a slope lies at the height of its highest corner, so that none of it is under the turf.
+      let top = w.terrain.h[col];
+      for (let k = 0; k < 4; k++) top = Math.max(top, w.terrain.cornerY(col, k));
+      m.setPosition(x + 0.5, top + 0.03, z + 0.5);
       const n = w.digMark[col];
       this.digs.push(m, this.c.setRGB(1.0, 0.72 - Math.min(n, 4) * 0.08, 0.22));
     }
@@ -1294,6 +1479,10 @@ export class WorldView {
     if (this.blocksDirty) {
       this.blocksDirty = false;
       this.rebuildBlocks();
+    }
+    if (this.ropeSeen !== w.ropeVersion) {
+      this.ropeSeen = w.ropeVersion;
+      this.rebuildRopes();
     }
     if (this.nodesDirty) {
       this.nodesDirty = false;
@@ -1396,17 +1585,26 @@ export class WorldView {
     this.tars.end();
     this.motes.end();
 
-    // The fallen who wait: pale wisps going round the lamp, each on its own round, rising and sinking a little.
+    // Souls by the lamp: small spirits of light that dance round it - each on its own round, weaving in
+    // and out and up and down. One still in the making is small and slow and keeps close to the glass;
+    // one that is ready is full-sized, quick, and swings wide.
     this.wisps.begin();
     const lampAt = w.beacon;
-    for (let i = 0; i < Math.min(game.spirits, 12); i++) {
-      const a = time * (0.62 + (i % 3) * 0.13) * (i % 2 ? 1 : -1) + i * 2.399;
-      const r = 1.2 + 0.2 * Math.sin(time * 0.8 + i * 1.7);
+    const ready = Math.min(game.souls, 24);
+    const all = Math.min(ready + game.making.length, 30);
+    for (let i = 0; i < all; i++) {
+      const mk = i < ready ? null : game.making[i - ready];
+      const grown = mk ? Math.max(0, Math.min(1, (game.time - mk.born) / Math.max(1, mk.due - mk.born))) : 1;
+      const live = mk ? 0.35 : 1;
       const dir = i % 2 ? 1 : -1;
-      p.set(lampAt.x + 1 + Math.cos(a) * r, lampAt.y + 4.72 + 0.32 * Math.sin(time * 1.3 + i * 2.1), lampAt.z + 1 + Math.sin(a) * r);
-      this.v.set(-Math.sin(a) * dir, 0.3 * Math.cos(time * 1.3 + i * 2.1), Math.cos(a) * dir);
+      const a = time * (0.62 + (i % 3) * 0.17) * dir * (0.5 + 0.9 * live) + i * 2.399;
+      // The dance: a round that swells and shrinks, with a quick little loop on top of it.
+      const r = (mk ? 1.5 + 0.4 * grown : 2.7) + 0.7 * live * Math.sin(time * 1.7 + i * 1.7) + 0.26 * live * Math.sin(time * 4.3 + i);
+      const lift = BEACON.lamp - 0.1 + (0.5 + 0.8 * live) * Math.sin(time * (1.3 + 0.9 * live) + i * 2.1) + (mk ? 0 : 0.6 * Math.sin(time * 0.37 + i * 0.9));
+      p.set(lampAt.x + BEACON.half + Math.cos(a) * r, lampAt.y + lift, lampAt.z + BEACON.half + Math.sin(a) * r);
+      this.v.set(-Math.sin(a) * dir, 0.5 * Math.cos(time * (1.3 + 0.9 * live) + i * 2.1), Math.cos(a) * dir);
       q.setFromUnitVectors(Z_AXIS, this.v.normalize());
-      m.compose(p, q, s.setScalar(0.92 + 0.08 * Math.sin(time * 3.1 + i)));
+      m.compose(p, q, s.setScalar((mk ? 0.5 + 0.6 * grown : 1.45) + 0.1 * Math.sin(time * 3.1 + i)));
       this.wisps.push(m);
     }
     this.wisps.end();
@@ -1431,6 +1629,37 @@ export class WorldView {
       }
     }
     this.marks.end();
+
+    // Gather areas: pegged out on the ground, a peg every other cell along the edge, each area in its own colour.
+    this.pegs.begin();
+    for (const a of game.areas.values()) {
+      if (a.kind !== 'gather') continue;
+      const hot = a.id === this.hotArea;
+      c.setHSL(((a.no * 0.618) % 1) * 0.5 + 0.08, hot ? 0.9 : 0.62, hot ? 0.74 : 0.6);
+      const sc = hot ? 1.5 + 0.12 * Math.sin(time * 6) : 1.15;
+      const wide = a.x1 - a.x0 + 1, deep = a.z1 - a.z0 + 1;
+      // The pegs stand on the outer edge of the box: (x0, z0) to (x1 + 1, z1 + 1), on the lattice.
+      const step = wide + deep > 120 ? 3 : 2;
+      const peg = (x: number, z: number, yaw: number): void => {
+        const cx = Math.min(MAP - 1, Math.floor(x - 0.001)), cz = Math.min(MAP - 1, Math.floor(z - 0.001));
+        const y = Math.max(w.terrain.surfY(Math.min(x, MAP - 0.01), Math.min(z, MAP - 0.01)), w.terrain.h[cz * MAP + cx] > 0 ? 0 : 0);
+        m.compose(p.set(x, y, z), q.setFromAxisAngle(Y_AXIS, yaw), s.setScalar(sc));
+        this.pegs.push(m, c);
+      };
+      for (let i = 0; i <= wide; i += step) {
+        peg(a.x0 + Math.min(i, wide), a.z0, 0);
+        peg(a.x0 + Math.min(i, wide), a.z1 + 1, Math.PI);
+      }
+      if (wide % step) {
+        peg(a.x1 + 1, a.z0, 0);
+        peg(a.x1 + 1, a.z1 + 1, Math.PI);
+      }
+      for (let i = step; i < deep; i += step) {
+        peg(a.x0, a.z0 + i, Math.PI / 2);
+        peg(a.x1 + 1, a.z0 + i, -Math.PI / 2);
+      }
+    }
+    this.pegs.end();
 
     // War machines turn towards what they shoot at.
     for (const [id, o] of this.devices) {
@@ -1469,8 +1698,8 @@ export class WorldView {
         const saw = o.getObjectByName('saw');
         if (saw) {
           const busy = game.time - b.lit < 0.3;
-          saw.position.x = busy ? Math.sin(time * 9.5) * 0.15 : 0.05;
-          saw.position.y = 0.56 - b.work * 0.11;
+          saw.position.z = busy ? Math.sin(time * 9.5) * SAW.swing : 0.04;
+          saw.position.y = SAW.y - b.work * SAW.sink;
         }
       } else if (b.type === BT.Loom) {
         const beater = o.getObjectByName('beater');
@@ -1573,7 +1802,7 @@ export class WorldView {
       } else if (b.type === BT.Furnace || b.type === BT.Bench) {
         if (game.time - b.lit < 2.5) power = (3 + 8 * dark) * (0.85 + 0.15 * Math.sin(time * 13 + id));
         color = 0xff7a30;
-        lift = b.type === BT.Bench ? 0.8 : 0.55;
+        lift = b.type === BT.Bench ? 1.45 : 1.1;
       } else if (b.type === BT.Relay && b.on) {
         power = 6 * dark;
         color = 0xfff0c2;
@@ -1594,7 +1823,8 @@ export class WorldView {
       }
       if (b.type === BT.Ward && !b.on) power = 0;
       if (power < 0.4) continue;
-      lamps.push({ d: (b.x - focus.x) ** 2 + (b.z - focus.z) ** 2, x: b.x + 0.5, y: b.y + lift, z: b.z + 0.5, color, power });
+      const [lx, lz] = midOf(b);
+      lamps.push({ d: (lx - focus.x) ** 2 + (lz - focus.z) ** 2, x: lx, y: b.y + lift, z: lz, color, power });
     }
     for (const cv of this.cairns) {
       const cn = cv.cairn;

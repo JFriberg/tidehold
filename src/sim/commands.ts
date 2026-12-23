@@ -6,17 +6,25 @@
 // keeps their games the same game. A command may come from another machine, so it is checked before
 // it is trusted: anything malformed is dropped, by everyone alike.
 
-import { ALL_RES, BLOCKS, BT, DIG_DEPTH, GRID_N, LIMITED, LIMIT_MAX, MAP, MAXY, MINE, ROLES, type ResKind, type Role } from './config';
+import { ALL_RES, AREA0, BLOCKS, BT, DIG_DEPTH, GATHER_ALL, GRID_N, LIMITED, LIMIT_MAX, MAP, MAXY, MAX_WORKERS, MINE, WORK, type ResKind } from './config';
 import type { Game } from './game';
 import type { PlanCell } from './world';
 
 export type Command =
-  /** Lay blueprints. */
-  | { k: 'plan'; cells: PlanCell[] }
-  /** Mark columns to be dug `depth` levels down. */
-  | { k: 'dig'; cols: { x: number; z: number }[]; depth: number }
+  /** Lay blueprints. (Earth to fill with is a place of work of its own: `max` is the most hands it may have.) */
+  | { k: 'plan'; cells: PlanCell[]; max?: number }
+  /** Mark columns to be dug `depth` levels down: a place of work, with `max` hands at most. */
+  | { k: 'dig'; cols: { x: number; z: number }[]; depth: number; max?: number }
   /** Mark a mine: cells in a row (a drift), or row after row (a gallery), each with the level of its floor. */
-  | { k: 'mine'; path: { x: number; z: number; f: number }[] }
+  | { k: 'mine'; path: { x: number; z: number; f: number }[]; max?: number }
+  /** Mark out an area to gather in: its box of columns, what is gathered there (bits over GATHERED), and the most hands it may have. */
+  | { k: 'area'; x0: number; z0: number; x1: number; z1: number; res: number; max: number }
+  /** Change what is gathered in an area, or the most hands a place of work may have. */
+  | { k: 'areaSet'; id: number; res?: number; max?: number }
+  /** Close a place of work (what was marked there is unmarked). */
+  | { k: 'areaDel'; id: number }
+  /** The most hands for building and carrying, or for the workshops. */
+  | { k: 'job'; job: 'build' | 'craft'; max: number }
   /** Have the crew take a lamp up and set it down in another place. */
   | { k: 'moveLamp'; block: number; x: number; y: number; z: number }
   /** Withdraw a blueprint, or mark a finished block to be taken down (and again to keep it). */
@@ -32,14 +40,12 @@ export type Command =
   | { k: 'move'; ids: number[]; cell: number }
   | { k: 'attack'; ids: number[]; target: number }
   | { k: 'gather'; ids: number[]; node: number }
-  /** Put these hands to work at the workshops. */
-  | { k: 'craft'; ids: number[] }
-  /** Move `delta` of the crew into (or out of) a trade. */
-  | { k: 'role'; role: Role; delta: number }
+  /** Put `delta` more of the crew under arms as guards or archers (or fewer). All other work is divided by the game. */
+  | { k: 'role'; role: 'guard' | 'archer'; delta: number }
   | { k: 'opt'; shelter?: boolean; rebuild?: boolean }
   | { k: 'bell' }
   /** Level these columns to the height `y`: dug down where they are higher, filled up where they are lower. */
-  | { k: 'level'; cols: { x: number; z: number }[]; y: number }
+  | { k: 'level'; cols: { x: number; z: number }[]; y: number; max?: number }
   /** How much of a kind is enough: no more is gathered or made beyond it. Null lifts the cap. */
   | { k: 'limit'; kind: ResKind; n: number | null }
   /** After the seventh dawn: stay on the rock. */
@@ -61,6 +67,8 @@ const MAX_CELLS = 8000;
 const MAX_IDS = 64;
 
 const int = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
+/** The most hands for a place of work: left out, or a whole number up to all of the crew. */
+const hands = (v: unknown): boolean => v === undefined || int(v, 0, MAX_WORKERS);
 const ids = (v: unknown, max = MAX_IDS): v is number[] => Array.isArray(v) && v.length > 0 && v.length <= max && v.every((n) => int(n, 1, 1e9));
 const cols = (v: unknown): v is { x: number; z: number }[] =>
   Array.isArray(v) && v.length > 0 && v.length <= MAX_CELLS && v.every((c) => c !== null && typeof c === 'object' && int((c as { x: unknown }).x, 0, MAP - 1) && int((c as { z: unknown }).z, 0, MAP - 1));
@@ -81,12 +89,23 @@ export function saneCommand(c: unknown): c is Command {
         if (p.dir !== undefined && !int(p.dir, 0, 7)) return false;
         if (p.want !== undefined && !ALL_RES.includes(p.want as ResKind)) return false;
       }
-      return true;
+      return hands(o.max);
     }
     case 'dig':
-      return cols(o.cols) && int(o.depth, 1, DIG_DEPTH);
+      return cols(o.cols) && int(o.depth, 1, DIG_DEPTH) && hands(o.max);
+    case 'area':
+      return int(o.x0, 0, MAP - 1) && int(o.z0, 0, MAP - 1) && int(o.x1, 0, MAP - 1) && int(o.z1, 0, MAP - 1) &&
+        Math.abs((o.x1 as number) - (o.x0 as number)) < WORK.edge && Math.abs((o.z1 as number) - (o.z0 as number)) < WORK.edge &&
+        int(o.res, 0, GATHER_ALL) && int(o.max, 0, MAX_WORKERS);
+    case 'areaSet':
+      return int(o.id, AREA0, 65535) && (o.res === undefined || int(o.res, 0, GATHER_ALL)) && hands(o.max) && (o.res !== undefined || o.max !== undefined);
+    case 'areaDel':
+      return int(o.id, AREA0, 65535);
+    case 'job':
+      return (o.job === 'build' || o.job === 'craft') && int(o.max, 0, MAX_WORKERS);
     case 'mine': {
       const path = o.path;
+      if (!hands(o.max)) return false;
       if (!Array.isArray(path) || path.length === 0 || path.length > MINE.cells) return false;
       return path.every((p) => p !== null && typeof p === 'object' && int((p as { x: unknown }).x, 0, MAP - 1) && int((p as { z: unknown }).z, 0, MAP - 1) && int((p as { f: unknown }).f, 0, MAXY - 1));
     }
@@ -106,10 +125,8 @@ export function saneCommand(c: unknown): c is Command {
       return ids(o.ids) && int(o.target, 1, 1e9);
     case 'gather':
       return ids(o.ids) && int(o.node, 1, 1e9);
-    case 'craft':
-      return ids(o.ids);
     case 'role':
-      return ROLES.includes(o.role as Role) && int(o.delta, -30, 30) && o.delta !== 0;
+      return (o.role === 'guard' || o.role === 'archer') && int(o.delta, -30, 30) && o.delta !== 0;
     case 'opt':
       return (o.shelter === undefined || typeof o.shelter === 'boolean') && (o.rebuild === undefined || typeof o.rebuild === 'boolean');
     case 'revive':
@@ -121,7 +138,7 @@ export function saneCommand(c: unknown): c is Command {
     case 'limit':
       return LIMITED.includes(o.kind as ResKind) && (o.n === null || int(o.n, 0, LIMIT_MAX));
     case 'level':
-      return cols(o.cols) && int(o.y, 1, MAXY - 1);
+      return cols(o.cols) && int(o.y, 1, MAXY - 1) && hands(o.max);
     case 'speed':
       return o.s === 1 || o.s === 2 || o.s === 4;
     case 'pause':
@@ -137,15 +154,30 @@ export function applyCommand(g: Game, c: Command): CmdResult {
   const w = g.world;
   switch (c.k) {
     case 'plan': {
-      const r = g.placeBlueprints(c.cells);
+      const r = g.placeBlueprints(c.cells, c.max);
       return { n: r.placed, refused: r.refused };
     }
     case 'dig':
-      return { n: g.markDig(c.cols, c.depth), refused: 0 };
+      return { n: g.markDig(c.cols, c.depth, c.max), refused: 0 };
     case 'mine':
-      return { n: g.markMine(c.path), refused: 0 };
+      return { n: g.markMine(c.path, c.max), refused: 0 };
     case 'level':
-      return { n: g.markLevel(c.cols, c.y), refused: 0 };
+      return { n: g.markLevel(c.cols, c.y, c.max), refused: 0 };
+    case 'area': {
+      const a = g.addArea('gather', c.x0, c.z0, c.x1, c.z1, c.res, c.max);
+      return a ? { n: a.id, refused: 0 } : { n: 0, refused: 1 };
+    }
+    case 'areaSet': {
+      const ok = g.setArea(c.id, c.res, c.max);
+      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
+    }
+    case 'areaDel': {
+      const ok = g.removeArea(c.id);
+      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
+    }
+    case 'job':
+      g.setJobMax(c.job, c.max);
+      return { n: 1, refused: 0 };
     case 'moveLamp': {
       const ok = g.moveLamp(c.block, c.x, c.y, c.z);
       return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
@@ -159,8 +191,8 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     case 'eraseCols':
       return { n: g.eraseColumns(c.cols), refused: 0 };
     case 'revive': {
-      const ok = g.revive();
-      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
+      const n = g.callSouls();
+      return { n, refused: n ? 0 : 1 };
     }
     case 'want': {
       const node = w.nodes[c.node];
@@ -188,16 +220,6 @@ export function applyCommand(g: Game, c: Command): CmdResult {
       if (!node || !node.alive) return NONE;
       g.orderGather(c.ids, node);
       return { n: c.ids.length, refused: 0 };
-    }
-    case 'craft': {
-      let n = 0;
-      for (const id of c.ids) {
-        const u = g.byId.get(id);
-        if (!u || !u.alive || u.team !== 0 || u.role === 'guard' || u.role === 'archer') continue;
-        if (u.role !== 'crafter') g.setRole(u, 'crafter');
-        n++;
-      }
-      return { n, refused: c.ids.length - n };
     }
     case 'role': {
       let n = 0;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { UNITS, MAP } from '../sim/config';
+import { groundLift } from '../sim/units';
 import type { Game } from '../sim/game';
 
 const P_VERT = /* glsl */ `
@@ -191,6 +192,29 @@ interface FloatText {
 }
 
 /** 2D drawing on top of the 3D view: health bars, floating numbers, the selection box, raid pointers. */
+/** Beyond this far from the eye the crew's names are not shown: they would only be specks. */
+const NAME_FAR = 92;
+const NAME_FONT = '600 10px system-ui, -apple-system, sans-serif';
+const BUBBLE_FONT = '600 11px system-ui, -apple-system, sans-serif';
+/** How wide a line in a chat bubble may be, in pixels. */
+const BUBBLE_W = 132;
+
+/** A box with rounded ends, as a path. */
+function pill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const k = Math.min(r, h / 2, w / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + k, y);
+  ctx.lineTo(x + w - k, y);
+  ctx.arcTo(x + w, y, x + w, y + k, k);
+  ctx.lineTo(x + w, y + h - k);
+  ctx.arcTo(x + w, y + h, x + w - k, y + h, k);
+  ctx.lineTo(x + k, y + h);
+  ctx.arcTo(x, y + h, x, y + h - k, k);
+  ctx.lineTo(x, y + k);
+  ctx.arcTo(x, y, x + k, y, k);
+  ctx.closePath();
+}
+
 export class Overlay {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texts: FloatText[] = [];
@@ -201,6 +225,15 @@ export class Overlay {
   box: { x0: number; y0: number; x1: number; y1: number } | null = null;
   /** Where the other players point: a small marker in each one's colour, with their name. */
   pointers: { x: number; y: number; z: number; color: string; name: string }[] = [];
+  /** Whether the crew's names are shown over their heads. */
+  names = true;
+  private readonly nameW = new Map<string, number>();
+  /** What one of the crew is saying, by unit: a small bubble over their head. */
+  private readonly bubbles = new Map<number, { lines: string[]; w: number; t: number; life: number }>();
+  /** Notes rising from an instrument. */
+  private readonly notes: { x: number; y: number; z: number; t: number; sway: number; glyph: string }[] = [];
+  /** Where this frame's name tags have been put, so that two do not lie on top of each other. */
+  private readonly placed: number[] = [];
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -219,6 +252,48 @@ export class Overlay {
     this.texts.push({ x, y, z, s, color, t: 0 });
   }
 
+  /** One of the crew says something: a small bubble over their head for a few seconds. */
+  say(id: number, s: string, life = 4.6): void {
+    const ctx = this.ctx;
+    ctx.font = BUBBLE_FONT;
+    // Wrapped to a narrow bubble: two or three short lines.
+    const lines: string[] = [];
+    let line = '';
+    let w = 0;
+    for (const word of s.split(' ')) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && ctx.measureText(next).width > BUBBLE_W) {
+        lines.push(line);
+        line = word;
+      } else line = next;
+    }
+    if (line) lines.push(line);
+    for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
+    this.bubbles.set(id, { lines, w, t: 0, life });
+  }
+
+  /** Is this one saying something now? */
+  speaking(id: number): boolean {
+    return this.bubbles.has(id);
+  }
+
+  /** How many are saying something now. */
+  get speakers(): number {
+    return this.bubbles.size;
+  }
+
+  /** Nobody says anything any more (a new game). */
+  hush(): void {
+    this.bubbles.clear();
+    this.notes.length = 0;
+  }
+
+  /** A note rises from an instrument at this place. */
+  note(x: number, y: number, z: number): void {
+    if (this.notes.length > 36) this.notes.shift();
+    this.notes.push({ x, y, z, t: 0, sway: Math.random() * 6.28, glyph: Math.random() < 0.6 ? '\u266A' : '\u266B' });
+  }
+
   /** Project a world point to CSS pixels. Returns false when it is behind the camera. */
   project(cam: THREE.Camera, x: number, y: number, z: number, out: { x: number; y: number }): boolean {
     const v = this.v.set(x, y, z).project(cam);
@@ -234,6 +309,104 @@ export class Overlay {
     const o = { x: 0, y: 0 };
     const camPos = cam.position;
 
+    // The crew's names over their heads - small, and only from near enough to read them - and over the
+    // name what one of them is saying.
+    const placed = this.placed;
+    placed.length = 0;
+    for (const [id, b] of this.bubbles) {
+      b.t += dt;
+      if (b.t > b.life) this.bubbles.delete(id);
+    }
+    if (this.names || this.bubbles.size) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const u of game.units) {
+        if (!u.alive || u.team !== 0 || u.inside || !u.name || u.spawnT > 0.2) continue;
+        const bubble = this.bubbles.get(u.id);
+        const dist = Math.hypot(u.x - camPos.x, u.y - camPos.y, u.z - camPos.z);
+        if (dist > NAME_FAR && !bubble) continue;
+        const def = UNITS[u.kind];
+        if (!this.project(cam, u.x, u.y + groundLift(game.terrain, u) + def.height + (u.sat ? -0.12 : 0.36), u.z, o)) continue;
+        if (o.x < -60 || o.y < -30 || o.x > this.w + 60 || o.y > this.h + 60) continue;
+        let top = o.y - 8;
+        const a = Math.max(0, Math.min(1, (NAME_FAR - dist) / 16));
+        if (this.names && a > 0.02) {
+          ctx.font = NAME_FONT;
+          let w = this.nameW.get(u.name);
+          if (w === undefined) this.nameW.set(u.name, (w = ctx.measureText(u.name).width));
+          const bw = w + 11, bh = 14;
+          // Not on top of another's: up a line, twice at most.
+          let y = o.y - 8 - bh;
+          for (let tries = 0; tries < 2; tries++) {
+            let hit = false;
+            for (let i = 0; i < placed.length; i += 3) if (Math.abs(placed[i] - o.x) < (placed[i + 2] + bw) / 2 + 1 && Math.abs(placed[i + 1] - y) < bh) hit = true;
+            if (!hit) break;
+            y -= bh + 1;
+          }
+          placed.push(o.x, y, bw);
+          ctx.globalAlpha = a * 0.8;
+          ctx.fillStyle = 'rgba(12,17,22,0.8)';
+          pill(ctx, o.x - bw / 2, y, bw, bh, 7);
+          ctx.fill();
+          ctx.globalAlpha = a;
+          ctx.fillStyle = selected.has(u.id) ? '#ffdf9a' : '#e7edf1';
+          ctx.fillText(u.name, o.x, y + bh / 2 + 0.5);
+          top = y;
+        }
+        if (bubble) {
+          ctx.font = BUBBLE_FONT;
+          const lh = 14;
+          const bw = bubble.w + 18, bh = bubble.lines.length * lh + 10;
+          const fade = Math.min(1, bubble.t / 0.18, (bubble.life - bubble.t) / 0.4);
+          // It pops up out of the head, and settles.
+          const pop = 1 - Math.pow(1 - Math.min(1, bubble.t / 0.22), 3);
+          const bx = Math.max(6, Math.min(this.w - bw - 6, o.x - bw / 2));
+          const by = top - 7 - bh * pop;
+          ctx.globalAlpha = Math.max(0, fade);
+          ctx.fillStyle = 'rgba(10,14,18,0.35)';
+          pill(ctx, bx + 1, by + 2, bw, bh, 8);
+          ctx.fill();
+          ctx.fillStyle = '#f4eedc';
+          pill(ctx, bx, by, bw, bh, 8);
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(o.x - 5, by + bh - 1);
+          ctx.lineTo(o.x + 5, by + bh - 1);
+          ctx.lineTo(o.x, by + bh + 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = '#2b3037';
+          for (let i = 0; i < bubble.lines.length; i++) ctx.fillText(bubble.lines[i], bx + bw / 2, by + 5 + lh * (i + 0.5) + 0.5);
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.textBaseline = 'alphabetic';
+    }
+
+    // Notes from a mouth organ: they rise, sway and fade.
+    if (this.notes.length) {
+      ctx.textAlign = 'center';
+      for (let i = this.notes.length - 1; i >= 0; i--) {
+        const n = this.notes[i];
+        n.t += dt;
+        if (n.t > 1.7) {
+          this.notes.splice(i, 1);
+          continue;
+        }
+        if (!this.project(cam, n.x, n.y + n.t * 0.75, n.z, o)) continue;
+        const dist = Math.hypot(n.x - camPos.x, n.y - camPos.y, n.z - camPos.z);
+        const px = Math.max(9, Math.min(19, 620 / dist));
+        const x = o.x + Math.sin(n.t * 4.2 + n.sway) * px * 0.45;
+        ctx.font = `600 ${px.toFixed(1)}px Georgia, 'Times New Roman', serif`;
+        ctx.globalAlpha = Math.min(1, n.t / 0.15, (1.7 - n.t) / 0.7);
+        ctx.fillStyle = 'rgba(8,12,16,0.7)';
+        ctx.fillText(n.glyph, x + 1, o.y + 1);
+        ctx.fillStyle = '#ffe9b0';
+        ctx.fillText(n.glyph, x, o.y);
+      }
+      ctx.globalAlpha = 1;
+    }
+
     // Health bars over anyone who is hurt or selected.
     for (const u of game.units) {
       if (!u.alive || u.spawnT > 0.2) continue;
@@ -241,7 +414,7 @@ export class Overlay {
       const sel = selected.has(u.id);
       if (!hurt && !sel) continue;
       const def = UNITS[u.kind];
-      if (!this.project(cam, u.x, u.y + def.height + 0.38, u.z, o)) continue;
+      if (!this.project(cam, u.x, u.y + groundLift(game.terrain, u) + def.height + 0.38, u.z, o)) continue;
       if (o.x < -40 || o.y < -40 || o.x > this.w + 40 || o.y > this.h + 40) continue;
       const dist = Math.hypot(u.x - camPos.x, u.y - camPos.y, u.z - camPos.z);
       const bw = Math.max(16, Math.min(46, (780 / dist) * (0.6 + def.radius)));

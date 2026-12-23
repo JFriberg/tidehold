@@ -191,36 +191,59 @@ function brazier(root: THREE.Group): void {
  * Sawhorse: a log in a trestle with a bow saw in the cut, sawn planks stacked beside it.
  * The saw is its own part and slides along x while someone works.
  */
+/**
+ * How much larger than it was modelled each of the works stands: the crew are drawn that much larger
+ * than their models, and what they work at is sized to them. The four that are two cells long (their
+ * length along x) stand 1.8 times their model; the furnace and the two engines, on two cells by two, twice.
+ */
+export const WORK_SIZE: Partial<Record<number, number>> = {
+  [BT.Sawhorse]: 1.8, [BT.Rack]: 1.8, [BT.Loom]: 1.8, [BT.Bench]: 1.8, [BT.Furnace]: 2, [BT.Ballista]: 2, [BT.Catapult]: 2,
+};
+
+/** The saw of the sawhorse: where it rests, how far it swings, and how far it sinks for every unit of work done. */
+export const SAW = { x: 0.14, y: 0.775, swing: 0.13, sink: 0.2 } as const;
+
+/**
+ * Sawhorse: two trestles of crossed legs, tied by a rail, with a whole log lying in their crotch -
+ * the same log that lies in a stockpile, two cells long once the model is brought to size. The bow
+ * saw stands across it at the cut and is its own part. Under the log, between the trestles, the
+ * planks that have come off it lie on two bearers. Its length runs along x.
+ */
 function sawhorse(root: THREE.Group): void {
   const parts: Geo[] = [];
   const bark: Skin = { c: [P.trunk, P.trunkLight], rough: 1, vary: 0.1 };
-  // Two trestles of crossed legs, tied by a rail.
-  for (const z of [-0.27, 0.27]) {
-    for (const lean of [-1, 1]) parts.push(box(0.065, 0.66, 0.065, WOOD_D).rotateZ(lean * 0.5).translate(0, 0.27, z));
-    parts.push(box(0.07, 0.07, 0.1, IRON_D).translate(0, 0.3, z));
+  const end: Skin = { c: P.endGrain, rough: 1 };
+  // The trestles: legs crossed wide, so that a thick log lies low in them; a bolt where they cross.
+  for (const x of [-0.31, 0.31]) {
+    for (const lean of [-1, 1]) parts.push(box(0.07, 0.74, 0.07, WOOD_D, 0.008).rotateX(lean * 0.75).translate(x + lean * 0.036, 0.27, 0));
+    parts.push(box(0.16, 0.075, 0.075, IRON_D).translate(x, 0.262, 0));
   }
-  parts.push(box(0.05, 0.05, 0.6, TAR).translate(0, 0.3, 0));
-  // The log lying in the crotch of the legs, bark on, pale at the ends.
-  parts.push(cyl(0.108, 0.1, 0.9, 8, bark, true).rotateX(X90).translate(0, 0.49, 0));
-  for (const z of [-0.45, 0.45]) parts.push(cyl(0.1, 0.1, 0.006, 8, { c: P.endGrain, rough: 1 }).rotateX(X90).translate(0, 0.49, z));
-  // The cut it is being sawn at.
-  parts.push(cyl(0.112, 0.112, 0.012, 8, { c: P.endGrain, rough: 1 }, true).rotateX(X90).translate(0, 0.49, 0.08));
-  // Sawn planks, stacked on two bearers, and what fell under the saw.
-  for (const z of [-0.2, 0.2]) parts.push(box(0.24, 0.035, 0.05, TAR).translate(0.34, 0.018, z));
-  for (let i = 0; i < 4; i++) {
-    const off = i === 3 ? 0.03 : 0;
-    parts.push(box(0.2, 0.036, 0.62 - i * 0.02, { c: i % 2 ? P.woodLight : P.endGrain, rough: 0.9, vary: 0.08 }).rotateY(off).translate(0.34, 0.055 + i * 0.038, off));
+  // The rail that ties them, low, and a brace from it to each trestle.
+  parts.push(box(0.62, 0.05, 0.05, TAR).translate(0, 0.2, 0));
+  // The log, bark on, pale at the ends: 0.4 thick and a little over a cell long as modelled.
+  parts.push(cyl(0.2, 0.19, 1.04, 10, bark, true).rotateZ(X90).translate(0, 0.555, 0));
+  for (const x of [-0.52, 0.52]) parts.push(cyl(0.19, 0.19, 0.008, 10, end).rotateZ(X90).translate(x, 0.555, 0));
+  // A branch stub or two, so that it is a log and not a turned post.
+  parts.push(cyl(0.03, 0.04, 0.07, 5, bark).rotateX(-0.9).translate(-0.3, 0.7, -0.12));
+  parts.push(cyl(0.025, 0.035, 0.06, 5, bark).rotateX(0.8).translate(0.36, 0.69, 0.13));
+  // The cut it is being sawn at: a pale ring round it.
+  parts.push(cyl(0.206, 0.206, 0.014, 10, end, true).rotateZ(X90).translate(SAW.x, 0.555, 0));
+  // Sawn planks under it, on two bearers, and what fell under the saw.
+  for (const x of [-0.15, 0.15]) parts.push(box(0.05, 0.035, 0.3, TAR).translate(x, 0.018, 0));
+  for (let i = 0; i < 3; i++) {
+    const off = i === 2 ? 0.05 : 0;
+    parts.push(box(0.5 - i * 0.02, 0.034, 0.2, { c: i % 2 ? P.woodLight : P.endGrain, rough: 0.9, vary: 0.08 }).rotateY(off).translate(off * 0.4, 0.053 + i * 0.036, off * 0.3));
   }
-  parts.push(ball(0.15, { c: [P.woodLight, P.endGrain], rough: 1, smooth: false, vary: 0.08 }, 7, 4).scale(1, 0.3, 0.8).translate(-0.22, 0.02, 0.1));
+  parts.push(ball(0.13, { c: [P.woodLight, P.endGrain], rough: 1, smooth: false, vary: 0.08 }, 7, 4).scale(0.8, 0.26, 1).translate(SAW.x + 0.02, 0.02, 0.2));
   root.add(part(model(parts, { dist: 0.3, strength: 0.75 })));
 
-  // Bow saw: a bent wooden frame, a steel blade across its mouth.
+  // Bow saw: a bent wooden frame, a steel blade across its mouth. It stands across the log.
   const saw: Geo[] = [
-    tube([[-0.26, 0.0, 0], [-0.24, 0.2, 0], [0, 0.27, 0], [0.24, 0.2, 0], [0.26, 0.0, 0]], 0.016, 5, WOOD_L, 8),
-    box(0.52, 0.03, 0.006, { c: P.steel, rough: 0.45, metal: 0.6 }),
+    tube([[0, 0.0, -0.27], [0, 0.2, -0.25], [0, 0.28, 0], [0, 0.2, 0.25], [0, 0.0, 0.27]], 0.016, 5, WOOD_L, 8),
+    box(0.006, 0.03, 0.54, { c: P.steel, rough: 0.45, metal: 0.6 }),
   ];
   const sawPart = part(model(saw, false), 'saw');
-  sawPart.position.set(0, 0.56, 0.08);
+  sawPart.position.set(SAW.x, SAW.y, 0);
   root.add(sawPart);
 }
 
@@ -239,9 +262,9 @@ function rack(root: THREE.Group): void {
   for (const sx of [-1, 1]) {
     const x = sx * 0.41;
     // A sledge foot, a post that leans back a little, and a brace from the heel of the foot.
-    parts.push(box(0.08, 0.06, 0.72, TAR, 0.012).translate(x, 0.03, 0));
+    parts.push(box(0.08, 0.06, 0.52, TAR, 0.012).translate(x, 0.03, -0.01));
     parts.push(box(0.064, 1.36, 0.064, WOOD, 0.01).rotateX(-0.1).translate(x, 0.71, -0.035));
-    parts.push(box(0.046, 0.74, 0.046, WOOD_D).rotateX(0.6).translate(x, 0.36, -0.2));
+    parts.push(box(0.046, 0.56, 0.046, WOOD_D).rotateX(0.42).translate(x, 0.3, -0.15));
     parts.push(box(0.096, 0.05, 0.12, IRON_D).translate(x, 0.078, 0.04));
   }
   // The peg rail, a cap board over it that sheds the wet, and the pegs: a fork for each place.
@@ -266,7 +289,7 @@ function loom(root: THREE.Group): void {
   const thread: Skin = { c: P.linen, rough: 1 };
   // Feet, posts, and the two beams the threads run between.
   for (const sx of [-1, 1]) {
-    parts.push(box(0.09, 0.07, 0.5, TAR).translate(sx * 0.36, 0.035, 0));
+    parts.push(box(0.09, 0.07, 0.48, TAR).translate(sx * 0.36, 0.035, 0));
     parts.push(box(0.075, 1.04, 0.075, WOOD_D, 0.012).translate(sx * 0.36, 0.56, 0));
     parts.push(box(0.05, 0.36, 0.05, WOOD_D).rotateX(0.62).translate(sx * 0.36, 0.2, -0.13));
   }
@@ -280,15 +303,15 @@ function loom(root: THREE.Group): void {
   // Rope: two coils hung on a peg, one on the ground.
   parts.push(cyl(0.012, 0.012, 0.1, 5, WOOD_L).rotateX(X90).translate(0.36, 0.78, 0.07));
   for (const [y, r] of [[0.7, 0.085], [0.68, 0.07]] as const) parts.push(torus(r, 0.02, 10, 5, ROPE).rotateX(X90).scale(1, 1.25, 1).translate(0.36, y - 0.02, 0.1 + (r - 0.07)));
-  for (let i = 0; i < 3; i++) parts.push(torus(0.1 - i * 0.006, 0.024, 10, 5, { c: i === 1 ? P.linen : P.rope, rough: 1 }).translate(0.26, 0.03 + i * 0.042, 0.3));
+  for (let i = 0; i < 3; i++) parts.push(torus(0.09 - i * 0.006, 0.024, 10, 5, { c: i === 1 ? P.linen : P.rope, rough: 1 }).translate(0.2, 0.03 + i * 0.042, 0.15));
   // A sheaf of flax leaning on the other post.
   for (let i = 0; i < 7; i++) {
     const a = (i / 7) * Math.PI * 2;
-    const x = -0.36 + Math.cos(a) * 0.035, z = 0.26 + Math.sin(a) * 0.035;
+    const x = -0.36 + Math.cos(a) * 0.035, z = 0.2 + Math.sin(a) * 0.035;
     parts.push(tube([[x + 0.02, 0.0, z + 0.06], [x - 0.04, 0.62 + (i % 3) * 0.03, z - 0.17]], 0.008, 3, { c: [P.flaxDark, P.flax], rough: 1 }, 1));
     if (i % 2 === 0) parts.push(ico(0.024, 0, { c: P.flaxFlower, rough: 1 }).translate(x - 0.04, 0.64 + (i % 3) * 0.03, z - 0.17));
   }
-  parts.push(cyl(0.05, 0.05, 0.03, 7, ROPE, true).rotateX(-0.36).translate(-0.37, 0.3, 0.2));
+  parts.push(cyl(0.05, 0.05, 0.03, 7, ROPE, true).rotateX(-0.36).translate(-0.37, 0.3, 0.14));
   root.add(part(model(parts, { dist: 0.28, strength: 0.7 })));
 
   const beater = part(model([box(0.66, 0.05, 0.04, WOOD_L, 0.008), box(0.6, 0.012, 0.05, { c: P.woodDark, rough: 0.9 }).translate(0, -0.03, 0)], false), 'beater');
@@ -301,6 +324,9 @@ function loom(root: THREE.Group): void {
  * soot-black throat on top and a bellows at its side. The fire in the mouth and the glow in the
  * throat are their own parts, shown only while it is lit.
  */
+/** The furnace's bellows: in the back corner of its footprint, turned so that the nozzle points at the stack. */
+const BELLOWS = { x: 0.4, z: -0.4, turn: 2.356 } as const;
+
 function furnace(root: THREE.Group): void {
   const parts: Geo[] = [];
   const rough: Skin = { c: [P.stoneDark, P.stone], rough: 0.98, smooth: false, vary: 0.12 };
@@ -323,19 +349,20 @@ function furnace(root: THREE.Group): void {
     pts.push([-w / 2, h - w / 2]);
     return pts;
   };
-  parts.push(prism(arch(0.36, 0.36), 0.16, { c: P.stoneLight, vary: 0.08, rough: 0.97 }).translate(0, 0.0, 0.4));
-  parts.push(prism(arch(0.24, 0.27), 0.05, { c: P.soot, rough: 1 }).translate(0, 0.0, 0.462));
+  parts.push(prism(arch(0.36, 0.36), 0.16, { c: P.stoneLight, vary: 0.08, rough: 0.97 }).translate(0, 0.0, 0.35));
+  parts.push(prism(arch(0.24, 0.27), 0.05, { c: P.soot, rough: 1 }).translate(0, 0.0, 0.412));
   // Soot licking up the stone above the mouth.
-  parts.push(box(0.2, 0.2, 0.01, { c: P.soot, rough: 1 }).rotateX(-0.2).translate(0, 0.46, 0.418));
+  parts.push(box(0.2, 0.2, 0.01, { c: P.soot, rough: 1 }).rotateX(-0.2).translate(0, 0.46, 0.404));
   // Bellows on the side: two boards, a leather bag, an iron nozzle into the stack.
   const side: Geo[] = [
     box(0.16, 0.02, 0.3, WOOD_D).translate(0, 0.0, 0),
     lathe([[0.005, 0], [0.085, 0.04], [0.085, 0.09], [0.005, 0.12]], 7, { c: P.leatherDark, rough: 0.9, smooth: false }, 'none').scale(0.9, 1, 1.6).translate(0, 0.005, 0),
     cyl(0.018, 0.026, 0.14, 6, IRON_D).rotateX(X90).translate(0, 0.02, -0.2),
   ];
-  for (const g of side) parts.push(g.rotateY(-X90).translate(0.56, 0.14, 0.05).rotateY(-0.25));
+  // (In the back corner of the two cells by two it stands on, the nozzle towards the stack.)
+  for (const g of side) parts.push(g.rotateY(BELLOWS.turn).translate(BELLOWS.x, 0.14, BELLOWS.z));
   // What it is fed with: a heap of ore, and a few lumps of brimstone.
-  for (const [x, z, sz] of [[-0.42, 0.34, 0.07], [-0.33, 0.42, 0.055], [-0.46, 0.44, 0.045]] as const) {
+  for (const [x, z, sz] of [[-0.4, 0.34, 0.07], [-0.31, 0.41, 0.055], [-0.43, 0.43, 0.045]] as const) {
     parts.push(ico(sz, 0, { c: P.ore, rough: 0.7, metal: 0.3, vary: 0.16 }).scale(1, 0.75, 1).translate(x, sz * 0.6, z));
   }
   parts.push(ico(0.04, 0, { c: P.brim, rough: 0.6, vary: 0.14, glow: 0.3 }).translate(-0.37, 0.1, 0.39));
@@ -346,16 +373,16 @@ function furnace(root: THREE.Group): void {
 
   // The fire: a bed of embers in the mouth and a glow in the throat.
   const fire: Geo[] = [
-    prism(arch(0.2, 0.2), 0.02, { c: [P.ember, 0xffd27a], glow: 3.4, rough: 1 }).translate(0, 0.01, 0.468),
+    prism(arch(0.2, 0.2), 0.02, { c: [P.ember, 0xffd27a], glow: 3.4, rough: 1 }).translate(0, 0.01, 0.418),
     cyl(0.17, 0.17, 0.01, 9, { c: P.ember, glow: 2.6, rough: 1 }).translate(0, 0.876, 0),
   ];
-  for (const [x, y] of [[-0.05, 0.03], [0.04, 0.045], [0.0, 0.085]] as const) fire.push(ico(0.036, 0, { c: 0xffc46a, glow: 4, rough: 1 }).translate(x, y, 0.485));
+  for (const [x, y] of [[-0.05, 0.03], [0.04, 0.045], [0.0, 0.085]] as const) fire.push(ico(0.036, 0, { c: 0xffc46a, glow: 4, rough: 1 }).translate(x, y, 0.435));
   const firePart = part(model(fire, false), 'fire', false);
   root.add(firePart);
 
-  const bellows = part(model([box(0.16, 0.02, 0.3, WOOD_L).rotateY(-X90)], false), 'bellows', false);
-  bellows.position.set(0.56, 0.27, 0.05);
-  bellows.rotation.y = -0.25;
+  const bellows = part(model([box(0.16, 0.02, 0.3, WOOD_L)], false), 'bellows', false);
+  bellows.position.set(BELLOWS.x, 0.27, BELLOWS.z);
+  bellows.rotation.y = BELLOWS.turn;
   root.add(bellows);
 }
 
@@ -427,10 +454,10 @@ function footRing(root: THREE.Group, r: number, n: number, seed: number): void {
 function bench(root: THREE.Group): void {
   const parts: Geo[] = [];
   // Table.
-  parts.push(box(0.94, 0.06, 0.5, WOOD_L, 0.012).translate(0, 0.47, 0.06));
+  parts.push(box(0.94, 0.06, 0.46, WOOD_L, 0.012).translate(0, 0.47, 0.04));
   for (const x of [-0.38, 0.38]) {
-    parts.push(leg(0.46, 0.06, 0.16, 0, WOOD_D).translate(x, 0.45, -0.1));
-    parts.push(leg(0.46, 0.06, 0.16, Math.PI, WOOD_D).translate(x, 0.45, 0.22));
+    parts.push(leg(0.46, 0.06, 0.1, 0, WOOD_D).translate(x, 0.45, -0.1));
+    parts.push(leg(0.46, 0.06, 0.1, Math.PI, WOOD_D).translate(x, 0.45, 0.18));
   }
   parts.push(box(0.8, 0.045, 0.045, WOOD_D).translate(0, 0.16, 0.06));
   // Hearth and crucible, at the left end.
@@ -443,19 +470,19 @@ function bench(root: THREE.Group): void {
     parts.push(lathe([[0, 0.02], [0.04, 0.012], [0.052, 0]], 8, GLASS(0.9), 'bottom').translate(x, 0.545, 0.1));
   }
   // Tongs, lying across the corner.
-  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.5).translate(0.02, 0.51, 0.24));
-  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.62).translate(0.02, 0.512, 0.25));
+  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.3).translate(0.02, 0.51, 0.2));
+  parts.push(box(0.26, 0.014, 0.014, IRON_D).rotateY(0.42).translate(0.02, 0.512, 0.21));
   // The rack behind: a post, an arm, and a finished cage hanging from it.
-  parts.push(box(0.06, 1.26, 0.06, TAR).translate(0.4, 0.63, -0.26));
-  parts.push(box(0.4, 0.05, 0.05, TAR).translate(0.22, 1.2, -0.26));
-  parts.push(box(0.05, 0.3, 0.05, TAR).rotateZ(-0.75).translate(0.3, 1.08, -0.26));
-  parts.push(cyl(0.006, 0.006, 0.16, 4, IRON_D).translate(0.08, 1.1, -0.26));
+  parts.push(box(0.06, 1.26, 0.06, TAR).translate(0.4, 0.63, -0.22));
+  parts.push(box(0.4, 0.05, 0.05, TAR).translate(0.22, 1.2, -0.22));
+  parts.push(box(0.05, 0.3, 0.05, TAR).rotateZ(-0.75).translate(0.3, 1.08, -0.22));
+  parts.push(cyl(0.006, 0.006, 0.16, 4, IRON_D).translate(0.08, 1.1, -0.22));
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2 + 0.4;
     const c = Math.cos(a), sn = Math.sin(a);
-    parts.push(tube([[0.08 + c * 0.02, 1.02, -0.26 + sn * 0.02], [0.08 + c * 0.075, 0.93, -0.26 + sn * 0.075], [0.08 + c * 0.03, 0.83, -0.26 + sn * 0.03]], 0.008, 4, IRON_D, 4));
+    parts.push(tube([[0.08 + c * 0.02, 1.02, -0.22 + sn * 0.02], [0.08 + c * 0.075, 0.93, -0.22 + sn * 0.075], [0.08 + c * 0.03, 0.83, -0.22 + sn * 0.03]], 0.008, 4, IRON_D, 4));
   }
-  parts.push(ico(0.045, 0, GLASS(1.1)).translate(0.08, 0.925, -0.26));
+  parts.push(ico(0.045, 0, GLASS(1.1)).translate(0.08, 0.925, -0.22));
   root.add(part(model(parts, { dist: 0.28, strength: 0.7 })));
 
   // The melt in the crucible: glows while the bench is worked.
@@ -758,6 +785,8 @@ export function deviceObject(type: BT): THREE.Group {
     default:
       root.add(part(model([box(0.8, 0.8, 0.8, WOOD, 0.03).translate(0, 0.4, 0)])));
   }
+  const size = WORK_SIZE[type];
+  if (size) root.scale.setScalar(size);
   return root;
 }
 

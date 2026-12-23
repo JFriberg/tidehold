@@ -46,7 +46,16 @@ export type SfxName =
   | 'explosion' | 'unitDown' | 'enemyDown' | 'horn' | 'bell' | 'arrive' | 'victory' | 'defeat'
   | 'splash' | 'beaconHit' | 'select' | 'order'
   | 'saw' | 'weave' | 'bellows' | 'smelt' | 'sear' | 'cut' | 'fill'
-  | 'spark' | 'vent' | 'mend' | 'kindle' | 'lampOn' | 'lampOff';
+  | 'spark' | 'vent' | 'mend' | 'kindle' | 'lampOn' | 'lampOff'
+  | 'organA' | 'organB';
+
+/**
+ * The mouth organ that one of the crew plays by the beacon: a small tune of the hold's own, in two
+ * halves that answer each other ('organA', 'organB'). When each note of a half begins, in seconds
+ * from its start - a little note rises from the player at each - and how long a half lasts.
+ */
+export const ORGAN_BEATS: readonly number[] = [0, 0.4, 0.6, 0.8, 1.2, 1.6, 1.8, 2.0];
+export const ORGAN_LEN = 2.8;
 
 export type Mood = 'menu' | 'day' | 'dusk' | 'night';
 
@@ -696,6 +705,21 @@ const SFX: Record<SfxName, SfxDef> = {
     },
   },
 
+  /** The mouth organ's tune, first half: it climbs, falls back and waits on the second of the scale. */
+  organA: {
+    prio: 0, max: 1, gain: 0.2, wet: 0.24,
+    build(p) {
+      organ(p, [7, 9, 7, 4, 0, 2, 4, 2]);
+    },
+  },
+  /** ...and the half that answers it: up to the octave, and down home. */
+  organB: {
+    prio: 0, max: 1, gain: 0.2, wet: 0.24,
+    build(p) {
+      organ(p, [7, 9, 12, 9, 7, 4, 2, 0]);
+    },
+  },
+
   /** A sickle through flax. */
   cut: {
     prio: 0, max: 3, gain: 0.5, wet: 0.05,
@@ -984,6 +1008,26 @@ interface NoteEvent { t: number; f: number; vel: number; kind: NoteKind; pan: nu
 interface Motif { degs: number[]; scale: readonly number[]; dim: boolean }
 
 /** Round wooden mallet tone: a sine body with two quick overtones. */
+/**
+ * Eight notes on a mouth organ, as semitones above the D the hold's music is in: two reeds a few
+ * cents apart behind a nasal band, a breath of air under each, and a slow waver on the long ones.
+ */
+function organ(p: Patch, semis: readonly number[]): void {
+  const reed = p.filter('bandpass', 1500, 0.9);
+  const air = p.filter('bandpass', 2400, 0.6);
+  for (let i = 0; i < semis.length && i < ORGAN_BEATS.length; i++) {
+    const at = ORGAN_BEATS[i];
+    const next = i + 1 < ORGAN_BEATS.length ? ORGAN_BEATS[i + 1] : ORGAN_LEN;
+    const dur = (next - at) * (i === semis.length - 1 ? 0.98 : 1.06);
+    const f = 293.66 * Math.pow(2, semis[i] / 12);
+    const long = dur > 0.5;
+    p.tone({ type: 'square', f, at, dur, a: 0.03, hold: dur * 0.6, g: 0.34, lp: 2600, dest: reed, vib: long ? [5.2, 14] : undefined });
+    p.tone({ type: 'sawtooth', f, cents: 9, at, dur, a: 0.04, hold: dur * 0.6, g: 0.26, lp: 3000, dest: reed, vib: long ? [5.2, 14] : undefined });
+    p.tone({ type: 'triangle', f: f * 2, cents: -6, at, dur: dur * 0.8, a: 0.03, hold: dur * 0.4, g: 0.1, dest: reed });
+    p.noise({ f: 2400, q: 0.6, at, dur: Math.min(0.16, dur), a: 0.02, g: 0.12, dest: air });
+  }
+}
+
 function mallet(p: Patch, f: number): void {
   const ring = clamp(2.1 - Math.log2(f / 220) * 0.45, 0.9, 2.4);
   p.tone({ f, dur: ring, g: 0.5, a: 0.004 });

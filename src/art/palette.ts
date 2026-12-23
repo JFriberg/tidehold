@@ -113,5 +113,11 @@ export const PAL = {
   brimRock: new THREE.Color(0x6e6a4a),
   dirtDark: new THREE.Color(P.dirtDark),
   rockDark: new THREE.Color(P.rockDark),
+  /** Rock that has stood in the weather: the crest of a mountain. */
+  rockLight: new THREE.Color(0xb9b6ae),
+  /** A warm bed in a cliff. */
+  rockWarm: new THREE.Color(0x9c8f7c),
+  /** Rock grown with lichen: low ledges, and bare rock on open land. */
+  lichen: new THREE.Color(0x7f8a68),
   tar: new THREE.Color(0x2c2436),
 };

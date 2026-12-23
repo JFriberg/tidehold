@@ -1,8 +1,14 @@
-import { BT, BUMP, UNITS, JUMP, stairLift, loadPace, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
+import { BT, BUMP, MAP, UNITS, JUMP, stairLift, loadPace, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
 import type { Nav } from './nav';
+import type { Terrain } from './terrain';
 
 export type Task =
-  | { t: 'build'; bp: number; phase: number; timer: number }
+  /**
+   * Building a blueprint. Phase 0: to a stockpile for what it lacks; 1: to the place with it; 2: setting it;
+   * 3: fetching the lamp that is to be moved here; 4: fetching what it lacks from where it lies on the
+   * ground (`piece`: a fallen log; `loose`: a heap) - only a sawhorse and a stockpile are made that way.
+   */
+  | { t: 'build'; bp: number; phase: number; timer: number; piece?: number; loose?: number; tries?: number }
   | { t: 'gather'; node: number; phase: number; timer: number }
   | { t: 'deposit' }
   | { t: 'dig'; col: number; phase: number; timer: number }
@@ -11,16 +17,23 @@ export type Task =
   | { t: 'demolish'; block: number; phase: number; timer: number }
   /**
    * Working a workshop. `out` is what is being made (null until it is settled). Phase 0: to a stockpile
-   * for what the charge is made of; 1: to the workshop with it; 2: at work.
+   * for what the charge is made of; 1: to the workshop with it; 2: at work; 3: to a log that lies where
+   * it fell (`piece`, or `loose` for a heap of them), for a sawhorse when no stockpile has one.
    */
-  | { t: 'craft'; block: number; phase: number; timer: number; out: ResKind | null }
+  | { t: 'craft'; block: number; phase: number; timer: number; out: ResKind | null; piece?: number; loose?: number; tries?: number }
   /** A fighter without a weapon going to a weapon rack for one. */
   | { t: 'arm' }
   /** Fetching goods that lie loose on the ground (`loose`), or on a stockpile now set aside for something else (`block`). */
   | { t: 'haul'; loose: number; block: number }
   /** Fetching one thing that lies where it fell: a log, or a block that came off a wall (`piece` is its id in the physics). */
   | { t: 'collect'; piece: number; timer: number; tries: number }
-  | { t: 'goto'; cell: number; hold: number; shelter: boolean };
+  | { t: 'goto'; cell: number; hold: number; shelter: boolean }
+  /**
+   * Getting out of a place there is no walking out of - up on a wall whose way down was built up,
+   * shut in a yard that has no gate yet: along `way`, cell by cell, climbing where that is the only
+   * way (`i`: the next cell of it; `wait`: how long they have stood waiting for the foot of a climb to clear). It ends where the last climb lands.
+   */
+  | { t: 'escape'; way: number[]; i: number; wait: number };
 
 export const SEG_WALK = 0;
 export const SEG_CLIMB = 1;
@@ -68,6 +81,8 @@ export interface Unit {
   pi: number;
   seg: Seg | null;
   task: Task | null;
+  /** How many walks in a row found no way (a walk that does find one clears it). Enough of them, and the game looks whether this one can still get home at all. */
+  lost: number;
   carry: ResKind | null;
   carryN: number;
   /** The load came out of a digging or a tunnel: if no store has room for it, it is tipped out. */
@@ -118,6 +133,23 @@ export interface Unit {
   careful: boolean;
   /** The health of the lamp it is carrying to a new place (0 when the kit in hand is a new one). */
   kitHp: number;
+  /**
+   * The crew: the work it has been put to. 0 none (it idles by the beacon), 1 building and carrying,
+   * 2 the workshops, and from 10 up the id of a work area. The game divides the crew over the work.
+   */
+  job: number;
+  /** Game time at which it was put to that work. */
+  jobT: number;
+  /** What it wears: 0 a worker's clothes, 1 a guard's, 2 an archer's. It changes at the weapon rack - when the weapon is taken, and when it is hung back. */
+  garb: number;
+  /** The seat by the beacon it is heading for or sitting on with nothing to do (a cell), or -1. */
+  seat: number;
+  /** Sitting on its stool. */
+  sat: boolean;
+  /** Sheltering inside the beacon tower: not seen, and out of reach of everything, until the all-clear. */
+  inside: boolean;
+  /** What one of the crew is called ('' for everything else). It is theirs for good: a soul the lamp makes again comes back with it. */
+  name: string;
 }
 
 /** Does this one fight? A guard or an archer with a weapon in hand. Without one they work, and shelter, like the rest. */
@@ -132,10 +164,11 @@ export function makeUnit(id: number, kind: UnitKind, team: number, cell: number,
     x: cellX(cell) + 0.5 + ox, y: cellY(cell), z: cellZ(cell) + 0.5 + oz, vx: 0, vz: 0,
     cell, ox, oz, yaw: rand() * Math.PI * 2,
     hp: def.hp, maxHp: def.hp, alive: true, deadT: 0, speed: def.speed,
-    path: null, pi: 0, seg: null, task: null, carry: null, carryN: 0, spoil: false, issued: false, armed: false, kit: BT.None,
+    path: null, pi: 0, seg: null, task: null, lost: 0, carry: null, carryN: 0, spoil: false, issued: false, armed: false, kit: BT.None,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
     work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0, spare: 0, wait: 0, careful: false, kitHp: 0,
+    job: 0, jobT: 0, garb: 0, seat: -1, sat: false, inside: false, name: '',
   };
 }
 
@@ -157,7 +190,8 @@ export function stepInto(nav: Nav, u: Unit, to: number, kind = SEG_WALK, speedMu
     bs = -1;
   }
   const onStairs = as >= 0 || bs >= 0;
-  if (kind === SEG_WALK && !onStairs) {
+  // (A slope in untouched ground is walked: the feet go up or down with it.)
+  if (kind === SEG_WALK && !onStairs && !nav.rampMove(from, to)) {
     if (rise === 1) kind = SEG_JUMP;
     else if (rise === -1) kind = SEG_HOP;
     else if (rise <= -2) kind = SEG_DROP;
@@ -240,6 +274,27 @@ export function advanceSeg(u: Unit, dt: number): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * How far the ground under a unit's feet lies above (or below) the level the simulation counts it at.
+ * The simulation walks whole levels; ground nobody has touched lies in slopes, and whoever is drawn on
+ * it is drawn that much higher or lower. Nothing in the simulation goes by this.
+ */
+export function groundLift(t: Terrain, u: Unit): number {
+  if (u.rag) return 0;
+  const at = (cx: number, cy: number, cz: number, x: number, z: number): number => {
+    const c = cz * MAP + cx;
+    return cy === t.h[c] && !t.cut[c] ? t.surfY(x, z) - cy : 0;
+  };
+  const s = u.seg;
+  if (!s) return at(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.x, u.z);
+  const ca = s.az * MAP + s.ax, cb = s.bz * MAP + s.bx;
+  // Walking over untouched ground: the feet follow it, every step of the way.
+  if (s.kind === SEG_WALK && s.as < 0 && s.bs < 0 && s.ay === t.h[ca] && s.by === t.h[cb] && !t.cut[ca] && !t.cut[cb]) return t.surfY(u.x, u.z) - u.y;
+  const k = s.t >= s.dur ? 1 : s.t / s.dur;
+  const a = at(s.ax, s.ay, s.az, s.fx, s.fz), b = at(s.bx, s.by, s.bz, s.tx, s.tz);
+  return a + (b - a) * k;
 }
 
 /** The share of a jump spent gathering for it, before the feet leave the ground. */

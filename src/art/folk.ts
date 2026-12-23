@@ -7,6 +7,9 @@ import { type Geo, type Skin, ball, box, cone, cyl, ico, lathe, model, prism, ta
 import { P, TRADE } from './palette';
 import { logParts } from './goods';
 
+/** How much larger than its model the crew is drawn: what they carry at its true size is made this much smaller in the model. */
+const LOG_CARRY = 1.8;
+
 export const RIG = {
   hipY: 0.3,
   hipX: 0.082,
@@ -316,27 +319,21 @@ export function shield(): Geo {
 
 export const LOAD = {
   // One whole log, as it comes from the tree: 0.8 thick and two cells long, the same log that lies in a
-  // stockpile. It rides overhead in a cradle on a pack frame that stands in the basket, lashed down,
-  // with its length along the way the figure walks. Its middle is straight above the basket's
-  // mouth, so it sits right whichever way the load is turned; drawn unturned and at its true size
-  // it clears every hat and passes under a two-block ceiling.
+  // stockpile. The figure is drawn larger than its model, so the log is made that much smaller here
+  // and comes out at its true size. It rides on the left shoulder, on a folded pad, with its length
+  // along the way the figure walks and a turn of rope holding it to the basket; the left arm goes up
+  // to steady it. Beside the head, not over it: it passes under a ceiling two cells up.
   logs: (): Geo => {
-    const frame: Skin = { c: P.woodDark, rough: 0.9, vary: 0.08 };
+    const k = 1 / LOG_CARRY;
     const cord: Skin = { c: P.rope, rough: 1 };
     const parts: Geo[] = [];
-    // Two posts up out of the basket, braced, and a cradle on them: two bearers with chocks.
-    for (const x of [-0.085, 0.085]) {
-      parts.push(box(0.036, 0.62, 0.036, frame).translate(x, 0.2, 0));
-      parts.push(box(0.03, 0.03, 0.74, frame).translate(x, 0.47, 0));
-      for (const sz of [-1, 1]) parts.push(box(0.026, 0.4, 0.026, frame).rotateX(sz * 0.72).translate(x, 0.34, sz * 0.15));
-    }
-    for (const z of [-0.33, 0.33]) {
-      parts.push(box(0.6, 0.05, 0.06, frame).translate(0, 0.5, z));
-      for (const sx of [-1, 1]) parts.push(box(0.1, 0.1, 0.06, frame).rotateZ(sx * 0.6).translate(sx * 0.27, 0.56, z));
-      // The lashing round the log, over the bearer.
-      parts.push(torus(0.41, 0.016, 12, 4, cord).rotateX(X90).translate(0, 0.9, z + 0.06));
-    }
-    for (const g of logParts(977)) parts.push(g.rotateX(X90).rotateZ(0.5).translate(0, 0.9, 0.1));
+    // (The origin is the mouth of the basket; the shoulder is in front of it and to the side.)
+    const lx = 0.375, ly = 0.262, lz = 0.2;
+    for (const g of logParts(977)) parts.push(g.rotateX(X90).rotateZ(0.5).scale(k, k, k).translate(lx, ly, lz));
+    // The pad it lies on, and the rope: once round the log, and down to the rim of the basket.
+    parts.push(box(0.2, 0.03, 0.24, { c: P.leatherDark, rough: 0.9, vary: 0.06 }, 0.01).rotateZ(-0.25).translate(lx - 0.1, ly - 0.225, lz));
+    parts.push(torus(0.228, 0.013, 12, 4, cord).translate(lx, ly, lz - 0.2));
+    parts.push(tube([[lx - 0.2, ly - 0.1, lz - 0.2], [0.12, 0.06, 0.02], [0.1, 0.0, 0.0]], 0.011, 4, cord, 4));
     return model(parts, { ground: null, dist: 0.2, strength: 0.5 });
   },
   // Sawn planks, standing on end: pale, flat and square where logs are dark and round.
@@ -441,3 +438,68 @@ export const LOAD = {
       false,
     ),
 };
+
+// ---- at rest -----------------------------------------------------------------------------------------
+// What a hand with nothing to do pulls out: a stool, and something to pass the time with. All in the
+// figure's own units (the crew is drawn larger than its model).
+
+/** How high the stool's seat is, and how far a figure sinks to sit on it. */
+export const SEAT = { top: 0.19, drop: 0.1 };
+
+/** A three-legged stool, its seat worn pale: it stands on the origin. */
+export function stool(): Geo {
+  const seat: Skin = { c: [P.woodLight, P.endGrain], vary: 0.08, rough: 0.85 };
+  const leg: Skin = { c: P.woodDark, vary: 0.08, rough: 0.9 };
+  const parts: Geo[] = [];
+  parts.push(cyl(0.108, 0.1, 0.034, 9, seat).translate(0, SEAT.top - 0.017, 0));
+  for (let i = 0; i < 3; i++) {
+    // Each leg is let into the seat and splays out to the ground.
+    const g = cyl(0.014, 0.019, 0.185, 5, leg).rotateZ(0.3).translate(0.068, 0.086, 0);
+    parts.push(g.rotateY((i / 3) * Math.PI * 2 + 0.5));
+  }
+  // A rung between two of the legs, for the heels.
+  parts.push(box(0.012, 0.012, 0.12, leg).translate(-0.065, 0.06, 0.0).rotateY(0.5 + Math.PI / 3));
+  return model(parts, { ground: null, dist: 0.2, strength: 0.5 });
+}
+
+/** A short pipe with a glowing bowl: the bowl stands on the origin, the stem runs back along -z to the mouth. */
+export function pipe(): Geo {
+  const briar: Skin = { c: 0x5c3a25, rough: 0.55 };
+  const parts: Geo[] = [];
+  parts.push(cyl(0.021, 0.016, 0.042, 7, briar).translate(0, 0.021, 0));
+  parts.push(cyl(0.014, 0.014, 0.004, 7, { c: 0xff8a3c, rough: 1, glow: 1.6 }).translate(0, 0.043, 0));
+  parts.push(box(0.009, 0.009, 0.085, { c: 0x2b2019, rough: 0.6 }).rotateX(0.12).translate(0, 0.012, -0.05));
+  return model(parts, false);
+}
+
+/** A mouth organ: a tin cover over a wooden comb. It lies along x, the holes towards -z (the mouth). */
+export function mouthOrgan(): Geo {
+  const parts: Geo[] = [];
+  parts.push(box(0.11, 0.012, 0.032, { c: P.woodDark, rough: 0.8 }));
+  for (const y of [-0.0085, 0.0085]) parts.push(box(0.114, 0.006, 0.036, { c: P.steel, rough: 0.3, metal: 0.8 }).translate(0, y, 0.002));
+  return model(parts, false);
+}
+
+/**
+ * A little horse, half whittled out of a billet of pale wood: it stands on the origin, facing +z.
+ * Blocky on purpose - the knife has not got to the fine work yet.
+ */
+export function whittledHorse(): Geo {
+  const wood: Skin = { c: [P.endGrain, P.woodLight], vary: 0.06, rough: 0.9, smooth: false };
+  const parts: Geo[] = [];
+  parts.push(box(0.03, 0.03, 0.062, wood, 0.004).translate(0, 0.052, 0));
+  for (const z of [-0.022, 0.022]) for (const x of [-0.009, 0.009]) parts.push(box(0.009, 0.04, 0.01, wood).translate(x, 0.02, z));
+  parts.push(box(0.02, 0.046, 0.02, wood, 0.003).rotateX(0.5).translate(0, 0.082, 0.034));
+  parts.push(box(0.018, 0.02, 0.034, wood, 0.003).rotateX(0.35).translate(0, 0.104, 0.052));
+  for (const x of [-0.006, 0.006]) parts.push(box(0.005, 0.012, 0.006, wood).translate(x, 0.118, 0.04));
+  parts.push(box(0.008, 0.03, 0.008, wood).rotateX(-0.5).translate(0, 0.052, -0.038));
+  return model(parts, false);
+}
+
+/** The knife it is whittled with: the handle on the origin, the blade up along +y. */
+export function whittlingKnife(): Geo {
+  const parts: Geo[] = [];
+  parts.push(box(0.013, 0.04, 0.016, { c: P.woodDark, rough: 0.8 }, 0.003).translate(0, 0, 0));
+  parts.push(box(0.005, 0.05, 0.013, { c: P.steel, rough: 0.3, metal: 0.85 }).translate(0, 0.045, 0.001));
+  return model(parts, false);
+}

@@ -6,14 +6,15 @@ import { Game, PK_SPARK, type GameOpts } from './sim/game';
 import { applyCommand, type CmdResult, type Command } from './sim/commands';
 import { NetSession } from './net/session';
 import type { Ev } from './sim/world';
-import { AudioEngine, type SfxName } from './audio/audio';
+import type { Unit } from './sim/units';
+import { AudioEngine, ORGAN_BEATS, ORGAN_LEN, type SfxName } from './audio/audio';
 import { CameraRig } from './render/camera';
 import { Effects, Overlay } from './render/fx';
 import { setArtFrame } from './art/kit';
 import { PAL } from './art/palette';
 import { Stage, type Quality } from './render/stage';
 import { TerrainView } from './render/terrainView';
-import { UnitsView } from './render/unitsView';
+import { PASTIMES, UnitsView } from './render/unitsView';
 import { WorldView } from './render/worldView';
 import { Controls } from './ui/controls';
 import { Hud, type RingItem } from './ui/hud';
@@ -66,9 +67,13 @@ async function boot(): Promise<void> {
   let seed = Number(store.get('seed', '')) || 1 + Math.floor(Math.random() * 99999);
   // The kind of game: the seven nights, or building only.
   const modeBox = $<HTMLSelectElement>('mode');
-  modeBox.value = store.get('mode', 'nights') === 'build' ? 'build' : 'nights';
+  type GameMode = 'nights' | 'build' | 'sandbox';
+  const asMode = (v: string): GameMode => (v === 'build' || v === 'sandbox' ? v : 'nights');
+  modeBox.value = asMode(store.get('mode', 'nights'));
   modeBox.addEventListener('change', () => store.set('mode', modeBox.value));
-  const gameMode = (): 'nights' | 'build' => (modeBox.value === 'build' ? 'build' : 'nights');
+  const gameMode = (): GameMode => asMode(modeBox.value);
+  /** How a game is set up for the mode the title screen says. */
+  const modeOpts = (): GameOpts => (gameMode() === 'sandbox' ? { sandbox: true } : gameMode() === 'build' ? { peaceful: true } : {});
   $<HTMLInputElement>('seed').value = String(seed);
 
   let mode: Mode = 'title';
@@ -129,6 +134,66 @@ async function boot(): Promise<void> {
     const zoom = clamp(1.2 - rig.dist / 150, 0.45, 1);
     const pan = clamp((dx * Math.cos(rig.yaw) - dz * Math.sin(rig.yaw)) / (range * 0.55), -0.9, 0.9);
     audio.play(name, { vol: vol * a * a * zoom, pan, pitch: 1 + (Math.random() - 0.5) * 2 * vary });
+  }
+
+  // ---- what the crew has to say about beginning a hold -------------------------------------------------
+  /** A mouth organ plays one half of its tune every so often: this many seconds from one half to the next. */
+  const ORGAN_EVERY = 6.4;
+  const SAY: Record<string, readonly string[]> = {
+    sawhorse: ['A sawhorse first!', 'Lay out a sawhorse and we will build it.', 'No sawhorse, no planks.'],
+    trees: ['Which trees shall we fell?', 'Mark a gather area over some trees.', 'Show us the trees. (J)'],
+    felling: ['Timber!', 'The first log is for the sawhorse.'],
+    stockpile: ['Now a stockpile: two planks.', 'Somewhere to keep things, please.', 'Nothing to gather into yet.'],
+    planks: ['Sawing planks for the stockpile.', 'Two planks, coming up.'],
+    begun: ['A store at last!', 'Now we can bring in stone and flax.', 'Mark what else to gather.'],
+  };
+  let sayGame: Game | null = null;
+  let sayT = 0;
+  let sayNo = 0;
+  let sayWas = '';
+  let sayDone = 0;
+  /** Now and then one or two of the crew say, in a small bubble, what a new hold needs next. */
+  function chatter(g: Game, dt: number): void {
+    if (g !== sayGame) {
+      sayGame = g;
+      sayT = 2.5;
+      sayNo = 0;
+      sayWas = '';
+      sayDone = 0;
+      overlay.hush();
+    }
+    let h: string = g.openingHint();
+    // The moment the first stockpile stands they say so, for a little while, and then no more.
+    if (!h && sayWas && sayWas !== 'begun' && g.begun) sayDone = 14;
+    if (!h && sayDone > 0) {
+      sayDone -= dt;
+      h = 'begun';
+    }
+    if (h && h !== sayWas) {
+      // What was wanted a moment ago is not what is wanted now: the old advice is not left hanging in the air.
+      sayT = Math.min(sayT, 0.6);
+      overlay.hush();
+    }
+    sayWas = h || (sayDone > 0 ? 'begun' : '');
+    if (!h) return;
+    sayT -= dt;
+    if (sayT > 0) return;
+    sayT = 2.6 + Math.random() * 1.6;
+    if (overlay.speakers >= 2) return;
+    // One of those near where the player is looking, who is not already talking.
+    let best: Unit | null = null;
+    let bestD = 1e9;
+    for (const u of g.units) {
+      if (!u.alive || u.team !== 0 || u.inside || overlay.speaking(u.id)) continue;
+      const d = Math.abs(u.x - rig.target.x) + Math.abs(u.z - rig.target.z) + Math.random() * 14;
+      if (d < bestD) {
+        bestD = d;
+        best = u;
+      }
+    }
+    if (!best || bestD > 60 + rig.dist) return;
+    const lines = SAY[h];
+    overlay.say(best.id, lines[sayNo++ % lines.length]);
   }
 
   function shakeAt(x: number, z: number, amount: number): void {
@@ -244,8 +309,10 @@ async function boot(): Promise<void> {
     openChat: (): void => {
       if (net.active) hud.openChat();
     },
-    closePopups: (): boolean => hud.closePileMenu(),
+    closePopups: (): boolean => hud.closeSection() || hud.closePileMenu(),
+    showSection: (at: number, brief: boolean): void => hud.showSection(at, brief),
     say: (text: string): void => net.say(text),
+    lookAt: (x: number, z: number): void => rig.lookAt(x, z, false),
   };
 
   // ---- sharing the hold -----------------------------------------------------------------------
@@ -321,6 +388,7 @@ async function boot(): Promise<void> {
   // ---- events from the simulation -------------------------------------------------------------
 
   const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  for (let t = BT.Loop; t <= BT.Bollard; t++) STONY.add(t);
   const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
@@ -673,7 +741,7 @@ async function boot(): Promise<void> {
     $('hud').classList.add('hidden');
     const b = session.game.world.beacon;
     rig.setView(0.7, 0.5, 58, true);
-    rig.lookAt(b.x + 1, b.z + 1, true, 58);
+    rig.lookAt(b.x + 2, b.z + 2, true, 62);
     $<HTMLInputElement>('seed').value = String(seed);
     show('title-screen');
     syncMood();
@@ -699,7 +767,7 @@ async function boot(): Promise<void> {
     $('pause-title').textContent = shared ? 'The hold goes on' : 'Paused';
     $('btn-quit').textContent = shared ? 'Leave the hold' : 'Abandon this island';
     // Build only, or the seven nights: alone it is what the title screen says, together what the host chose.
-    const opts: GameOpts = shared ? sharedOpts : { peaceful: gameMode() === 'build' };
+    const opts: GameOpts = shared ? sharedOpts : modeOpts();
     dropSession(session);
     session = makeSession(seed, opts);
     rig.setGame(session.game);
@@ -721,15 +789,14 @@ async function boot(): Promise<void> {
     audio.resume();
     syncMood();
     const g = session.game;
-    if (g.peaceful) {
-      g.note('Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. Build what you like, for as long as you like.', 'good');
-      g.note('Your crew is already felling trees, sawing planks and breaking stone. Press 1 and drag to lay stone; only what lies on a stockpile can be built with.', 'info');
-    } else {
-      g.note('Your crew is already felling trees, sawing planks and breaking stone. Night is a few minutes off.', 'info');
-      g.note('Press 1 and drag a stone wall around the beacon. Three high keeps raiders out; they cannot climb masonry. Leave room for a gate (4) so your own crew can pass.', 'info');
+    if (g.sandbox) g.note('Sandbox: nothing comes out of the sea, and every piece is set without materials. Lay out what you like; the crew goes and sets it.', 'good');
+    else if (g.peaceful) g.note('Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. Build what you like, for as long as you like.', 'good');
+    else g.note('The hold is the lighthouse and eight pairs of hands. The first night is quiet; from the second on the sea sends its own. Seven nights to hold.', 'info');
+    if (!g.sandbox) {
+      g.note('A hold begins with a sawhorse: lay one out (it takes one log), then press J and drag out an area over trees to say where to fell them. The crew brings the first log and builds it.', 'info');
+      g.note('Then stockpiles: each takes two planks, which is what one log gives. Nothing but timber is gathered until one stands - after that, stone, flax, ore and brimstone come in from the areas you mark.', 'info');
     }
-    g.note('Stone comes out of the ground: press G and drag over grey rock to quarry it. Every cell gives gravel, and ten gravel in one store are set into four blocks of stone. Soil gives nothing.', 'info');
-    g.note('Click a tree, a boulder, a block or the ground itself for what can be done with it. Stores (N) shows what the hold keeps, and sets the most of each to gather.', 'info');
+    g.note('A new soul comes to the lamp every morning. Click the lighthouse to call out those that wait there. Click anything else - a tree, a boulder, a block, the ground - for what can be done with it.', 'info');
     if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
   }
 
@@ -987,7 +1054,7 @@ async function boot(): Promise<void> {
     if (navigator.clipboard) navigator.clipboard.writeText(link).then(told, () => lobbyStatus('mp-status', `The link: ${link}`));
     else lobbyStatus('mp-status', `The link: ${link}`);
   });
-  $('btn-mp-start').addEventListener('click', () => net.begin(seed, { peaceful: gameMode() === 'build' }));
+  $('btn-mp-start').addEventListener('click', () => net.begin(seed, modeOpts()));
   $('btn-mp-leave').addEventListener('click', () => {
     net.leave();
     refreshLobby();
@@ -1114,7 +1181,7 @@ async function boot(): Promise<void> {
       const bc = g.world.beacon;
       const f = bc.hp / bc.maxHp;
       if (Math.random() < 0.35 + 0.65 * f) {
-        effects.glow.emit(bc.x + 1 + (Math.random() - 0.5) * 0.3, bc.y + 4.7, bc.z + 1 + (Math.random() - 0.5) * 0.3, (Math.random() - 0.5) * 0.4, 0.9 + Math.random(), (Math.random() - 0.5) * 0.4, 1, 0.62, 0.22, 0.8, 0.5, 0.7, -0.6, 0.6, -0.5);
+        effects.glow.emit(bc.x + 2 + (Math.random() - 0.5) * 0.6, bc.y + 9.4, bc.z + 2 + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.4, 0.9 + Math.random(), (Math.random() - 0.5) * 0.4, 1, 0.62, 0.22, 0.8, 0.5, 0.7, -0.6, 0.6, -0.5);
       }
       for (const id of g.world.devices) {
         const b = g.world.blocks[id]!;
@@ -1126,6 +1193,37 @@ async function boot(): Promise<void> {
       for (const pr of g.projs) {
         if (pr.kind === PK_SPARK) effects.glow.emit(pr.x, pr.y, pr.z, 0, 0.1, 0, 1.0, 0.95, 0.72, 0.6, 0.14, 0.25, 0, 2, 0);
       }
+      // Those sat by the beacon: a wisp from the pipe after each draw, a chip from the knife at each stroke.
+      const TAU = Math.PI * 2;
+      for (const u of g.units) {
+        if (!u.sat || !u.alive || u.team !== 0 || u.seg) continue;
+        if (Math.abs(u.x - rig.target.x) + Math.abs(u.z - rig.target.z) > 30 + rig.dist) continue;
+        const pastime = u.id % PASTIMES;
+        const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
+        if (pastime === 0) {
+          const ph = (time * 0.9 + u.seed * 17) % TAU;
+          if (ph > 2.3 && ph < 2.3 + 0.9 * 0.3) effects.soft.emit(u.x + fx * 0.42, u.y + 1.28, u.z + fz * 0.42, fx * 0.12 + (Math.random() - 0.5) * 0.1, 0.3, fz * 0.12 + (Math.random() - 0.5) * 0.1, 0.86, 0.86, 0.9, 0.2 + Math.random() * 0.1, 0.13 + Math.random() * 0.1, 2.4, -0.25, 0.8, 2.2);
+        } else if (pastime === 1) {
+          // The mouth organ: one half of the tune, a rest, the other half. A small sound for whoever is
+          // near, and a note rising from the player at every note of it.
+          const at = time + u.seed * ORGAN_EVERY;
+          const ph = at % ORGAN_EVERY;
+          const was = ph - dt;
+          if (ph < ORGAN_LEN + 0.1) {
+            if (was < 0) sfxAt(Math.floor(at / ORGAN_EVERY) % 2 === 0 ? 'organA' : 'organB', u.x, u.z, 0.9, 0);
+            // (Out in front of the mouth, and to one side or the other: clear of the player's own name.)
+            for (const b of ORGAN_BEATS) {
+              if (was >= b || ph < b) continue;
+              const side = (Math.random() - 0.5) * 0.9;
+              overlay.note(u.x + fx * 0.75 + fz * side, u.y + 1.05, u.z + fz * 0.75 - fx * side);
+            }
+          }
+        } else if (pastime === 2) {
+          const ph = (time * 6.5 + u.seed * 9) % TAU;
+          if (ph < 6.5 * 0.075) effects.chips(u.x + fx * 0.4, u.y + 0.66, u.z + fz * 0.4, 1, 0.86, 0.72, 0.52, 0.7);
+        }
+      }
+      chatter(g, dt);
       for (const u of g.units) {
         if (!u.burn || !u.alive) continue;
         effects.smoke(u.x, u.y + 0.5, u.z, 1);
@@ -1136,6 +1234,7 @@ async function boot(): Promise<void> {
     // Views.
     controls.update(dt);
     session.terrain.update();
+    session.world.hotArea = mode === 'title' ? 0 : hud.hotArea;
     session.world.update(simDt, time, rig.target);
     // Of what stands all over the island, only what is in sight is drawn.
     const sight = stage.sight();

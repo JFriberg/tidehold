@@ -2,12 +2,19 @@
 // Run with: npm run balance [seed ...]
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
-import { BLOCKS, BT, FINAL_NIGHT, LAMP_ITEM, MAP, ROLES, SEA, TICK, cellX, cellY, cellZ, colOf, idx, recipeFor, type ResKind, type Role } from '../src/sim/config';
+import { BEACON, BLOCKS, BT, FINAL_NIGHT, GATHERED, LAMP_ITEM, MAP, MAX_WORKERS, ROLES, TICK, cellX, cellY, cellZ, colOf, extent, idx, recipeFor, type ResKind } from '../src/sim/config';
 import * as CONFIG from '../src/sim/config';
 import type { PlanCell } from '../src/sim/world';
 
 declare const process: { exit(code: number): never; argv: string[] };
 
+/**
+ * Four ways of keeping the rock, each played by orders alone from the bare start (a beacon and eight hands):
+ *   nothing   no orders at all;
+ *   fighters  stockpiles, a gather area, the workshops that make weapons, and nearly half the crew under arms at night;
+ *   walls     stockpiles, a gather area, a ring wall with a gate and stairs, and archers on it at night;
+ *   fortress  the walls, and ballistas on the corner platforms, lamps of the ward family, and kegs before the gate.
+ */
 type Policy = 'nothing' | 'fighters' | 'walls' | 'fortress';
 
 interface NightLog {
@@ -26,43 +33,104 @@ function drain(g: Game): void {
   g.world.events.length = 0;
 }
 
-/** Cells of a square wall around the beacon, `r` cells out, at least `h` high everywhere, with a gate. */
-function ringCells(g: Game, r: number, h: number): { wall: PlanCell[]; gate: PlanCell[]; top: number; cols: { x: number; z: number; top: number }[] } {
+/** The bits of a gather area for these materials. */
+const bit = (...kinds: ResKind[]): number => kinds.reduce((a, k) => a | (1 << (GATHERED as readonly ResKind[]).indexOf(k)), 0);
+
+interface Ring {
+  wall: PlanCell[];
+  gate: PlanCell[];
+  /** The level of the wall top where the ground is level with the beacon's. */
+  top: number;
+  cols: { x: number; z: number; top: number }[];
+  /** Where a war machine stands on each corner platform: the lowest corner of its two cells square. */
+  platforms: { x: number; y: number; z: number }[];
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  /** The first of the gate's two columns (it stands in the wall on the door side). */
+  gx: number;
+}
+
+/**
+ * A square wall round the beacon, `r` cells out from its sides and at least `h` high everywhere, with a
+ * double gate in the door side and a platform two cells square on every corner.
+ */
+function ringCells(g: Game, r: number, h: number): Ring {
   const b = g.world.beacon;
   const t = g.terrain;
-  const x0 = b.x - r, x1 = b.x + 1 + r, z0 = b.z - r, z1 = b.z + 1 + r;
+  const x0 = b.x - r, x1 = b.x + BEACON.size - 1 + r, z0 = b.z - r, z1 = b.z + BEACON.size - 1 + r;
   const level = b.y + h - 1;
   const wall: PlanCell[] = [];
   const gate: PlanCell[] = [];
   const cols: { x: number; z: number; top: number }[] = [];
-  const gx = b.x, gz = z1;
+  const seen = new Set<number>();
+  const topOf = (x: number, z: number): number => Math.max(level, t.h[colOf(x, z)] + h - 1);
+  // The gate: where two columns of the door side stand level with each other, as near the middle as may be.
+  let gx = b.x + 1;
+  for (const dx of [1, 0, 2, -1, 3, -2, 4]) {
+    if (t.h[colOf(b.x + dx, z1)] === t.h[colOf(b.x + dx + 1, z1)]) {
+      gx = b.x + dx;
+      break;
+    }
+  }
+  const gy = t.h[colOf(gx, z1)];
+  gate.push({ x: gx, y: gy, z: z1, type: BT.Gate, dir: 0 });
+  const column = (x: number, z: number, top: number): void => {
+    const inGate = z === z1 && (x === gx || x === gx + 1);
+    // (The wall runs on over the top of the gate.)
+    for (let y = inGate ? gy + 2 : t.h[colOf(x, z)]; y <= top; y++) {
+      const k = idx(x, y, z);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      wall.push({ x, y, z, type: BT.Stone });
+    }
+  };
   for (let z = z0; z <= z1; z++) {
     for (let x = x0; x <= x1; x++) {
       if (x !== x0 && x !== x1 && z !== z0 && z !== z1) continue;
-      const ground = t.h[colOf(x, z)];
-      const top = Math.max(level, ground + h - 1);
+      const top = topOf(x, z);
       cols.push({ x, z, top });
-      for (let y = ground; y <= top; y++) {
-        if (x === gx && z === gz && y < ground + 2) gate.push({ x, y, z, type: BT.Gate });
-        else wall.push({ x, y, z, type: BT.Stone });
-      }
+      column(x, z, top);
     }
   }
-  return { wall, gate, top: level, cols };
+  // Corner platforms: the corner, the wall cell on either side of it and the cell inside them, raised to one level.
+  const platforms: { x: number; y: number; z: number }[] = [];
+  for (const [cx, cz] of [[x0, z0], [x1 - 1, z0], [x0, z1 - 1], [x1 - 1, z1 - 1]] as const) {
+    let top = 0;
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) top = Math.max(top, topOf(cx + i, cz + j));
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) column(cx + i, cz + j, top);
+    platforms.push({ x: cx, y: top + 1, z: cz });
+  }
+  return { wall, gate, top: level, cols, platforms, x0, x1, z0, z1, gx };
 }
 
-/** A free spot for a workshop inside the wall: the nearest open, level ground to the beacon that nothing else wants. */
-function spot(g: Game, type: BT, taken: Set<number>, rMin: number, rMax: number): { x: number; y: number; z: number } | null {
+/**
+ * A free place for a piece near the beacon: the nearest level ground between `rMin` and `rMax` cells from
+ * its sides that nothing else wants. A cell is left free all round every piece, to walk by.
+ */
+function spot(g: Game, type: BT, taken: Set<number>, rMin: number, rMax: number, dir = 0): { x: number; y: number; z: number } | null {
   const b = g.world.beacon;
+  const t = g.terrain;
+  const [ex, , ez] = extent(type, dir);
+  const far = BEACON.size - 1;
   for (let r = rMin; r <= rMax; r++) {
-    for (let dz = -r; dz <= r + 1; dz++) {
-      for (let dx = -r; dx <= r + 1; dx++) {
-        if (dx !== -r && dx !== r + 1 && dz !== -r && dz !== r + 1) continue;
+    for (let dz = -r; dz <= r + far; dz++) {
+      for (let dx = -r; dx <= r + far; dx++) {
+        if (dx !== -r && dx !== r + far && dz !== -r && dz !== r + far) continue;
         const x = b.x + dx, z = b.z + dz;
-        const c = colOf(x, z);
-        const y = g.terrain.h[c];
-        if (taken.has(c) || Math.abs(y - b.y) > 1 || !g.world.canPlace(type, x, y, z)) continue;
-        taken.add(c);
+        if (x < 3 || z < 3 || x + ex >= MAP - 3 || z + ez >= MAP - 3) continue;
+        const y = t.h[colOf(x, z)];
+        if (Math.abs(y - b.y) > 2) continue;
+        let free = true;
+        for (let j = 0; j < ez && free; j++) {
+          for (let i = 0; i < ex && free; i++) {
+            const c = colOf(x + i, z + j);
+            if (taken.has(c) || t.h[c] !== y || t.reach[c] !== 1 || g.world.nodeAtCol(x + i, z + j)) free = false;
+          }
+        }
+        if (!free || !g.world.canPlace(type, x, y, z, dir)) continue;
+        for (let j = -1; j <= ez; j++) for (let i = -1; i <= ex; i++) taken.add(colOf(x + i, z + j));
         return { x, y, z };
       }
     }
@@ -70,48 +138,14 @@ function spot(g: Game, type: BT, taken: Set<number>, rMin: number, rMax: number)
   return null;
 }
 
-/** The best 5 x 5 patch for a quarry: outside the wall, close to home, with as little soil over the rock as may be. */
-function quarryCols(g: Game): { x: number; z: number }[] {
-  const b = g.world.beacon;
-  const t = g.terrain;
-  let best: { x: number; z: number }[] = [];
-  let bestScore = Infinity;
-  for (let cz = b.z - 15; cz <= b.z + 16; cz += 2) {
-    for (let cx = b.x - 15; cx <= b.x + 16; cx += 2) {
-      const d = Math.max(Math.abs(cx - b.x - 0.5), Math.abs(cz - b.z - 0.5));
-      if (d < 9) continue;
-      const cols: { x: number; z: number }[] = [];
-      let soil = 0;
-      let bad = false;
-      for (let z = cz - 2; z <= cz + 2 && !bad; z++) {
-        for (let x = cx - 2; x <= cx + 2; x++) {
-          if (!g.world.canDig(x, z) || t.h[colOf(x, z)] < SEA + 3) {
-            bad = true;
-            break;
-          }
-          soil += t.soil[colOf(x, z)];
-          cols.push({ x, z });
-        }
-      }
-      if (bad) continue;
-      const score = soil + d * 1.5;
-      if (score < bestScore) {
-        bestScore = score;
-        best = cols;
-      }
-    }
-  }
-  return best;
-}
-
-/** Mark the ground over the nearest lode of a kind, deep enough to reach it. */
+/** Mark the ground over the nearest lode of a kind to be dug, deep enough to reach it, with three hands at it. */
 function markLode(g: Game, kind: 'ore' | 'brim', done: Set<number>): boolean {
   const b = g.world.beacon;
   const t = g.terrain;
   let pick = -1;
   let bestD = Infinity;
   t.lodes.forEach((l, i) => {
-    if (l.kind !== kind || done.has(i)) return;
+    if (l.kind !== kind || done.has(i) || t.reach[colOf(l.x, l.z)] !== 1) return;
     const d = Math.hypot(l.x - b.x, l.z - b.z);
     if (d < bestD) {
       bestD = d;
@@ -123,42 +157,38 @@ function markLode(g: Game, kind: 'ore' | 'brim', done: Set<number>): boolean {
   const l = t.lodes[pick];
   const cols: { x: number; z: number }[] = [];
   for (let z = l.z - 2; z <= l.z + 2; z++) for (let x = l.x - 2; x <= l.x + 2; x++) cols.push({ x, z });
-  for (let i = 0; i < 5; i++) g.markDig(cols);
+  g.markDig(cols, 5, 3);
   return true;
 }
 
-/** Bring the trades to the wanted head counts. Shrinks first (that frees builders), then grows in the order given. */
-function setRoles(g: Game, want: [Role, number][]): void {
-  for (const [role, target] of want) {
-    while (g.countRole(role) > target) if (!g.adjustRole(role, -1)) break;
-  }
-  for (const [role, target] of want) {
-    while (g.countRole(role) < target && g.countRole('builder') > 0) if (!g.adjustRole(role, 1)) break;
-  }
+/** Put this many archers and guards under arms: whoever is no longer wanted hangs the weapon back and goes to work. */
+function arms(g: Game, archers: number, guards: number): void {
+  const want: ['archer' | 'guard', number][] = [['archer', archers], ['guard', guards]];
+  for (const [role, target] of want) while (g.countRole(role) > target) if (!g.adjustRole(role, -1)) break;
+  for (const [role, target] of want) while (g.countRole(role) < target) if (!g.adjustRole(role, 1)) break;
 }
 
-/** Extra brimstone handed out at the start (`brim=N` on the command line): tells a shortage of it from other causes. */
-let extraBrim = 0;
 /**
  * The day at whose dawn every drowned light is kindled clean (`douse=N` on the command line; 0: never).
- * Shows what taking those lights is worth: their raiders stay in the sea, and islanders follow them in.
+ * Shows what taking those lights is worth: their raiders stay in the sea, and souls come faster.
  */
 let douseDay = 0;
-/** `crafts` on the command line: every half minute of daylight, say what the crafters and the workshops are at. */
+/** `crafts` on the command line: every half minute of daylight, say what the hands and the workshops are at. */
 let showCrafts = false;
+/** How far out from the beacon's sides the ring wall runs, and how high it stands. */
+const RING = { r: 5, h: 3 };
 
 let dumped = false;
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
   const bumped = { day: 0, night: 0, up: 0, who: new Map<string, number>() };
-  if (extraBrim > 0) g.grant('brim', extraBrim);
   const douse = (): void => {
     if (douseDay > 0 && g.day >= douseDay) for (const c of g.world.cairns) if (c.foe) g.lightCairn(c);
   };
   douse();
   const b = g.world.beacon;
   const logs: NightLog[] = [];
-  const ring = ringCells(g, 4, 3);
+  const ring = ringCells(g, RING.r, RING.h);
   let machineSpots: { x: number; y: number; z: number }[] = [];
   /** The lamps a fortress sets up, in the order it asks for them. */
   const lampPlan: { x: number; y: number; z: number; type: BT }[] = [];
@@ -167,138 +197,136 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
   let kegs = 0;
   const taken = new Set<number>();
   const lodesDone = new Set<number>();
-  let quarry: { x: number; z: number }[] = [];
   const builds = policy !== 'nothing';
   const walls = policy === 'walls' || policy === 'fortress';
+  const fort = policy === 'fortress';
+  /** A furnace: iron, and blades for guards. Without one the watch is all archers. */
+  const forge = policy === 'fighters' || fort;
+
+  if (builds) {
+    // Where the wall runs (or would), with a lane on either side of it, is left clear; so are the door of
+    // the beacon and the way from it out through the gate and a little beyond.
+    for (const c of ring.cols) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) taken.add(colOf(c.x + dx, c.z + dz));
+    for (let x = b.x; x < b.x + BEACON.size; x++) taken.add(colOf(x, b.z + BEACON.size));
+    for (let z = b.z + BEACON.size; z <= ring.z1 + 6; z++) for (const x of [ring.gx, ring.gx + 1]) taken.add(colOf(x, z));
+
+    // 1. The yard of stockpiles is laid out at once, though none can be built yet: each costs two planks,
+    //    and planks want a sawhorse, which wants a felled log. The crew works that out by itself - the
+    //    sawhorse first, then stockpile after stockpile as the planks come. Each holds one material, so
+    //    there is one for every material and more for those that stand few to a stack: stone above all,
+    //    four blocks to a stockpile.
+    const yard: PlanCell[] = [];
+    const lay = (want: ResKind | undefined, n: number): void => {
+      for (let i = 0; i < n; i++) {
+        const at = spot(g, BT.Depot, taken, RING.r + 3, 30);
+        if (at) yard.push({ ...at, type: BT.Depot, want });
+      }
+    };
+    lay('logs', 1);
+    lay('wood', fort ? 3 : 2);
+    lay(undefined, fort ? 11 : forge ? 6 : 4);
+    lay('stone', walls ? 10 : 2);
+    // Brimglass and the lamps made of it each want a stack of their own: left to chance the free ones fill
+    // with ore and brimstone, and the lamp bench has nowhere to put what it casts.
+    if (fort) for (const kind of ['glass', 'mend', 'sear', 'spark'] as const) lay(kind, 1);
+    g.placeBlueprints(yard);
+
+    // 2. The works, by the beacon: the sawhorse (one log, taken from where its tree fell), then the loom
+    //    and the racks.
+    const work = (type: BT, want?: ResKind): boolean => {
+      for (const dir of [0, 1]) {
+        const at = spot(g, type, taken, 1, RING.r - 2, dir);
+        if (at) return g.placeBlueprints([{ ...at, type, dir, want }]).placed > 0;
+      }
+      return false;
+    };
+    work(BT.Sawhorse);
+    work(BT.Loom);
+    work(BT.Rack, 'bow');
+    work(BT.Rack, 'bow');
+    if (forge) {
+      work(BT.Furnace);
+      work(BT.Rack, 'blade');
+    }
+    if (fort) {
+      work(BT.Bench);
+      const mend = spot(g, BT.Mend, taken, 1, RING.r - 2);
+      if (mend) lampPlan.push({ ...mend, type: BT.Mend });
+    }
+
+    // 3. A place to gather in: the ground round the hold, for timber, stone and flax (and ore and
+    //    brimstone where there is a furnace to use them), with every hand it can get.
+    const reach = 46;
+    const kinds: ResKind[] = forge ? ['logs', 'gravel', 'flax', 'ore', 'brim'] : ['logs', 'gravel', 'flax'];
+    g.addArea('gather', b.x - reach, b.z - reach, b.x + BEACON.size - 1 + reach, b.z + BEACON.size - 1 + reach, bit(...kinds), MAX_WORKERS);
+
+    // 4. How many hands may build and carry, and how many may stand at the workshops.
+    g.setJobMax('build', walls ? 4 : 2);
+    g.setJobMax('craft', fort ? 3 : 2);
+
+    // 5. How much of each thing is enough.
+    const caps: [ResKind, number][] = walls
+      ? [['stone', 40], ['wood', fort ? 36 : 24], ['logs', 4], ['rope', 10], ['flax', 10]]
+      : [['stone', 8], ['wood', 24], ['logs', 4], ['rope', 10], ['flax', 10]];
+    if (forge) caps.push(['ore', 12], ['iron', fort ? 20 : 10], ['brim', fort ? 20 : 10]);
+    for (const [k, n] of caps) g.setLimit(k, n);
+  }
 
   if (walls) {
+    // 6. The wall: the gate, the ring, and a flight of stairs up the inside of the west wall, north of the
+    //    beacon (real stairs, with stone under each step; the foot of the flight is open ground).
     g.placeBlueprints(ring.gate);
     g.placeBlueprints(ring.wall);
-    // A staircase up the inside of the west wall: real stairs, with stone under each flight.
-    // It stands clear of the beacon: its foot must be open ground, for stairs are walked end to end.
-    const wx = b.x - 4;
-    const sz = b.z + 3;
-    const wallCol = ring.cols.find((c) => c.x === wx && c.z === sz)!;
+    const sz = b.z - 2;
+    const wallCol = ring.cols.find((c) => c.x === ring.x0 && c.z === sz)!;
     const stairs: PlanCell[] = [];
     for (let k = 1; k <= 6; k++) {
-      const x = wx + k;
+      const x = ring.x0 + k;
       const y = wallCol.top + 1 - k;
       const ground = g.terrain.h[colOf(x, sz)];
       if (y < ground) break;
       for (let yy = ground; yy < y; yy++) stairs.push({ x, y: yy, z: sz, type: BT.Stone });
       stairs.push({ x, y, z: sz, type: BT.Stairs, dir: 2 });
-      taken.add(colOf(x, sz));
     }
     g.placeBlueprints(stairs);
-    // Machines on the corners, wards in the middle of each side, all on top of the wall.
-    const corners = ring.cols.filter((c) => (c.x === b.x - 4 || c.x === b.x + 5) && (c.z === b.z - 4 || c.z === b.z + 5));
-    machineSpots = corners.map((c) => ({ x: c.x, y: c.top + 1, z: c.z }));
-    // Sear wards in the middle of each side, then spark wards over the gate. All of it stands well inside the beacon's light.
-    const mids = ring.cols.filter((c) => (c.x === b.x + 1 && (c.z === b.z - 4 || c.z === b.z + 5)) || (c.z === b.z + 1 && (c.x === b.x - 4 || c.x === b.x + 5)));
-    for (const c of mids) lampPlan.push({ x: c.x, y: c.top + 1, z: c.z, type: BT.Ward });
-    for (const c of ring.cols.filter((q) => q.z === b.z + 5 && (q.x === b.x - 2 || q.x === b.x + 3))) lampPlan.push({ x: c.x, y: c.top + 1, z: c.z, type: BT.Spark });
-  }
-  // Keep the way in through the gate clear of workshops.
-  for (let z = b.z + 2; z <= b.z + 5; z++) taken.add(colOf(b.x, z));
-  if (builds) {
-    const loom = spot(g, BT.Loom, taken, 2, 3);
-    if (loom) g.placeBlueprints([{ ...loom, type: BT.Loom }]);
-    // More stockpiles beside the yard the game starts with (they cost nothing): most of them kept for
-    // stone, which stands only four blocks to a stack. And how much of each thing is enough.
-    // The quarry is chosen first, and nothing is laid out on it or right beside it: the pit needs its rim to climb out by.
-    quarry = quarryCols(g);
-    for (const q of quarry) for (let dz = -3; dz <= 2; dz++) for (let dx = -3; dx <= 2; dx++) taken.add(colOf(q.x + dx, q.z + dz));
-    const yard: PlanCell[] = [];
-    const more = policy === 'fighters' ? 4 : 12;
-    for (let i = 0; i < more; i++) {
-      const at = spot(g, BT.Depot, taken, 6, 14);
-      if (at) yard.push({ ...at, type: BT.Depot, want: i < (walls ? more - 4 : 1) ? 'stone' : undefined });
-    }
-    g.placeBlueprints(yard);
-    const caps: [ResKind, number][] = walls
-      ? [['stone', 48], ['wood', 60], ['logs', 8], ['ore', 20], ['iron', 20], ['brim', 20], ['rope', 10], ['flax', 10]]
-      : [['stone', 16], ['wood', 48], ['logs', 8], ['rope', 10], ['flax', 10]];
-    for (const [k, n] of caps) g.setLimit(k, n);
-    // A second rack for each weapon, by the beacon: the two the game starts with hold four each.
-    for (const kind of ['blade', 'bow'] as const) {
-      const at = spot(g, BT.Rack, taken, 2, 3);
-      if (at) g.placeBlueprints([{ ...at, type: BT.Rack, want: kind }]);
-    }
-    for (let i = 0; i < 2; i++) g.markDig(quarry);
-    // A depot on the home side of the quarry, so that the stone has a short way to go.
-    if (quarry.length) {
-      let best: { x: number; y: number; z: number } | null = null;
-      let bestD = Infinity;
-      const mx = quarry.reduce((a, c) => a + c.x, 0) / quarry.length;
-      const mz = quarry.reduce((a, c) => a + c.z, 0) / quarry.length;
-      for (let z = Math.round(mz) - 4; z <= Math.round(mz) + 4; z++) {
-        for (let x = Math.round(mx) - 4; x <= Math.round(mx) + 4; x++) {
-          if (Math.max(Math.abs(x - mx), Math.abs(z - mz)) < 3.4) continue;
-          // One clear cell between the stack and the pit, all the way round.
-          if (quarry.some((q) => q.x >= x - 2 && q.x <= x + 3 && q.z >= z - 2 && q.z <= z + 3)) continue;
-          const y = g.terrain.h[colOf(x, z)];
-          if (!g.world.canPlace(BT.Depot, x, y, z)) continue;
-          const d = Math.hypot(x - b.x, z - b.z) + Math.hypot(x - mx, z - mz) * 2;
-          if (d < bestD) {
-            bestD = d;
-            best = { x, y, z };
-          }
-        }
-      }
-      if (best) g.placeBlueprints([{ ...best, type: BT.Depot }]);
-    }
-  }
-  if (policy === 'fortress') {
-    const f = spot(g, BT.Furnace, taken, 2, 3);
-    if (f) g.placeBlueprints([{ ...f, type: BT.Furnace }]);
-    const bench = spot(g, BT.Bench, taken, 2, 3);
-    if (bench) g.placeBlueprints([{ ...bench, type: BT.Bench }]);
-    const mend = spot(g, BT.Mend, taken, 2, 3);
-    if (mend) lampPlan.push({ ...mend, type: BT.Mend });
+    // Machines on the corner platforms; sear wards on the three sides away from the gate and over it;
+    // spark wards on either side of the gate. All of it stands well inside the beacon's light.
+    machineSpots = ring.platforms;
+    const mid = b.x + 1, midZ = b.z + 1;
+    const on = (x: number, z: number): { x: number; y: number; z: number } => ({ x, y: ring.cols.find((c) => c.x === x && c.z === z)!.top + 1, z });
+    lampPlan.unshift(
+      { ...on(ring.gx, ring.z1), type: BT.Ward }, { ...on(mid, ring.z0), type: BT.Ward }, { ...on(ring.x0, midZ), type: BT.Ward }, { ...on(ring.x1, midZ), type: BT.Ward },
+      { ...on(ring.gx - 2, ring.z1), type: BT.Spark }, { ...on(ring.gx + 3, ring.z1), type: BT.Spark },
+    );
   }
 
   const allocate = (phase: 'day' | 'dusk'): void => {
+    if (!builds) return;
     const n = g.crew;
-    if (policy === 'nothing') return;
-    const fort = policy === 'fortress';
     const wanted = Math.max(2, Math.round(n * (policy === 'fighters' ? 0.45 : fort ? 0.5 : 0.4)));
-    // By day all hands work but one, who keeps watch from the second day on. At dusk the fighters arm.
+    // By day all hands work but one, who keeps watch from the second day on. At dusk the watch arms.
     const f = phase === 'dusk' ? wanted : g.day === 1 ? 0 : 1;
-    const archers = Math.ceil(f * 0.7);
+    const share = forge ? 0.7 : 1;
+    const archers = Math.ceil(f * share);
     // The weapons tonight's watch will bear are ordered by day: the workshops make them and hang them on the racks.
-    const bowsTonight = Math.ceil(wanted * 0.7);
-    g.setLimit('bow', Math.max(3, bowsTonight));
-    g.setLimit('blade', Math.max(3, wanted - bowsTonight));
-    let rest = n - f;
-    const builders = Math.min(rest, policy === 'fighters' ? 1 : Math.max(2, Math.round(rest * 0.28)));
-    rest -= builders;
-    // The other trades, most needed first: every hand left over takes the next one in the list.
-    const order: Role[] = fort
-      ? ['quarrier', 'crafter', 'quarrier', 'woodcutter', 'forager', 'miner', 'miner', 'quarrier', 'woodcutter', 'crafter', 'miner']
-      : walls
-        ? ['quarrier', 'crafter', 'quarrier', 'woodcutter', 'forager', 'woodcutter', 'quarrier']
-        : ['crafter', 'woodcutter', 'forager', 'quarrier', 'woodcutter'];
-    const want: Record<string, number> = { crafter: 0, woodcutter: 0, quarrier: 0, forager: 0, miner: 0 };
-    for (let i = 0; rest > 0; i++, rest--) want[order[i % order.length]]++;
-    setRoles(g, [['archer', archers], ['guard', f - archers], ['quarrier', want.quarrier], ['crafter', want.crafter], ['woodcutter', want.woodcutter], ['miner', want.miner], ['forager', want.forager]]);
+    const bowsTonight = Math.ceil(wanted * share);
+    g.setLimit('bow', bowsTonight);
+    g.setLimit('blade', forge ? wanted - bowsTonight : 0);
+    arms(g, archers, f - archers);
     if (phase === 'dusk') return;
-    // Keep the quarry going: deeper while it can go, then the next lode.
-    if (g.world.digSet.size < 5) g.markDig(quarry);
-    // The vents and outcrops come first; from the third day the miners go down for what lies under them.
-    if (fort && g.day >= 3 && g.world.digSet.size < 12) markLode(g, g.res.brim < 6 ? 'brim' : 'ore', lodesDone);
+    // From the third day the diggers go down for what lies under the vents and outcrops, when the stores run short of it.
+    if (fort && g.day >= 3 && g.world.digSet.size < 12 && (g.res.brim < 6 || g.res.ore < 4)) markLode(g, g.res.brim < 6 ? 'brim' : 'ore', lodesDone);
     if (!fort) return;
     const can = (type: BT): boolean => g.canAfford(BLOCKS[type].cost);
-    // A ballista on the next free corner, then a ward on the next side, when the stores allow.
+    // A ballista on the next free corner platform, when the stores allow (and the platform stands).
     if (machines < machineSpots.length && can(BT.Ballista)) {
       const s = machineSpots[machines];
-      if (g.placeBlueprints([{ ...s, type: BT.Ballista }]).placed) machines++;
+      if (g.world.canPlace(BT.Ballista, s.x, s.y, s.z) && g.placeBlueprints([{ ...s, type: BT.Ballista }]).placed) machines++;
     }
-    // The next lamp, one at a time: its brimglass is only cast once the lamp has been laid out, so the
-    // question is whether the stores hold what the glass and the lamp will take together.
+    // The next lamp, one at a time. A lamp is made at the bench once it has been laid out, and so is the
+    // brimglass in it: the question is whether the stores hold what the glass and the lamp will take together.
     if (wards < lampPlan.length) {
       const next = lampPlan[wards];
-      // A lamp is made at the bench once it has been laid out, and so is the brimglass in it: the question
-      // is whether the stores hold what the glass and the lamp will take together.
       const item = LAMP_ITEM[next.type]!;
       const cost = (g.res[item] > 0 ? {} : recipeFor(item)!.r.in) as Partial<Record<string, number>>;
       const toCast = Math.max(0, (cost.glass ?? 0) - g.res.glass);
@@ -322,8 +350,8 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     }
     // Kegs out in front of the gate from day 3, when there is brimstone to spare.
     if (g.day >= 3 && g.res.brim >= 8 && can(BT.Keg)) {
-      const kz = b.z + 5 + 3;
-      const kx = b.x + ((g.day % 2) * 2 - 1) * 2;
+      const kz = ring.z1 + 3;
+      const kx = ring.gx + (g.day % 2 ? 3 : -2);
       if (g.placeBlueprints([{ x: kx, y: g.terrain.h[colOf(kx, kz)], z: kz, type: BT.Keg }]).placed) kegs++;
     }
   };
@@ -354,7 +382,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       if (showCrafts) {
         const r = g.res;
         const hands = g.units
-          .filter((u) => u.alive && u.team === 0 && (u.role === 'crafter' || u.role === 'builder' || u.role === 'woodcutter'))
+          .filter((u) => u.alive && u.team === 0 && u.role !== 'guard' && u.role !== 'archer')
           .map((u) => `${u.role.slice(0, 2)}:${u.task ? u.task.t + ('phase' in u.task ? u.task.phase : '') + (u.task.t === 'craft' ? '>' + u.task.out : '') : '-'}${u.carryN ? '[' + u.carry + u.carryN + ']' : ''}`)
           .join(' ');
         const shops = [...g.world.workshops].map((id) => g.world.blocks[id]!).map((b) => `${BLOCKS[b.type].key}${b.got ? JSON.stringify(b.got) : ''}>${g.craftable(b)?.out ?? '-'}`).join(' ');
@@ -375,7 +403,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       const bats = new Set(g.battlements());
       const ar = g.units.filter((u) => u.alive && u.team === 0 && u.role === 'archer');
       const en = g.units.filter((u) => u.alive && u.team === 1);
-      const inside = en.filter((e) => Math.abs(e.x - (b.x + 1)) < 4.4 && Math.abs(e.z - (b.z + 1)) < 4.4).length;
+      const inside = en.filter((e) => e.x > ring.x0 + 1 && e.x < ring.x1 && e.z > ring.z0 + 1 && e.z < ring.z1).length;
       console.log(
         `    t+${(g.clock - g.dayLen).toFixed(0).padStart(3)} archers ${ar.length} (on walls ${ar.filter((u) => bats.has(u.cell)).length}, hp ${ar.map((u) => Math.round(u.hp)).join(',')}) ` +
           `guards ${g.countRole('guard')} crew ${g.crew} | raiders ${en.length} [${en.map((e) => e.kind[0] + Math.round(e.hp)).join(' ')}] inside ${inside} | blocks ${g.world.structs.size} bats ${bats.size} beacon ${Math.round(b.hp)}`,
@@ -404,7 +432,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
         }
       }
       {
-        const gx = b.x, gz = b.z + 5;
+        const gx = ring.gx, gz = ring.z1;
         for (let x = gx - 2; x <= gx + 3; x++) {
           const ground = w.terrain.h[colOf(x, gz)];
           let col = `    gateway x${x - b.x}: ground ${ground - b.y}`;
@@ -448,6 +476,8 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       lastDay = g.day;
       armed = false;
       douse();
+      // Every morning the souls that are ready are called out of the light.
+      if (builds) g.callSouls();
       allocate('day');
     }
     if (g.day > FINAL_NIGHT) break;
@@ -479,8 +509,6 @@ async function main(): Promise<void> {
   }
   const only = raw.find((a) => ['nothing', 'fighters', 'walls', 'fortress'].includes(a)) as Policy | undefined;
   showCrafts = raw.includes('crafts');
-  const brim = raw.find((a) => a.startsWith('brim='));
-  if (brim) extraBrim = Number(brim.slice(5)) || 0;
   const douseArg = raw.find((a) => a.startsWith('douse='));
   if (douseArg) douseDay = Number(douseArg.slice(6)) || 0;
   // For trying a number out: npm run balance -- fortress 7 set=BALLISTA.cd:9.6,BUMP.dist:0

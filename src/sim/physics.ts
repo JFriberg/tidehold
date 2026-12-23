@@ -98,6 +98,8 @@ export class Physics implements PhysHooks {
   private readonly trees = new Map<number, Set<ResNode>>();
   private readonly treeCols = new Map<number, RAPIER.Collider>();
   private readonly rag = new Map<number, RAPIER.RigidBody>();
+  /** The eight corners of one sloping column, for the solid it is made into. */
+  private readonly hull = new Float32Array(24);
   private readonly tmpV = { x: 0, y: 0, z: 0 };
   private readonly tmpQ = { x: 0, y: 0, z: 0, w: 1 };
 
@@ -164,9 +166,11 @@ export class Physics implements PhysHooks {
   private buildRow(row: RAPIER.Collider[], xFrom: number, z: number): void {
     for (const c of row) this.world.removeCollider(c, true);
     row.length = 0;
-    const h = this.w.terrain.h;
-    const caveN = this.w.terrain.caveN;
-    const cave = this.w.terrain.cave;
+    const terrain = this.w.terrain;
+    const h = terrain.h;
+    const caveN = terrain.caveN;
+    const cave = terrain.cave;
+    const hull = this.hull;
     const xTo = xFrom + PATCH;
     let x = xFrom;
     while (x < xTo) {
@@ -192,8 +196,24 @@ export class Physics implements PhysHooks {
         x++;
         continue;
       }
+      if (terrain.sloped(z * MAP + x)) {
+        // Ground that lies in a slope: a solid with the four corners of its top where they are drawn.
+        const c = z * MAP + x;
+        hull[1] = hull[4] = hull[7] = hull[10] = 0;
+        hull[0] = x; hull[2] = z; hull[3] = x + 1; hull[5] = z; hull[6] = x; hull[8] = z + 1; hull[9] = x + 1; hull[11] = z + 1;
+        hull[12] = x; hull[13] = terrain.cornerY(c, 0); hull[14] = z;
+        hull[15] = x + 1; hull[16] = terrain.cornerY(c, 1); hull[17] = z;
+        hull[18] = x; hull[19] = terrain.cornerY(c, 2); hull[20] = z + 1;
+        hull[21] = x + 1; hull[22] = terrain.cornerY(c, 3); hull[23] = z + 1;
+        const desc = RAPIER.ColliderDesc.convexHull(hull);
+        if (desc) {
+          row.push(this.world.createCollider(desc.setFriction(0.9).setCollisionGroups(groups(G_STATIC, 0xffff))));
+          x++;
+          continue;
+        }
+      }
       let x2 = x + 1;
-      while (x2 < xTo && h[z * MAP + x2] === hh && !caveN[z * MAP + x2]) x2++;
+      while (x2 < xTo && h[z * MAP + x2] === hh && !caveN[z * MAP + x2] && !terrain.sloped(z * MAP + x2)) x2++;
       if (hh > 0) {
         const half = (x2 - x) / 2;
         row.push(

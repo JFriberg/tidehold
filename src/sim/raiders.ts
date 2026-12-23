@@ -1,4 +1,4 @@
-import { BEACON_DMG, BT, DROWNED, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
+import { BEACON, BEACON_DMG, BT, DROWNED, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
 import type { Game } from './game';
 import { PK_TAR } from './game';
 import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, SEG_DROP, type Unit } from './units';
@@ -145,10 +145,10 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
       }
     }
     const bc = w.beacon;
-    const bd = Math.hypot(bc.x + 1 - e.x, bc.z + 1 - e.z);
+    const bd = Math.hypot(bc.x + BEACON.half - e.x, bc.z + BEACON.half - e.z);
     if (bd <= LOBBER.beacon) {
-      faceTo(e, bc.x + 1, bc.z + 1, dt);
-      if (e.cd <= 0) lob(g, e, bc.x + 1, bc.y + 1.5, bc.z + 1);
+      faceTo(e, bc.x + BEACON.half, bc.z + BEACON.half, dt);
+      if (e.cd <= 0) lob(g, e, bc.x + BEACON.half, bc.y + 3, bc.z + BEACON.half);
       return;
     }
   } else {
@@ -204,7 +204,7 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
   // The beacon itself.
   if (nav.eDist[e.cell] === 0) {
     const bc = w.beacon;
-    faceTo(e, bc.x + 1, bc.z + 1, dt);
+    faceTo(e, bc.x + BEACON.half, bc.z + BEACON.half, dt);
     if (e.cd <= 0) {
       e.cd = def.cd;
       e.swing = 0.3;
@@ -217,7 +217,7 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
   const m = nav.enemyStep(e.cell);
   if (!m) {
     const bc = w.beacon;
-    const c = nav.chaseStep(e.cell, bc.x + 1, bc.y, bc.z + 1);
+    const c = nav.chaseStep(e.cell, bc.x + BEACON.half, bc.y, bc.z + BEACON.half);
     if (c >= 0) stepInto(nav, e, c, SEG_WALK, pace);
     return;
   }

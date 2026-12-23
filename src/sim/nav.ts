@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, extent, idx, cellX, cellY, cellZ,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, extent, idx, cellX, cellY, cellZ, BEACON,
 } from './config';
 import { World } from './world';
 
@@ -69,6 +69,11 @@ export interface EnemyMove {
   /** Path cost of what has to be broken to get into `to` (0 = free). */
   enter: number;
 }
+
+/** The highest wall anyone climbs up to get out of where they are shut in. (Down, the whole face is climbed.) */
+const CLIMB_MOST = 12;
+/** What a climb costs a path, on top of its height: paths take one only where walking does not get there. */
+const CLIMB_COST = 40;
 
 /**
  * Where units can stand and how they get about.
@@ -181,6 +186,18 @@ export class Nav {
     return ux - lx === DIR4X[o] && uz - lz === DIR4Z[o];
   }
 
+  /**
+   * Is the step between two neighbouring cells a walk up or down a slope? Both stand on ground that
+   * lies as it first lay, one level apart: no jump is needed there.
+   */
+  rampMove(a: number, b: number): boolean {
+    const ax = cellX(a), az = cellZ(a), bx = cellX(b), bz = cellZ(b);
+    if (ax !== bx && az !== bz) return false;
+    const t = this.w.terrain;
+    const ca = az * MAP + ax, cb = bz * MAP + bx;
+    return cellY(a) === t.h[ca] && cellY(b) === t.h[cb] && t.ramp(ca, cb);
+  }
+
   /** Height of the feet of a unit standing at (x, z) in a cell: half-way up if it is on stairs. */
   footY(cell: number, x: number, z: number): number {
     return cellY(cell) + stairLift(this.stairAt(cell), x - cellX(cell) - 0.5, z - cellZ(cell) - 0.5);
@@ -220,8 +237,11 @@ export class Nav {
       return this.standable(ax + dx, ay, az) && this.standable(ax, ay, az + dz) ? 1.4142 : -1;
     }
     if (dy === 0) return 1;
-    if (dy === 1) return w.solid(ax, ay + 2, az, F_SOLID_P) ? -1 : 2.2;
-    if (dy === -1) return w.solid(bx, by + 2, bz, F_SOLID_P) ? -1 : 1.35;
+    // A slope in ground nobody has touched is walked like level ground, only a little slower.
+    const t = w.terrain;
+    const slope = (dy === 1 || dy === -1) && ay === t.h[az * MAP + ax] && by === t.h[bz * MAP + bx] && t.ramp(az * MAP + ax, bz * MAP + bx);
+    if (dy === 1) return w.solid(ax, ay + 2, az, F_SOLID_P) ? -1 : slope ? 1.12 : 2.2;
+    if (dy === -1) return w.solid(bx, by + 2, bz, F_SOLID_P) ? -1 : slope ? 1.12 : 1.35;
     if (dy === -2) return w.solid(bx, by + 2, bz, F_SOLID_P) || w.solid(bx, by + 3, bz, F_SOLID_P) ? -1 : 2.4;
     return -1;
   }
@@ -246,7 +266,7 @@ export class Nav {
     this.wary = true;
     if (this.standable(x, H, z)) {
       const bc = w.beacon;
-      ok = this.findPath(idx(x, H, z), goals, 7000, bc.x + 1, bc.z + 1) !== null;
+      ok = this.findPath(idx(x, H, z), goals, 7000, bc.x + BEACON.half, bc.z + BEACON.half) !== null;
     }
     this.wary = false;
     h[c] = H + 1;
@@ -344,15 +364,39 @@ export class Nav {
   beaconCells(ring: number, enemy: boolean): number[] {
     const b = this.w.beacon;
     const out: number[] = [];
-    for (let z = b.z - ring; z <= b.z + 1 + ring; z++) {
-      for (let x = b.x - ring; x <= b.x + 1 + ring; x++) {
-        if (x >= b.x && x <= b.x + 1 && z >= b.z && z <= b.z + 1) continue;
+    const last = BEACON.size - 1;
+    for (let z = b.z - ring; z <= b.z + last + ring; z++) {
+      for (let x = b.x - ring; x <= b.x + last + ring; x++) {
+        if (x >= b.x && x <= b.x + last && z >= b.z && z <= b.z + last) continue;
         for (let y = b.y + 2; y >= b.y - 2; y--) {
           if (enemy ? this.potential(x, y, z) : this.standable(x, y, z)) out.push(idx(x, y, z));
         }
       }
     }
     return out;
+  }
+
+  /** The cells before the beacon's door (it faces +z), where the crew goes in to shelter. Empty when that side is built up or dug away. */
+  doorCells(): number[] {
+    const b = this.w.beacon;
+    const out: number[] = [];
+    const z = b.z + BEACON.size;
+    for (let x = b.x; x < b.x + BEACON.size; x++) {
+      for (let y = b.y + 1; y >= b.y - 1; y--) {
+        if (this.standable(x, y, z)) {
+          out.push(idx(x, y, z));
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Is this cell right up against the beacon's foot (near enough to step in at the door, or to be let in)? */
+  byBeacon(cell: number): boolean {
+    const b = this.w.beacon;
+    const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+    return x >= b.x - 1 && x <= b.x + BEACON.size && z >= b.z - 1 && z <= b.z + BEACON.size && Math.abs(y - b.y) <= 2;
   }
 
   /** Everywhere the crew can hand in or pick up materials: around the beacon and around depots. */
@@ -387,13 +431,46 @@ export class Nav {
   // ---- crew pathfinding (A*) ---------------------------------------------------------------
 
   /**
+   * Where a climb from the cell (ax, ay, az) by way of the neighbouring column (bx, bz) ends, or -1
+   * if there is none: down the face below an edge to whatever lies at its foot, three cells or more
+   * (a shorter way down is a hop or a drop); or, with `up`, up a sheer wall beside them and onto
+   * its top, two cells or more (one is a jump). Nobody climbs for choice - see `findPath`.
+   */
+  climbLand(ax: number, ay: number, az: number, bx: number, bz: number, up: boolean): number {
+    const w = this.w;
+    if (up) {
+      if (!w.solid(bx, ay, bz, F_SOLID_P)) return -1;
+      for (let y = ay + 1; y <= ay + CLIMB_MOST && y < MAXY - 3; y++) {
+        // Room over their own head all the way up.
+        if (w.solid(ax, y + 1, az, F_SOLID_P)) return -1;
+        if (w.solid(bx, y, bz, F_SOLID_P)) continue;
+        return y >= ay + 2 && this.standable(bx, y, bz) ? y : -1;
+      }
+      return -1;
+    }
+    if (w.solid(bx, ay, bz, F_SOLID_P) || w.solid(bx, ay + 1, bz, F_SOLID_P)) return -1;
+    let y = ay - 1;
+    while (y >= 1 && !w.solid(bx, y, bz, F_SOLID_P)) y--;
+    y++;
+    return ay - y >= 3 && this.standable(bx, y, bz) ? y : -1;
+  }
+
+  /** Can the step from A to B be climbed (see `climbLand`)? */
+  canClimb(a: number, b: number): boolean {
+    const ax = cellX(a), ay = cellY(a), az = cellZ(a);
+    const bx = cellX(b), by = cellY(b), bz = cellZ(b);
+    if (Math.abs(bx - ax) + Math.abs(bz - az) !== 1 || by === ay) return false;
+    return this.climbLand(ax, ay, az, bx, bz, by > ay) === by;
+  }
+
+  /**
    * Shortest walk from `start` to the nearest of `goals`. Returns the cells to step through
    * (without `start`), [] if already there, or null if there is no way within the search budget.
    * With (aimX, aimZ) the search leans towards that point: quicker when the goals lie around it,
    * and the walk it finds may then be a little longer than the shortest. `avoid` is a cell the walk must
    * not lead through.
    */
-  findPath(start: number, goals: readonly number[], maxExpand = 9000, aimX = -1, aimZ = -1, avoid = -1): number[] | null {
+  findPath(start: number, goals: readonly number[], maxExpand = 9000, aimX = -1, aimZ = -1, avoid = -1, climb = false): number[] | null {
     if (goals.length === 0) return null;
     const gen = ++this.gen;
     const { g, parent, openStamp, closedStamp, goalStamp, heap } = this;
@@ -458,6 +535,21 @@ export class Nav {
           const n = idx(nx, ny, nz);
           if (closedStamp[n] === gen || n === avoid) continue;
           const ng = Math.fround(cg + cost);
+          if (openStamp[n] !== gen || ng < g[n]) {
+            g[n] = ng;
+            parent[n] = cur;
+            openStamp[n] = gen;
+            heap.push(ng + hfun(nx, nz), n);
+          }
+        }
+        if (!climb || diag) continue;
+        // Asked for a way out at any price: down a face or up a wall, dearly, so that it is the last thing tried.
+        for (let k = 0; k < 2; k++) {
+          const ny = this.climbLand(cx, cy, cz, nx, nz, k === 1);
+          if (ny < 0) continue;
+          const n = idx(nx, ny, nz);
+          if (closedStamp[n] === gen || n === avoid) continue;
+          const ng = Math.fround(cg + CLIMB_COST + Math.abs(ny - cy) * (k === 1 ? 2.5 : 1.5));
           if (openStamp[n] !== gen || ng < g[n]) {
             g[n] = ng;
             parent[n] = cur;

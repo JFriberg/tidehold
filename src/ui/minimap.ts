@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent } from '../sim/config';
+import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent, isShaped } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { CameraRig } from '../render/camera';
 import type { Stage } from '../render/stage';
@@ -151,7 +151,7 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
+      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar || isShaped(b.type) ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
       const [ex, , ez] = extent(b.type, b.dir);
       ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
     }
@@ -197,11 +197,11 @@ export class Minimap {
       }
     }
     ctx.beginPath();
-    ctx.arc((bc.x + 1) * K, (bc.z + 1) * K, 4.2, 0, Math.PI * 2);
+    ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 4.2, 0, Math.PI * 2);
     ctx.fillStyle = `rgba(255,196,96,${0.25 + 0.2 * pulse})`;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc((bc.x + 1) * K, (bc.z + 1) * K, 2.3, 0, Math.PI * 2);
+    ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 2.3, 0, Math.PI * 2);
     ctx.fillStyle = '#ffd98a';
     ctx.fill();
     // Landing sites.
@@ -216,7 +216,7 @@ export class Minimap {
     }
     // Units.
     for (const u of g.units) {
-      if (!u.alive) continue;
+      if (!u.alive || u.inside) continue;
       if (u.team === 0) {
         ctx.fillStyle = '#fff6dc';
         ctx.fillRect(u.x * K - 1, u.z * K - 1, 2.2, 2.2);

@@ -397,7 +397,9 @@ export class Convex {
       const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
       const ang = (p: Pt): number => Math.atan2((p[0] - cx) * vx + (p[1] - cy) * vy + (p[2] - cz) * vz, (p[0] - cx) * ux + (p[1] - cy) * uy + (p[2] - cz) * uz);
       uniq.sort((p, q) => ang(p) - ang(q));
-      out.push(uniq);
+      // The new face gets corners of its own. Shared with the faces beside it, they would be moved
+      // once for every face that holds them when the solid is moved or shrunk.
+      out.push(uniq.map((p) => [p[0], p[1], p[2]] as Pt));
     }
     this.faces = out;
     return this.orient();

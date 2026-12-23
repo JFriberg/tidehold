@@ -11,6 +11,7 @@ import { P } from './art/palette';
 import * as build from './art/build';
 import { BT } from './sim/config';
 import { beaconObject, cairnObject, deviceObject } from './art/machines';
+import { masonryBlock } from './art/masonry';
 import { FILL_LEVELS, GOODS, type Mat, PILE_DECK, PILE_LEVELS, goods, logPiece, looseGoods, pileBase, pileGoods, pileKerb } from './art/goods';
 import { keptGoods, lyingGoods, rackFlag } from './art/arms';
 import * as nature from './art/nature';
@@ -284,6 +285,81 @@ scenes.masonry = {
   },
 };
 
+// The shaped stones: one of each at the front, whole and hard hit, and behind them a length of wall
+// that uses them - loops in the wall, a corbelled wall-walk with a parapet, coping on a garden wall.
+scenes.kit = {
+  view: [0, 1.6, 0, 15],
+  build() {
+    const Q = Math.PI / 2;
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    let k = 7;
+    const pick = (): Geo => stone[(k = (k * 73 + 11) % 101) % 3];
+    const kinds: BT[] = [];
+    for (let t = BT.Loop; t <= BT.Bollard; t++) kinds.push(t);
+    const whole = new Map<BT, Geo>(kinds.map((t) => [t, masonryBlock(t, 0)]));
+    // `face` is the side the piece turns its face to: 0 +x, 1 +z, 2 -x, 3 -z.
+    const set = (t: BT, x: number, y: number, z: number, face = 1): THREE.Mesh => put(whole.get(t)!, x + 0.5, y + 0.5, z + 0.5, (1 - face) * Q);
+    // One of each in a row, whole; behind each, the same hard hit.
+    let x = -13;
+    for (const t of kinds) {
+      const wide = t === BT.LongBay ? 1 : 0;
+      put(whole.get(t)!, x + 0.5 + wide * 0.5, 0.5, 6.5);
+      put(masonryBlock(t, 1), x + 0.5 + wide * 0.5, 0.5, 4.5);
+      x += 1.5 + wide;
+    }
+    unit('worker', 'builder', -14.5, 6.5, Q);
+    // A curtain wall four high along z = 0, from x = -8 to 3, with loop stones in its third course.
+    for (let wx = -8; wx <= 3; wx++) {
+      for (let y = 0; y < 4; y++) {
+        if (y === 2 && (wx === -6 || wx === -3 || wx === 0)) set(BT.Loop, wx, y, 0);
+        else put(pick(), wx + 0.5, y + 0.5, 0.5);
+      }
+    }
+    // The wall-walk: corbels out over the front, a ledge course over the back, and the parapet on the corbels.
+    for (let wx = -8; wx <= 3; wx++) {
+      set(BT.Corbel, wx, 3, 1);
+      set(BT.Ledge, wx, 3, -1, 3);
+      if (wx === 3) set(BT.Pier, wx, 4, 1);
+      else set(BT.Parapet, wx, 4, 1);
+    }
+    // The wall turns the corner at its left end: corner corbel, corner parapet, and a cross loop in a post on it.
+    set(BT.CorbelL, -9, 3, 1, 2);
+    set(BT.ParapetL, -9, 4, 1, 2);
+    for (let y = 0; y < 4; y++) put(pick(), -8.5, y + 0.5, -0.5);
+    // A tower foot at the right end: bay stones between rounded corners, a round end on the spur beside it.
+    for (let y = 0; y < 3; y++) {
+      set(BT.Bay, 5, y, 1);
+      set(BT.Bay, 6, y, 1);
+      put(build.cornerBlock(0), 4.5, y + 0.5, 1.5, -1 * Q);
+      put(build.cornerBlock(0), 7.5, y + 0.5, 1.5, 0);
+    }
+    put(whole.get(BT.LongBay)!, 6, 3.5, 1.5);
+    set(BT.Cap, 4, 3, 1);
+    set(BT.Cap, 7, 3, 1);
+    // A low garden wall in front: niche stones, coping along the top, a cap on the end post, a bollard by the gap.
+    for (let wx = -6; wx <= -1; wx++) {
+      if (wx === -4 || wx === -2) set(BT.Niche, wx, 0, 3);
+      else put(pick(), wx + 0.5, 0.5, 3.5);
+      set(BT.Coping, wx, 1, 3);
+    }
+    put(pick(), 0.5, 0.5, 3.5);
+    put(pick(), 0.5, 1.5, 3.5);
+    set(BT.Cap, 0, 2, 3);
+    set(BT.RoundEnd, -7, 0, 3, 2);
+    set(BT.RoundEnd, -7, 1, 3, 2);
+    set(BT.Bollard, 2, 0, 3);
+    set(BT.Bollard, 3.5, 0, 3);
+    // A lookout post: tee loop and corner loop one over the other, a cross loop on top.
+    put(pick(), 10.5, 0.5, 3.5);
+    set(BT.LoopL, 10, 1, 3, 1);
+    set(BT.LoopT, 10, 2, 3, 1);
+    set(BT.LoopX, 10, 3, 3);
+    set(BT.Cap, 10, 4, 3);
+    unit('worker', 'archer', -2.5, 0.5, 0).y = GROUND + 4;
+    unit('worker', 'guard', 1.5, 2.2, Q);
+  },
+};
+
 // A stockpile yard with every material at its five sizes, the same materials lying loose, and a bridge of spans with its rails.
 // What the game paints a kept stockpile's kerb with, one colour for each material.
 const PAINT: Record<Mat, number> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, gravel: 0x8d939b, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc };
@@ -515,7 +591,9 @@ scenes.fallen = {
 const folk: Unit[] = [];
 // The craft pose asks which workshop a figure stands at: three stand-in blocks, one of each.
 const shops: Record<number, { type: BT }> = { [-1]: { type: BT.Sawhorse }, [-2]: { type: BT.Loom }, [-3]: { type: BT.Furnace } };
-const cast = { units: folk, byId: new Map<number, Unit>(), world: { blocks: shops } };
+// The figures stand on level ground: every column counts as worked, so nobody is lifted onto a slope.
+const flat = { h: new Uint8Array(MAP * MAP).fill(GROUND), cut: new Uint8Array(MAP * MAP).fill(1), surfY: (): number => GROUND };
+const cast = { units: folk, byId: new Map<number, Unit>(), world: { blocks: shops }, terrain: flat };
 let pose = 'idle';
 // What some figures carry whatever the pose: the material, how much, and whether they walk.
 const holds = new Map<Unit, [ResKind, number]>();

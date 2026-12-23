@@ -442,19 +442,192 @@ button:disabled {
   height: 15px;
 }
 
-#crewpanel {
+/* The left-hand column: the Work panel, and under it whoever shares the hold. One under the other, so that neither ever lies over the other. */
+#leftcol {
   position: absolute;
   left: 12px;
   top: 92px;
-  width: 218px;
+  width: 236px;
+  bottom: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+#leftcol > .panel {
+  pointer-events: auto;
+}
+
+#crewpanel {
   padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 0 1 auto;
+}
+
+#crewpanel .ptitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+#work-sum {
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Every place of work the keeper has marked out: one row each, and the list scrolls when it is long. */
+#areas {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+  min-height: 0;
+  flex: 0 1 auto;
+  scrollbar-width: thin;
+}
+
+#areas:empty::before {
+  content: 'No place of work marked out yet.';
+  color: var(--ink-dim);
+  font-size: 12px;
+  padding: 2px;
+}
+
+.area {
+  display: grid;
+  grid-template-columns: 22px 1fr auto 22px 20px 22px 20px;
+  align-items: center;
+  column-gap: 4px;
+  padding: 2px 2px;
+  border-radius: 7px;
+}
+
+.area:hover,
+.area.lit {
+  background: rgba(233, 228, 214, 0.06);
+}
+
+.area .name {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.15;
+}
+
+/* How much is left there, on a line of its own under the name: beside it there is no room. */
+.area .name small {
+  display: block;
+  color: var(--ink-dim);
+  font-size: 11px;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.area .name small:empty {
+  display: none;
+}
+
+.area .has {
+  font-size: 12px;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 14px;
+}
+
+.area .has.some {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.area .max {
+  text-align: center;
+  font-weight: 650;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.area button {
+  padding: 0;
+  width: 22px;
+  height: 22px;
+  line-height: 1;
+  font-size: 14px;
+}
+
+.area button.shut {
+  width: 20px;
+  color: var(--ink-dim);
+  background: none;
+  border-color: transparent;
+}
+
+.area button.shut:hover {
+  color: var(--red);
+}
+
+/* What a gather area gathers: five small switches under its row. */
+.area .chips {
+  grid-column: 2 / -1;
+  display: flex;
+  gap: 3px;
+  padding: 1px 0 3px;
+}
+
+.area .chips button {
+  width: 26px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  opacity: 0.38;
+}
+
+.area .chips button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.area .chips button.on {
+  opacity: 1;
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+#btn-area {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 5px 8px;
+}
+
+#btn-area svg {
+  width: 16px;
+  height: 16px;
+}
+
+#btn-area.on {
+  border-color: var(--amber);
+  color: var(--amber);
 }
 
 .role {
   display: grid;
-  grid-template-columns: 22px 1fr 24px 26px 24px;
+  grid-template-columns: 20px 1fr auto 22px 28px 22px;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   padding: 2px 2px;
   border-radius: 7px;
 }
@@ -481,10 +654,23 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.role .has {
+  font-size: 12px;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 14px;
+}
+
+.role .has.some {
+  color: var(--ink);
+  font-weight: 650;
+}
+
 .role button {
   padding: 0;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   line-height: 1;
   font-size: 15px;
 }
@@ -649,10 +835,15 @@ button:disabled {
 
 #toolbar {
   display: flex;
-  gap: 5px;
+  gap: 5px 14px;
   padding: 7px;
   flex-wrap: wrap;
   justify-content: center;
+}
+
+.tgroup {
+  display: flex;
+  gap: 5px;
 }
 
 .tool {
@@ -702,8 +893,12 @@ button:disabled {
   }
 
   #toolbar {
-    gap: 4px;
+    gap: 4px 12px;
     padding: 6px;
+  }
+
+  .tgroup {
+    gap: 4px;
   }
 
   .tool {
@@ -734,34 +929,339 @@ button:disabled {
   margin: 4px 3px;
 }
 
-/* The four groups of things to build: a small tab each, two by two, and the open group's pieces beside them. */
-.tgroups {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-  align-content: center;
+/* A piece kept at hand on the bar: its picture, drawn from the game's own model. */
+.tool .ph,
+.pcard .ph {
+  opacity: 0.8;
 }
 
-.tgroups button {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 10.5px;
+.tool img.thumb,
+.pcard img.thumb {
+  display: none;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tool.pic .ph,
+.pcard.pic .ph {
+  display: none;
+}
+
+.tool.pic img.thumb,
+.pcard.pic img.thumb {
+  display: block;
+}
+
+.tool.quick img.thumb {
+  width: 33px;
+  height: 33px;
+  margin-top: 3px;
+}
+
+.tool.quick .lbl {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 2px;
+}
+
+.tool.quick.on {
+  border-color: var(--accent, #e0a13c);
+  background: rgba(224, 161, 60, 0.16);
+}
+
+.tool.cant img.thumb,
+.pcard.cant img.thumb {
+  opacity: 0.45;
+  filter: grayscale(0.7);
+}
+
+.pal-cats .pal-key {
+  font-size: 9.5px;
+  margin-right: 5px;
+  color: #ffe3b0;
+  opacity: 0.8;
+}
+
+/* A section's button: a small mark says there is more behind it. */
+.tool.quick .more {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-bottom: 4.5px solid var(--ink-dim);
+  opacity: 0.75;
+}
+
+.tool.quick.on .more,
+.tool.quick.open .more {
+  border-bottom-color: #ffe3b0;
+  opacity: 1;
+}
+
+.tool.quick.open {
+  border-color: var(--accent, #e0a13c);
+}
+
+/* A section of the building menu, opened over its key. */
+#section {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px 8px;
+  z-index: 6;
+  max-width: calc(100vw - 12px);
+}
+
+#section.hidden {
+  display: none;
+}
+
+/* Shown by a key press: there to be read, not in the way of the mouse. */
+#section.brief {
+  pointer-events: none;
+  opacity: 0.94;
+}
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.sec-head b {
+  font-size: 12px;
+  color: var(--ink);
+  letter-spacing: 0.03em;
+}
+
+.sec-head .sec-key {
+  font-size: 10px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  color: #ffe3b0;
+}
+
+.sec-cards {
+  display: flex;
+  gap: 4px;
+}
+
+#section .pcard {
+  width: 78px;
+  height: 98px;
+}
+
+#section .pcard img.thumb {
+  width: 54px;
+  height: 54px;
+}
+
+#section .pcard:hover {
+  border-color: var(--accent, #e0a13c);
+}
+
+/* The palette: every piece that can be built, a kind at a time. */
+#palette {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px 9px;
+  max-width: 100%;
+}
+
+#palette.hidden {
+  display: none;
+}
+
+.pal-cats {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  flex-wrap: wrap;
+  position: relative;
+  padding: 0 30px;
+}
+
+.pal-cats button {
+  height: 25px;
+  padding: 0 11px;
+  font-size: 11px;
   letter-spacing: 0.03em;
   color: var(--ink-dim);
   white-space: nowrap;
 }
 
-.tgroups button.on {
+.pal-cats button.on {
   color: #ffe3b0;
   border-color: var(--accent, #e0a13c);
   background: rgba(224, 161, 60, 0.16);
 }
 
-.tpieces {
+.pal-cats .pal-shut {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 25px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.pal-grid {
   display: flex;
-  gap: 5px;
-  /* Room for the largest group, so the bar does not jump about as groups change. */
-  min-width: 280px;
+  gap: 6px;
+  justify-content: center;
+  flex-wrap: wrap;
+  /* Room for one row of cards, so the panel does not jump as kinds change. */
+  min-height: 104px;
+}
+
+.pcard {
+  width: 86px;
+  height: 104px;
+  padding: 4px 3px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  position: relative;
+}
+
+.pcard .ph {
+  width: 34px;
+  height: 34px;
+  margin: 13px 0;
+}
+
+.pcard img.thumb {
+  width: 60px;
+  height: 60px;
+}
+
+.pcard .pname {
+  font-size: 10.5px;
+  color: var(--ink);
+  line-height: 1.15;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pcard .pcost {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 10.5px;
+  color: var(--ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.pcard .pcost span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pcard .pcost svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pcard .pkey {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  font-size: 10px;
+  color: #ffe3b0;
+}
+
+.pcard.on {
+  border-color: var(--accent, #e0a13c);
+  background: rgba(224, 161, 60, 0.16);
+}
+
+.pcard.cant .pcost {
+  color: #e9907f;
+}
+
+/* The options of the tool in hand. */
+#toolopts {
+  display: flex;
+  gap: 14px;
+  padding: 5px 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+}
+
+#toolopts.hidden {
+  display: none;
+}
+
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.opt .oname {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin-right: 3px;
+}
+
+.opt button {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--ink-dim);
+}
+
+.opt button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.opt .ostep {
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  color: var(--ink);
+}
+
+.opt .oval {
+  min-width: 30px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #ffe3b0;
+  font-variant-numeric: tabular-nums;
+}
+
+.opt .ochip.on {
+  color: #ffe3b0;
+  border-color: var(--accent, #e0a13c);
+  background: rgba(224, 161, 60, 0.16);
 }
 
 .tool.cuton {
@@ -774,15 +1274,25 @@ button:disabled {
 }
 
 @media (max-width: 1660px) {
-  .tpieces {
-    gap: 4px;
-    min-width: 221px;
+  .tool.quick img.thumb {
+    width: 28px;
+    height: 28px;
+    margin-top: 2px;
   }
 
-  .tgroups button {
-    height: 22px;
-    padding: 0 6px;
-    font-size: 9.5px;
+  .pcard {
+    width: 78px;
+    height: 98px;
+  }
+
+  .pcard img.thumb {
+    width: 54px;
+    height: 54px;
+  }
+
+  .pal-grid {
+    min-height: 98px;
+    gap: 5px;
   }
 }
 
@@ -1079,6 +1589,12 @@ button.link {
   white-space: nowrap;
 }
 
+/* The controls: what is done, and how - both in sentences, so both may wrap. */
+.sheet table.keys td:first-child {
+  white-space: normal;
+  width: 46%;
+}
+
 .sheet-actions {
   margin-top: 18px;
   display: flex;
@@ -1296,9 +1812,13 @@ button.link {
     font-size: 12px;
   }
 
-  #crewpanel {
+  #leftcol {
     position: static;
     width: auto;
+    bottom: auto;
+  }
+
+  #crewpanel {
     padding: 5px 10px;
   }
 
@@ -1318,13 +1838,19 @@ button.link {
   }
 
   #crewpanel:not(.open) #roles,
+  #crewpanel:not(.open) #areas,
+  #crewpanel:not(.open) #btn-area,
   #crewpanel:not(.open) #crew-toggles {
     display: none;
   }
 
   #crewpanel.open {
-    width: 218px;
+    width: 236px;
     padding: 8px 10px 10px;
+  }
+
+  #crewpanel.open #areas {
+    max-height: 30vh;
   }
 
   #notes {
@@ -1393,8 +1919,12 @@ button.link {
     flex-wrap: wrap;
     justify-content: center;
     max-width: 100%;
-    gap: 3px;
+    gap: 3px 10px;
     padding: 4px;
+  }
+
+  .tgroup {
+    gap: 3px;
   }
 
   .tool {
@@ -1571,10 +2101,7 @@ button.link {
 /* ---- playing together: in the game ------------------------------------------------------------ */
 
 #players {
-  position: absolute;
-  left: 12px;
-  top: 404px;
-  width: 218px;
+  flex: 0 0 auto;
   padding: 7px 8px;
   display: flex;
   flex-wrap: wrap;
@@ -1711,8 +2238,6 @@ button.link {
 
 @media (max-width: 900px) {
   #players {
-    position: static;
-    width: auto;
     max-width: 100%;
   }
 

@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { BT, LAMP_BLOCK, ROLES, UNITS, type ResKind, type Role } from '../sim/config';
+import { BT, LAMP_BLOCK, ROLES, UNITS, type ResKind, type Role, DRAWN } from '../sim/config';
 import type { Game } from '../sim/game';
-import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, type Unit } from '../sim/units';
+import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, groundLift, type Unit } from '../sim/units';
 import { artMaterial } from '../art/kit';
 import { deviceObject } from '../art/machines';
-import { LOAD, RIG, TOOL, crewArm, crewBody, crewLeg, shield } from '../art/folk';
+import { LOAD, RIG, SEAT, TOOL, crewArm, crewBody, crewLeg, mouthOrgan, pipe, shield, stool, whittledHorse, whittlingKnife } from '../art/folk';
 import { TIDE_RIG, breakerArm, breakerBody, breakerClub, lobberBody, mawBody, mawJaw, scuttlerBody, stiltLeg, stumpLeg } from '../art/tideborn';
 import { Pool } from './worldView';
 
@@ -13,10 +13,18 @@ interface Anim {
   walk: number;
   aim: number;
   phase: number;
+  /** How far sat down, 0..1: it sinks onto its stool, and gets up from it, over a moment. */
+  sit: number;
 }
 
+/** What a hand with nothing to do passes the time with, by turns: a pipe, a mouth organ, a horse to whittle. */
+export const PASTIMES = 3;
+/** How much bigger than it was first made the whittled horse is drawn: big enough to see what it is from where the game is played. */
+const HORSE = 1.45;
+
 /** Walk-cycle speed, radians a second. */
-const STRIDE = { worker: 10.5, scuttler: 17, breaker: 6.5, lobber: 8.5, maw: 5.2 } as const;
+// (Longer legs take fewer steps to cover the same ground.)
+const STRIDE = { worker: 7.4, scuttler: 13.5, breaker: 5.4, lobber: 7, maw: 4.6 } as const;
 
 const M = new THREE.Matrix4();
 const B = new THREE.Matrix4();
@@ -63,6 +71,10 @@ export class UnitsView {
   private readonly arm: Pool;
   private readonly leg: Pool;
   private readonly shield: Pool;
+  /** A stool for whoever sits by the beacon, and what they pass the time with. */
+  private readonly stool: Pool;
+  private readonly pastime: Pool[];
+  private readonly knife: Pool;
   private readonly stilt: Pool;
   private readonly stump: Pool;
   private readonly scuttler: Pool;
@@ -92,6 +104,9 @@ export class UnitsView {
     this.arm = pool(crewArm(), 64);
     this.leg = pool(crewLeg(), 64);
     this.shield = pool(shield(), 16);
+    this.stool = pool(stool(), 16);
+    this.pastime = [pool(pipe(), 8), pool(mouthOrgan(), 8), pool(whittledHorse(), 8)];
+    this.knife = pool(whittlingKnife(), 8);
     for (const k of LOADS) this.load[k] = pool(LOAD[k](), 8);
     this.load.kit = pool(LOAD.kit(), 8);
     this.stilt = pool(stiltLeg(), 128);
@@ -145,10 +160,11 @@ export class UnitsView {
     for (const list of this.lamps.values()) for (const e of list) e.used = false;
 
     for (const u of game.units) {
+      if (u.inside) continue; // in the tower: nothing of it shows
       const def = UNITS[u.kind];
       let a = this.anims.get(u.id);
       if (!a) {
-        a = { walk: 0, aim: 0, phase: u.seed * 20 };
+        a = { walk: 0, aim: 0, phase: u.seed * 20, sit: 0 };
         this.anims.set(u.id, a);
       }
       const moving = u.seg !== null && !u.rag;
@@ -157,9 +173,15 @@ export class UnitsView {
       a.phase += dt * STRIDE[u.kind] * (0.25 + 0.75 * a.walk);
       const armed = u.target !== 0 && u.alive && !u.rag;
       a.aim += ((armed && !moving ? 1 : 0) - a.aim) * Math.min(1, dt * 7);
+      // Down onto the stool over a moment; up off it at once (the stool is put away as they rise).
+      const sitting = u.sat && u.alive && !u.rag && !moving;
+      a.sit += ((sitting ? 1 : 0) - a.sit) * Math.min(1, dt * (sitting ? 4.5 : 16));
+      if (a.sit < 0.002) a.sit = 0;
 
-      let scale = 1;
-      if (!u.alive) scale = 1 - THREE.MathUtils.smoothstep(u.deadT, 1.7, 2.6);
+      // The models were made for a crew one cell tall: each kind is drawn as much larger as it now stands.
+      const size = DRAWN[u.kind];
+      let scale = size;
+      if (!u.alive) scale *= 1 - THREE.MathUtils.smoothstep(u.deadT, 1.7, 2.6);
       if (u.hurt > 0) scale *= 1 + Math.min(0.3, u.hurt) * 0.3;
       if (u.burn && u.alive) scale *= 0.55 + 0.45 * Math.max(0, u.hp / u.maxHp);
       scale = Math.max(0.001, scale);
@@ -186,10 +208,10 @@ export class UnitsView {
         Q.set(u.qx, u.qy, u.qz, u.qw);
         S.setScalar(scale);
         B.compose(V, Q, S);
-        B.multiply(H.makeTranslation(0, -def.height * 0.5, 0));
+        B.multiply(H.makeTranslation(0, (-def.height * 0.5) / size, 0));
       } else {
         const sw = Math.sin(a.phase);
-        bob = Math.abs(sw) * 0.045 * def.height * a.walk;
+        bob = Math.abs(sw) * 0.03 * def.height * a.walk;
         lean = 0.1 * a.walk;
         if (u.stun > 0) lean -= 0.5 * Math.min(1, u.stun);
         if (u.kind === 'worker') {
@@ -220,6 +242,12 @@ export class UnitsView {
             else lean += 0.26 * (1 - this.lift(u.work));
           }
           lean += 0.3 * strike;
+          if (a.sit > 0) {
+            // Sat on its stool: bent over the knife and the horse, or swaying to its own tune.
+            const pastime = u.id % PASTIMES;
+            lean += a.sit * (pastime === 2 ? 0.2 : 0.04);
+            if (pastime === 1) roll += a.sit * 0.07 * Math.sin(time * 2.3 + u.seed * 11);
+          }
         } else if (u.kind === 'scuttler') {
           if (climbing) lean = -1.25;
           lean += 0.4 * strike - 0.25 * windup * (1 - strike);
@@ -237,12 +265,14 @@ export class UnitsView {
         const rise = u.spawnT > 0 ? -Math.min(1, u.spawnT) * (def.height + 0.3) : 0;
         E.set(lean, u.yaw, roll, 'YXZ');
         Q.setFromEuler(E);
-        V.set(u.x, u.y + rise + bob, u.z);
+        // On ground that lies in a slope, they stand on the slope.
+        const up = groundLift(this.game.terrain, u);
+        V.set(u.x, u.y + up + rise + bob, u.z);
         S.set(scale, scale * squash, scale);
         B.compose(V, Q, S);
 
         if (selected.has(u.id) || hover === u.id) {
-          local(M, u.x, u.y + 0.05, u.z, 0, time * 0.8, 0, def.radius * 3.4);
+          local(M, u.x, u.y + up + 0.05, u.z, 0, time * 0.8, 0, def.radius * 3.4);
           (u.team === 0 ? this.ring : this.ringFoe).push(M);
         }
       }
@@ -292,7 +322,7 @@ export class UnitsView {
   }
 
   private crew(u: Unit, a: Anim, time: number, strike: number, windup: number, climbing: boolean, moving: boolean, jump: number): void {
-    // One of the watch who has no weapon yet wears the watch's cap but works with a builder's hands and mallet.
+    // One of the watch who has no weapon yet works with a builder's hands and mallet (and in a builder's clothes).
     const role = (u.role === 'guard' || u.role === 'archer') && !u.armed ? 'builder' : u.role;
     const sw = Math.sin(a.phase) * a.walk;
     const breathe = Math.sin(time * 1.7 + u.seed * 9) * 0.04;
@@ -377,8 +407,50 @@ export class UnitsView {
       }
     }
 
+    // Sat by the beacon with nothing to do: legs out in front, heels on the ground, and both hands busy
+    // with a pipe, a mouth organ, or a knife and a little horse.
+    const sit = u.rag || u.stun > 0 ? 0 : a.sit;
+    const pastime = u.id % PASTIMES;
+    if (sit > 0) {
+      const mix = (from: number, to: number): number => from + (to - from) * sit;
+      legL = mix(legL, -0.93);
+      legR = mix(legR, -0.8);
+      if (pastime === 0) {
+        // The pipe: up to the mouth for a long draw, then down to the knee while the smoke drifts off.
+        const draw = smooth(Math.max(0, Math.sin(time * 0.9 + u.seed * 17)));
+        armR = mix(armR, -1.25 - 0.95 * draw);
+        splayR = mix(splayR, -0.3 - 0.24 * draw);
+        armL = mix(armL, -0.72);
+        splayL = mix(splayL, -0.2);
+      } else if (pastime === 1) {
+        // The mouth organ: both hands at the mouth, sliding along it.
+        const slide = 0.05 * Math.sin(time * 3.1 + u.seed * 13);
+        armR = mix(armR, -2.4);
+        armL = mix(armL, -2.4);
+        splayR = mix(splayR, -0.55 + slide);
+        splayL = mix(splayL, -0.55 - slide);
+      } else {
+        // Whittling: the horse held still in the left hand, short strokes of the knife with the right.
+        armL = mix(armL, -0.8);
+        splayL = mix(splayL, -0.46);
+        armR = mix(armR, -0.86 + 0.13 * Math.sin(time * 6.5 + u.seed * 9));
+        splayR = mix(splayR, -0.42);
+      }
+      // The stool is pulled up from behind as they sit; then they are on it. The moment they stand, it is gone.
+      if (u.sat) this.put(this.stool, local(L, 0, 0, -0.03 - 0.3 * (1 - sit), 0, u.seed * 5, 0, 1, 0.4 + 0.6 * sit, 1));
+      B.multiply(H.makeTranslation(0, -SEAT.drop * sit, 0));
+    }
+
+    // A log on the shoulder: the left arm goes up to steady it, whatever else the figure is doing on its feet.
+    if (u.carry === 'logs' && u.carryN > 0 && u.kit === BT.None && !u.rag && u.stun <= 0) {
+      armL = -2.75 + sw * 0.06;
+      splayL = 0.34;
+    }
+
     const r = RIG;
-    this.put(this.body.get(u.role)!, local(L, 0, 0, 0));
+    // The clothes follow the weapon: the watch's go on at the rack, and come off there when it is hung back.
+    const worn: Role = u.garb === 1 ? 'guard' : u.garb === 2 ? 'archer' : u.role === 'guard' || u.role === 'archer' ? 'builder' : u.role;
+    this.put(this.body.get(worn)!, local(L, 0, 0, 0));
     this.put(this.leg, local(L, r.hipX, r.hipY, 0, legL));
     this.put(this.leg, local(L, -r.hipX, r.hipY, 0, legR));
     // Left arm (+x): what it carries is placed on the arm's own frame.
@@ -394,7 +466,18 @@ export class UnitsView {
     // Right arm (-x) and the tool in its hand.
     local(H, -r.shoulderX, r.shoulderY, 0, armR, 0, -splayR);
     this.put(this.arm, H);
-    if (role !== 'archer') {
+    if (u.sat && sit > 0.5) {
+      // Tools are laid by; what is in hand now is for passing the time. (Placed on the body, where the hands come to.)
+      if (pastime === 0) {
+        const draw = smooth(Math.max(0, Math.sin(time * 0.9 + u.seed * 17)));
+        this.put(this.pastime[0], local(L, -0.085 + 0.03 * draw, 0.44 + 0.3 * draw, 0.2 + 0.015 * draw, 0.25 * (1 - draw), 0.2, 0));
+      } else if (pastime === 1) {
+        this.put(this.pastime[1], local(L, 0.05 * Math.sin(time * 3.1 + u.seed * 13) * 0.3, 0.765, 0.17));
+      } else {
+        this.put(this.pastime[2], local(L, 0.08, 0.375, 0.23, 0.5, -0.9, 0.2, HORSE, HORSE, HORSE));
+        this.put(this.knife, local(L, -0.075, 0.42 + 0.02 * Math.sin(time * 6.5 + u.seed * 9), 0.24, -0.6, 0.3, -1.0));
+      }
+    } else if (role !== 'archer') {
       local(L, 0, -r.armLen, 0, tilt);
       this.put(this.tool.get(role)!, M.multiplyMatrices(H, L));
     }
@@ -404,7 +487,8 @@ export class UnitsView {
       // A lamp on its way - from the bench to a stockpile, from a stockpile to where it will stand,
       // or taken up to be set down somewhere else: the lamp itself, leaning back in the basket.
       const o = this.lampOnBack(lamp);
-      o.matrix.multiplyMatrices(B, local(L, r.creel[0], r.creel[1] - 0.16, r.creel[2] - 0.05, -0.2, u.seed * 6, 0, 0.56));
+      // (At its true size: the carrier is drawn larger than the model, so the lamp is made that much smaller here.)
+      o.matrix.multiplyMatrices(B, local(L, r.creel[0], r.creel[1] - 0.2, r.creel[2] - 0.12, -0.2, u.seed * 6, 0, 1 / DRAWN.worker));
       o.matrixWorldNeedsUpdate = true;
     } else if ((u.carryN > 0 || u.kit !== BT.None) && !u.rag) {
       const pool = (u.kit !== BT.None ? this.load.kit : this.load[u.carry ?? 'stone']) ?? this.load.kit!;

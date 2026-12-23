@@ -63,7 +63,7 @@ export class CameraRig {
 
   home(): void {
     const b = this.game.world.beacon;
-    this.lookAt(b.x + 1, b.z + 1, false, 40);
+    this.lookAt(b.x + 2, b.z + 2, false, 46);
   }
 
   /** Mouse wheel: positive = zoom out. Zooms towards a point on the ground when one is given. */

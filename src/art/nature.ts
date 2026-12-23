@@ -1,7 +1,7 @@
 // What grows and lies on the rock: wind-bent pines, rowans, flax, boulders, ore outcrops, brimstone
 // vents, and the small things underfoot. Also the things that fly and fall: arrows, tar, thrown stone.
 // Everything stands on y = 0 unless it says otherwise.
-import { type Geo, type Skin, ball, boulder, box, cone, cyl, ico, jitter, merge, mesh, model, prism, topTint, tube } from './kit';
+import { type Geo, type Skin, ball, boulder, box, cone, cyl, ico, jitter, merge, mesh, model, prism, taper, topTint, tube } from './kit';
 import { P } from './palette';
 
 const BARK: Skin = { c: [P.trunk, P.trunkLight], rough: 1, vary: 0.1, smooth: false };
@@ -374,6 +374,21 @@ export function orderMark(): Geo {
     cone(0.085, 0.3, 4, pin).rotateX(Math.PI).translate(0, 0.15, 0),
     cyl(0.018, 0.018, 0.42, 4, pin).translate(0, 0.5, 0),
     prism([[0, 0], [0.34, 0.1], [0, 0.2]], 0.02, flag).translate(0.012, 0.5, -0.01),
+  ], false);
+}
+
+/**
+ * A peg that stakes out a place of work: a short squared stake driven into the ground, with a strip of
+ * cloth knotted round its head. Pale all over - the view tints it, a colour for every area - and lit a
+ * little, so that the row of them reads as a line on the ground from far off.
+ */
+export function areaPeg(): Geo {
+  const wood: Skin = { c: [0xd9d2c0, 0xf2ecdc], rough: 0.9, glow: 0.1 };
+  const cloth: Skin = { c: [0xf4f0e6, 0xffffff], rough: 0.8, glow: 0.3 };
+  return model([
+    taper(box(0.09, 0.56, 0.09, wood, 0.012), 0.72).translate(0, 0.28, 0),
+    box(0.13, 0.07, 0.13, cloth, 0.012).translate(0, 0.47, 0),
+    prism([[0, 0], [0.26, 0.05], [0.2, 0.11], [0.3, 0.17], [0, 0.14]], 0.016, cloth).translate(0.06, 0.4, -0.008),
   ], false);
 }
 

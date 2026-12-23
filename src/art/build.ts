@@ -1,6 +1,6 @@
 // What the crew builds with: stone, timber and gate blocks, whole and damaged, and the rubble they
 // leave. Every block fills a 1 x 1 x 1 cell and is modelled centred on the origin.
-import { Convex, type Geo, type Skin, box, mesh, model, rnd, tint, topTint } from './kit';
+import { Convex, type Geo, type Skin, box, cyl, mesh, model, rnd, tint, topTint } from './kit';
 import { P } from './palette';
 
 const STONE: Skin = { c: P.stone, vary: 0.06, rough: 0.96 };
@@ -615,18 +615,21 @@ export function spanBlock(level: number): Geo {
  * ropes dipping to the cell's ends so that they join up along a row. Modelled on the +z side of a
  * cell centred on the origin, standing on the deck; the view turns it to the side it is needed on.
  */
+/** How high the rail's upper rope runs, measured from the middle of the deck's cell (the deck's top is at 0.5): waist-high to the crew. */
+export const RAIL_TOP = 1.4;
+
 export function spanRail(): Geo {
   const parts: Geo[] = [];
   const z = 0.455;
   for (const x of [-0.25, 0.25]) {
-    parts.push(box(0.05, 0.56, 0.05, TARRED).translate(x, 0.75, z));
-    parts.push(box(0.064, 0.05, 0.064, ROPE).translate(x, 0.95, z));
-    parts.push(box(0.064, 0.04, 0.064, ROPE).translate(x, 0.73, z));
+    parts.push(box(0.06, 1.0, 0.06, TARRED).translate(x, 0.98, z));
+    parts.push(box(0.076, 0.06, 0.076, ROPE).translate(x, RAIL_TOP, z));
+    parts.push(box(0.076, 0.05, 0.076, ROPE).translate(x, 0.96, z));
   }
   const line = (top: number, dip: number): Geo => {
     const pts: [number, number][] = [[-0.5, top - dip], [-0.25, top], [0, top - dip], [0.25, top], [0.5, top - dip]];
     const tris: number[] = [];
-    const w = 0.016;
+    const w = 0.02;
     // A flat ribbon bent twice across its width reads as a rope from above and from the side.
     for (let i = 0; i < pts.length - 1; i++) {
       const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
@@ -639,7 +642,48 @@ export function spanRail(): Geo {
     }
     return mesh(tris, ROPE);
   };
-  parts.push(line(0.95, 0.07), line(0.73, 0.05));
+  parts.push(line(RAIL_TOP, 0.09), line(0.96, 0.07));
+  return model(parts, false);
+}
+
+/**
+ * A length of bridge rope: one unit long, standing on the origin along +y. The view stretches it
+ * from point to point - post head to deck, hanger by hanger - so a whole bridge is one mesh.
+ */
+export function ropeLine(): Geo {
+  return model([cyl(0.024, 0.024, 1, 5, ROPE, true).translate(0, 0.5, 0)], false);
+}
+
+/**
+ * Where a bridge rope is made fast on the head of its post: a short tarred stake let into the post,
+ * with the rope wound round it. Stands on the origin (the middle of the post's top).
+ */
+export function ropeCleat(): Geo {
+  const parts: Geo[] = [];
+  parts.push(cyl(0.05, 0.06, 0.3, 6, TARRED).translate(0, 0.15, 0));
+  parts.push(box(0.2, 0.045, 0.06, TARRED).translate(0, 0.27, 0));
+  for (let i = 0; i < 3; i++) parts.push(cyl(0.092 - i * 0.006, 0.092 - i * 0.006, 0.05, 7, ROPE).translate(0, 0.05 + i * 0.052, 0));
+  return model(parts, false);
+}
+
+/**
+ * The bracket a lamp hangs on: a tarred shelf on two iron knees, pinned to the face of a stone wall.
+ * Modelled in the lamp's own cell, about the middle of its floor, for a wall on the +x side; the
+ * view turns it to the wall the lamp hangs on. The knees reach down past the floor, as a bracket's do.
+ */
+export function lampBracket(): Geo {
+  const parts: Geo[] = [];
+  const iron: Skin = { c: P.ironDark, rough: 0.5, metal: 0.55, vary: 0.05 };
+  // The shelf, from the wall's face out under the lamp, with a lip so nothing slides off.
+  parts.push(box(0.86, 0.06, 0.66, TARRED, 0.012).translate(0.07, -0.03, 0));
+  parts.push(box(0.05, 0.05, 0.66, TARRED).translate(-0.335, 0.02, 0));
+  for (const z of [-0.24, 0.24]) {
+    // Each knee: a strap under the shelf, a strut down to the wall, and the plate that pins it there.
+    parts.push(box(0.8, 0.03, 0.055, iron).translate(0.1, -0.075, z));
+    parts.push(box(0.87, 0.045, 0.05, iron).rotateZ(-0.49).translate(0.11, -0.29, z));
+    parts.push(box(0.03, 0.56, 0.085, iron).translate(0.487, -0.27, z));
+    for (const y of [-0.06, -0.48]) parts.push(box(0.05, 0.05, 0.05, iron).translate(0.475, y, z));
+  }
   return model(parts, false);
 }
 

@@ -1,13 +1,14 @@
 import {
   BT, BLOCKS, RECIPES, SPEND, ALL_RES, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, NODE_YIELD, GUARD, ARCHER, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
-  LAMP_ITEM, WEAPON_OF, DIR4X, DIR4Z, carryCap, dugYield, extent, isStore, idx, colOf, cellX, cellY, cellZ,
+  LAMP_ITEM, WEAPON_OF, DIR4X, DIR4Z, GATHERED, GATHER_NODE, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, WORK, SAWHORSE, carryCap, dugYield, extent, isStore, idx, colOf, cellX, cellY, cellZ,
+  BEACON, loadPace,
   type Cost, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind,
 } from './config';
-import type { Game } from './game';
+import type { Game, WorkArea } from './game';
 import { PK_ARROW } from './game';
 import type { Block, Loose, ResNode } from './world';
 import type { Debris } from './physics';
-import { walk, faceTo, fights, ARRIVED, BLOCKED, type Unit } from './units';
+import { walk, faceTo, fights, stepInto, ARRIVED, BLOCKED, SEG_CLIMB, SEG_WALK, type Unit } from './units';
 import { hash2 } from './rng';
 
 const TP = { x: 0, y: 0, z: 0 };
@@ -36,22 +37,16 @@ function load(g: Game, u: Unit, kind: ResKind, n: number, spoil: boolean): void 
   if (n > take) g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), kind, n - take);
 }
 
-/** What each trade works on by itself. Builders and crafters lend a hand where it is needed. */
-const NODES_OF: Record<Role, NodeKind[]> = {
-  builder: [], crafter: [], woodcutter: ['tree'], forager: ['flax'], quarrier: ['rock'], miner: ['ore', 'brim'], guard: [], archer: [],
-};
-/** What each trade picks up off the ground by itself when it lies loose and a store has room (builders and crafters fetch anything). */
-const HAULS: Record<Role, ResKind[]> = {
-  builder: [], crafter: [], woodcutter: ['logs'], forager: ['flax'], quarrier: ['gravel', 'stone'], miner: ['ore', 'brim'], guard: [], archer: [],
-};
-/** What lies where it fell that each trade goes and fetches by itself: logs, and blocks that came off a wall. */
-const COLLECTS: Record<Role, ResKind[]> = {
-  builder: ['stone', 'wood', 'logs', 'gravel'], crafter: ['logs', 'stone', 'wood'], woodcutter: ['logs'], forager: [], quarrier: ['stone', 'gravel'], miner: ['ore', 'brim'], guard: [], archer: [],
-};
-/** Trades that take up the spade when ground is marked for digging. */
-const DIGS: Record<Role, boolean> = {
-  builder: true, crafter: true, woodcutter: false, forager: false, quarrier: true, miner: true, guard: false, archer: false,
-};
+/** The trade a hand is seen in while it works at each kind of thing (it shows in the tool it carries). */
+const TRADE_OF: Record<NodeKind, Role> = { tree: 'woodcutter', flax: 'forager', rock: 'quarrier', ore: 'miner', brim: 'miner' };
+/** Everything that lies about and is worth carrying in: those who build and carry fetch all of it. */
+const ANYTHING: readonly ResKind[] = ['stone', 'wood', 'logs', 'gravel', 'ore', 'brim', 'flax'];
+
+function trade(g: Game, u: Unit, role: Role): void {
+  if (u.role === role || u.role === 'guard' || u.role === 'archer') return;
+  u.role = role;
+  g.world.ev({ t: 'role', id: u.id });
+}
 
 function claimAlive(g: Game, b: Block): boolean {
   if (!b.claimed) return false;
@@ -70,6 +65,13 @@ export function releaseTask(g: Game, u: Unit): void {
   u.work = 0;
   if (!t) return;
   const w = g.world;
+  if (t.t === 'build' || t.t === 'craft') {
+    // (What they were on the way to on the ground - a fallen log, a heap of planks - is free again.)
+    const p = t.loose ? w.loose.get(t.loose) : undefined;
+    if (p && p.claim === u.id) p.claim = 0;
+    const d = t.piece ? g.phys.piece(t.piece) : undefined;
+    if (d && d.claim === u.id) d.claim = 0;
+  }
   if (t.t === 'build') {
     const b = w.blocks[t.bp];
     if (b && b.claimed === u.id) b.claimed = 0;
@@ -99,19 +101,103 @@ function goTo(g: Game, u: Unit, goals: readonly number[]): boolean {
   const path = g.nav.findPath(u.cell, goals);
   if (!path) {
     u.path = null;
+    u.lost++;
     return false;
   }
   u.path = path;
   u.pi = 0;
+  u.lost = 0;
   return true;
+}
+
+/** After this many walks in a row that found no way, the game looks whether this one can still walk home. */
+const LOST_TRIES = 3;
+/** How far such a search may look (the island is large, and home may be a long way round). */
+const HOME_SEARCH = 30000;
+
+/**
+ * Someone who cannot walk home from where they stand - up on a wall whose way down has been built
+ * up, shut in a yard that has no gate yet, left on a ledge when the stairs were taken away - gets
+ * out the only way there is: over the edge and down the face, or up the wall that shuts them in.
+ * Returns whether they have set out. (Whoever can walk home is left alone: nobody climbs for choice.)
+ */
+function climbOut(g: Game, u: Unit): boolean {
+  const b = g.world.beacon;
+  const home = g.nav.beaconCells(2, false);
+  if (home.length === 0 || b.hp <= 0) return false;
+  const ax = b.x + (BEACON.size >> 1), az = b.z + (BEACON.size >> 1);
+  if (g.nav.findPath(u.cell, home, HOME_SEARCH, ax, az)) return false;
+  const way = g.nav.findPath(u.cell, home, HOME_SEARCH, ax, az, -1, true);
+  if (!way) return false;
+  // As far as the last climb: from there on it is an ordinary walk, and whatever they do next finds its own way.
+  let last = -1;
+  let at = u.cell;
+  for (let i = 0; i < way.length; i++) {
+    if (!g.nav.canStep(at, way[i])) last = i;
+    at = way[i];
+  }
+  if (last < 0) return false;
+  releaseTask(g, u);
+  u.task = { t: 'escape', way: way.slice(0, last + 1), i: 0, wait: 0 };
+  u.sat = false;
+  u.seat = -1;
+  u.idle = false;
+  g.climbsOut(u);
+  return true;
+}
+
+function tickEscape(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'escape' }>, dt: number): void {
+  if (u.seg) {
+    u.path = null;
+    walk(g.nav, u, dt);
+    if (u.seg) return;
+  }
+  if (t.i >= t.way.length) {
+    u.task = null;
+    u.think = 0;
+    u.vx = 0;
+    u.vz = 0;
+    return;
+  }
+  const next = t.way[t.i];
+  const climb = !g.nav.canStep(u.cell, next);
+  if (climb && !g.nav.canClimb(u.cell, next)) {
+    // The way has changed under them: look again.
+    u.task = null;
+    u.think = 0.3;
+    u.lost = LOST_TRIES;
+    return;
+  }
+  // Nobody is climbed onto: whoever stands at the foot (or the head) of it is asked to step aside first,
+  // and given a moment to do it.
+  if (climb && t.wait < 3 && g.cellBusy(next)) {
+    t.wait += dt;
+    g.nudgeFrom(next);
+    u.vx = 0;
+    u.vz = 0;
+    return;
+  }
+  t.wait = 0;
+  u.ox = 0;
+  u.oz = 0;
+  stepInto(g.nav, u, next, climb ? SEG_CLIMB : SEG_WALK, climb ? 0.8 : loadPace(u.carry, u.carryN, u.kit !== BT.None));
+  t.i++;
 }
 
 /** Set down what is being carried in the store the unit stands beside. Returns false if some of it would not fit. */
 function unload(g: Game, u: Unit): boolean {
   if (u.carry && u.carryN > 0) {
     const s = g.storeBeside(u, u.carry, true);
-    const put = s === undefined ? 0 : g.putIn(s, u.carry, u.carryN);
-    if (put === 0 && g.atCamp(u) && g.roomFor(u.carry) <= 0) {
+    let put = s === undefined ? 0 : g.putIn(s, u.carry, u.carryN);
+    if (put === 0 && u.carry === 'logs') {
+      // No stockpile for it here: a sawhorse takes a log as it comes, laid ready beside the saw.
+      const saw = g.sawBeside(u);
+      if (saw) {
+        put = Math.min(u.carryN, SAWHORSE.ready - (saw.got?.logs ?? 0));
+        g.bring(saw, 'logs', put);
+      }
+    }
+    if (put === 0 && g.atCamp(u) && !g.takes(u.carry)) {
       // No store has room for it. A load already in hand is set down on the ground by the beacon, so
       // that nobody stands about holding it; it is carried in when there is room. What stops is the gathering of more.
       g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
@@ -226,6 +312,141 @@ function waitsForNeighbour(g: Game, b: Block): boolean {
   return false;
 }
 
+/** Is another of the crew on the way to this heap? */
+function heapTaken(g: Game, u: Unit, p: Loose): boolean {
+  if (!p.claim || p.claim === u.id) return false;
+  const o = g.byId.get(p.claim);
+  return !!o && o.alive && !!o.task && (o.task.t === 'haul' || o.task.t === 'build' || o.task.t === 'craft') && o.task.loose === p.id;
+}
+
+/** Is another of the crew on the way to this fallen piece? */
+function pieceTaken(g: Game, u: Unit, d: Debris): boolean {
+  if (!d.claim || d.claim === u.id) return false;
+  const o = g.byId.get(d.claim);
+  return !!o && o.alive && !!o.task && (o.task.t === 'collect' || o.task.t === 'build' || o.task.t === 'craft') && o.task.piece === d.id;
+}
+
+/**
+ * Go to something of a kind that lies on the ground - a felled log, a heap of planks - and take it up
+ * to use at once: it need not go to a stockpile first. 'got' when it is in hand, 'none' when there is
+ * none to be had, 'going' while on the way. (Only a sawhorse and a stockpile are made and fed this way.)
+ */
+function fetchLying(g: Game, u: Unit, t: { piece?: number; loose?: number; tries?: number; timer: number }, kind: ResKind, want: number, dt: number): 'got' | 'none' | 'going' {
+  const w = g.world;
+  const ph = g.phys;
+  let d = t.piece ? ph.piece(t.piece) : undefined;
+  let p = t.loose ? w.loose.get(t.loose) : undefined;
+  if (d && (!d.keep || d.res !== kind || d.wet || d.dead)) d = undefined;
+  if (p && (p.kind !== kind || p.n <= 0)) p = undefined;
+  if (!d && !p) {
+    // The nearest one that nobody else is after.
+    t.piece = 0;
+    t.loose = 0;
+    t.timer = 0;
+    let bd = 1e9;
+    for (const q of w.loose.values()) {
+      if (q.kind !== kind || q.n <= 0 || q.badUntil > g.time || heapTaken(g, u, q)) continue;
+      const dist = Math.abs(q.x + 0.5 - u.x) + Math.abs(q.z + 0.5 - u.z);
+      if (dist < bd) {
+        bd = dist;
+        p = q;
+      }
+    }
+    if (ph.kept > 0) {
+      for (const q of ph.debris) {
+        if (!q.keep || q.res !== kind || q.rest < 0.5 || q.wet || q.dead || q.badUntil > g.time || pieceTaken(g, u, q)) continue;
+        ph.read(q, TP, TQ);
+        const dist = Math.abs(TP.x - u.x) + Math.abs(TP.z - u.z) + Math.abs(TP.y - u.y) * 2;
+        if (dist < bd) {
+          bd = dist;
+          d = q;
+          p = undefined;
+        }
+      }
+    }
+    if (!d && !p) return 'none';
+    if (d) {
+      d.claim = u.id;
+      t.piece = d.id;
+    } else {
+      p!.claim = u.id;
+      t.loose = p!.id;
+    }
+    u.path = null;
+  }
+  const room = Math.min(want, carryCap(kind)) - u.carryN;
+  if (room <= 0) return 'got';
+  const took = (got: number): 'got' => {
+    u.carry = kind;
+    u.carryN += got;
+    u.spoil = false;
+    u.issued = true;
+    u.work = 0;
+    w.costVersion++;
+    w.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y + 1.0, z: u.z, n: got, kind });
+    t.piece = 0;
+    t.loose = 0;
+    t.timer = 0;
+    u.path = null;
+    return 'got';
+  };
+  /** This one cannot be got at: leave it be for a while, and look for another (there is 'none' when all are like that). */
+  const failed = (): 'going' => {
+    if (d) d.badUntil = g.time + 12;
+    else if (p) p.badUntil = g.time + 10;
+    if (d && d.claim === u.id) d.claim = 0;
+    if (p && p.claim === u.id) p.claim = 0;
+    t.piece = 0;
+    t.loose = 0;
+    t.tries = 0;
+    t.timer = 0;
+    u.path = null;
+    return 'going';
+  };
+  if (u.path || u.seg) {
+    walk(g.nav, u, dt, g.laneFn);
+    return 'going';
+  }
+  if (p) {
+    if (beside(u, p.x, p.z, p.y)) {
+      const got = w.takeLoose(p, room);
+      if (p.claim === u.id) p.claim = 0;
+      return got > 0 ? took(got) : failed();
+    }
+    if ((t.tries ?? 0) >= 3 || !goTo(g, u, g.nav.besideColumn(p.x, p.z, p.y, true))) return failed();
+    t.tries = (t.tries ?? 0) + 1;
+    return 'going';
+  }
+  ph.read(d!, TP, TQ);
+  const dx = TP.x - u.x, dz = TP.z - u.z, dy = TP.y - u.y;
+  if (dx * dx + dz * dz <= 1.75 * 1.75 && dy > -1.6 && dy < 2.3) {
+    // Within arm's reach: up it comes.
+    t.timer += dt;
+    u.work += dt;
+    faceTo(u, TP.x, TP.z, dt);
+    if (t.timer < 0.55) return 'going';
+    const got = Math.min(d!.worth, room);
+    d!.worth -= got;
+    if (d!.worth <= 0) ph.take(d!);
+    else d!.claim = 0;
+    g.stats.salvaged++;
+    return took(got);
+  }
+  t.timer = 0;
+  const px = Math.min(MAP - 1, Math.max(0, Math.floor(TP.x)));
+  const pz = Math.min(MAP - 1, Math.max(0, Math.floor(TP.z)));
+  const py = Math.max(1, Math.floor(TP.y + 0.1));
+  // First to the nearest cell beside it; if that turns out not to be near enough, right up to it; and then it is given up.
+  let goals = g.nav.besideColumn(px, pz, py, true);
+  if ((t.tries ?? 0) > 0) {
+    const own = goals.filter((c) => cellX(c) === px && cellZ(c) === pz);
+    if (own.length) goals = own;
+  }
+  if ((t.tries ?? 0) >= 3 || goals.length === 0 || !goTo(g, u, goals)) return failed();
+  t.tries = (t.tries ?? 0) + 1;
+  return 'going';
+}
+
 // ---- choosing work --------------------------------------------------------------------------------
 
 /**
@@ -233,7 +454,7 @@ function waitsForNeighbour(g: Game, b: Block): boolean {
  * has not. Everything it is made of is carried to it from the stockpiles, a load at a time, so there
  * must be something on a stockpile that it still lacks - or nothing lacking, and it only has to be set.
  */
-function pickBuild(g: Game, u: Unit): boolean {
+function pickBuild(g: Game, u: Unit, area = 0): boolean {
   const w = g.world;
   if (w.blueprints.size === 0) return false;
   const now = g.time;
@@ -245,7 +466,8 @@ function pickBuild(g: Game, u: Unit): boolean {
   let short: Cost | null = null;
   for (const id of w.blueprints) {
     const b = w.blocks[id]!;
-    if (b.badUntil > now || b.waitUntil > now) continue;
+    // Earth to be tipped belongs to the area that asked for it; everything else to those who build.
+    if (b.area !== area || b.badUntil > now || b.waitUntil > now) continue;
     if (b.claimed && b.claimed !== u.id && claimAlive(g, b)) continue;
     let ok: boolean;
     if (b.from) ok = !u.kit && !carrying; // the new place of a lamp: someone with free hands goes and fetches the lamp
@@ -254,11 +476,12 @@ function pickBuild(g: Game, u: Unit): boolean {
       const lack = g.lackOf(b);
       if (carrying) ok = (lack[carrying as SpendKind] ?? 0) > 0;
       else {
+        const ground = g.groundBuilt(b.type);
         let wants = false, there = false;
         for (const k of SPEND) {
           if (!lack[k]) continue;
           wants = true;
-          if (g.res[k] > 0) there = true;
+          if (g.res[k] > 0 || (ground && g.lying(k) > 0)) there = true;
         }
         ok = !wants || there;
         if (!ok && !short) short = lack;
@@ -307,10 +530,11 @@ function pickDemolish(g: Game, u: Unit): boolean {
 }
 
 /**
- * Take up the nearest marked column. What comes out of rock goes into the basket, and a basket holds
- * one kind of thing: someone already carrying gravel takes no column of ore. Soil goes in no basket.
+ * Take up the nearest marked column that nobody else is on - one hand to a cube - and that is on the
+ * layer the dig has got to (see DIG_SPREAD). What comes out of rock goes into the basket, and a basket
+ * holds one kind of thing: someone already carrying gravel takes no column of ore. Soil goes in no basket.
  */
-function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
+function pickDig(g: Game, u: Unit, area: number): boolean {
   const w = g.world;
   if (w.digSet.size === 0) return false;
   const t = w.terrain;
@@ -320,7 +544,7 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
     let best = -1;
     let bestD = 1e9;
     for (const c of w.digSet) {
-      if (w.digBad[c] > g.time) continue;
+      if (w.digArea[c] !== area || w.digBad[c] > g.time) continue;
       const x = c % MAP;
       const z = (c / MAP) | 0;
       const claim = w.digClaim[c];
@@ -328,9 +552,8 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
         const o = g.byId.get(claim);
         if (o && o.alive && o.task && o.task.t === 'dig' && o.task.col === c) continue;
       }
-      if (!w.canDig(x, z)) continue;
+      if (!w.canDig(x, z) || !g.digOpen(c)) continue;
       const top = t.topMaterial(x, z);
-      if (lodeOnly && top !== M_ORE && top !== M_BRIM) continue;
       const kind = DUG_RES[top];
       if (carrying && kind && (kind !== carrying || u.carryN >= carryCap(kind))) continue;
       const d = Math.abs(x - ux) + Math.abs(z - uz);
@@ -341,8 +564,8 @@ function pickDig(g: Game, u: Unit, lodeOnly = false): boolean {
     }
     if (best < 0) return false;
     if (!g.nav.wayOutAfterDig(best % MAP, (best / MAP) | 0)) {
-      // Digging this now would leave a hole nobody could climb out of.
-      w.digBad[best] = g.time + 6;
+      // Digging this now would leave a hole nobody could climb out of: it is left as a step.
+      g.digPutOff(best, 6, true);
       g.pitNote();
       continue;
     }
@@ -367,7 +590,7 @@ function hasRoom(g: Game, kind: ResKind, quiet = false): boolean {
  * Take up the nearest cell marked for mining that can be got at. A mine is dug from its open end
  * inwards: a marked cell deep in the rock has to wait until the ones before it are out.
  */
-function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
+function pickBore(g: Game, u: Unit, area: number): boolean {
   const w = g.world;
   if (w.boreSet.size === 0) return false;
   const t = w.terrain;
@@ -376,7 +599,7 @@ function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
   const cand: { cell: number; d: number }[] = [];
   let stale: number[] | null = null;
   for (const cell of w.boreSet) {
-    if ((w.boreBad.get(cell) ?? 0) > g.time) continue;
+    if (w.boreArea.get(cell) !== area || (w.boreBad.get(cell) ?? 0) > g.time) continue;
     const claim = w.boreClaim.get(cell);
     if (claim && claim !== u.id) {
       const o = g.byId.get(claim);
@@ -388,7 +611,6 @@ function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
       continue;
     }
     const mat = t.materialAt(x, z, y);
-    if (lodeOnly && mat !== M_ORE && mat !== M_BRIM) continue;
     const kind = DUG_RES[mat];
     if (carrying && kind && (kind !== carrying || u.carryN >= carryCap(kind))) continue;
     cand.push({ cell, d: Math.abs(x - ux) + Math.abs(z - uz) + Math.abs(y - uy) * 1.5 });
@@ -413,7 +635,7 @@ function pickBore(g: Game, u: Unit, lodeOnly = false): boolean {
  * those who fetch anything) what lies on a stockpile now set aside for something else. Only when a
  * store has room for it.
  */
-function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
+function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null, within: WorkArea | null = null): boolean {
   const w = g.world;
   let heap: Loose | null = null;
   let pile: Block | null = null;
@@ -422,12 +644,10 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
     const room = new Map<ResKind, boolean>();
     for (const p of w.loose.values()) {
       if (p.badUntil > g.time || (kinds && !kinds.includes(p.kind))) continue;
-      if (p.claim && p.claim !== u.id) {
-        const o = g.byId.get(p.claim);
-        if (o && o.alive && o.task && o.task.t === 'haul' && o.task.loose === p.id) continue;
-      }
+      if (within && !g.inArea(within, p.x, p.z, 2)) continue;
+      if (heapTaken(g, u, p)) continue;
       let ok = room.get(p.kind);
-      if (ok === undefined) room.set(p.kind, (ok = g.roomFor(p.kind) > 0));
+      if (ok === undefined) room.set(p.kind, (ok = g.takes(p.kind)));
       if (!ok) continue;
       const d = Math.abs(p.x + 0.5 - u.x) + Math.abs(p.z + 0.5 - u.z);
       if (d < bd) {
@@ -439,7 +659,7 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
   if (!kinds) {
     for (const id of w.depots) {
       const b = w.blocks[id]!;
-      if (!b.want || !b.store || b.store === b.want || b.stock <= 0 || b.badUntil > g.time) continue;
+      if (!g.misplaced(b) || !b.store || b.badUntil > g.time) continue;
       if (g.roomFor(b.store) <= 0) continue;
       const d = Math.abs(b.x + 1 - u.x) + Math.abs(b.z + 1 - u.z) + 4;
       if (d < bd) {
@@ -462,7 +682,7 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null): boolean {
  * Go and fetch something that lies where it fell - a log, or a block that came off a wall - if a
  * store has room for it: the nearest one that has come to rest and that nobody else is after.
  */
-function pickCollect(g: Game, u: Unit, kinds: readonly ResKind[]): boolean {
+function pickCollect(g: Game, u: Unit, kinds: readonly ResKind[], within: WorkArea | null = null): boolean {
   const ph = g.phys;
   if (ph.kept === 0 || kinds.length === 0) return false;
   const carrying = u.carryN > 0 ? u.carry : null;
@@ -472,14 +692,13 @@ function pickCollect(g: Game, u: Unit, kinds: readonly ResKind[]): boolean {
   for (const d of ph.debris) {
     if (!d.keep || !d.res || d.rest < 0.5 || d.wet || d.badUntil > g.time || !kinds.includes(d.res)) continue;
     if (carrying && d.res !== carrying) continue;
-    if (d.claim && d.claim !== u.id) {
-      const o = g.byId.get(d.claim);
-      if (o && o.alive && o.task && o.task.t === 'collect' && o.task.piece === d.id) continue;
-    }
+    if (pieceTaken(g, u, d)) continue;
     let ok = room.get(d.res);
-    if (ok === undefined) room.set(d.res, (ok = g.roomFor(d.res) > 0));
+    if (ok === undefined) room.set(d.res, (ok = g.takes(d.res)));
     if (!ok) continue;
     ph.read(d, TP, TQ);
+    // (What was felled or broken in an area rolls a little way out of it.)
+    if (within && !g.inArea(within, Math.floor(TP.x), Math.floor(TP.z), 8)) continue;
     const dist = Math.abs(TP.x - u.x) + Math.abs(TP.z - u.z) + Math.abs(TP.y - u.y) * 2;
     if (dist < bd) {
       bd = dist;
@@ -513,11 +732,8 @@ function pickFetch(g: Game, u: Unit): boolean {
       continue;
     }
     if (d.rest < 0.5 || d.wet || d.badUntil > g.time) continue;
-    if (d.claim && d.claim !== u.id) {
-      const o = g.byId.get(d.claim);
-      if (o && o.alive && o.task && o.task.t === 'collect' && o.task.piece === d.id) continue;
-    }
-    if (g.roomFor(d.res) <= 0) continue;
+    if (pieceTaken(g, u, d)) continue;
+    if (!g.takes(d.res)) continue;
     ph.read(d, TP, TQ);
     const dist = Math.abs(TP.x - u.x) + Math.abs(TP.z - u.z) + Math.abs(TP.y - u.y) * 2;
     if (dist < bd) {
@@ -559,19 +775,37 @@ function pickWanted(g: Game, u: Unit, own: readonly NodeKind[]): boolean {
   return true;
 }
 
-function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[], quiet = false): boolean {
+function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[], within: WorkArea, quiet = false): boolean {
   if (kinds.length === 0) return false;
-  kinds = kinds.filter((k) => hasRoom(g, NODE_RES[k], quiet));
+  // A tree needs no room in a store: it is felled all the same, and its logs lie where they fall until
+  // there is somewhere to put them (or a sawhorse takes them as they lie).
+  kinds = kinds.filter((k) => (k === 'tree' ? !g.enough('logs') : hasRoom(g, NODE_RES[k], quiet)));
   if (kinds.length === 0) return false;
   const w = g.world;
+  // Who is at each one, or on the way to it. A tree has one hand: nobody goes for a tree another is felling.
+  const bound = new Map<number, number>();
+  for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.task && o.task.t === 'gather') bound.set(o.task.node, (bound.get(o.task.node) ?? 0) + 1);
+  const free = (n: ResNode): boolean => (bound.get(n.id) ?? 0) < (n.kind === 'tree' ? 1 : 2);
   let best: ResNode | null = null;
   const last = u.lastNode ? w.nodes[u.lastNode] : undefined;
-  if (last && last.alive && kinds.includes(last.kind) && last.amount > 0 && last.users < 2 && last.badUntil <= g.time) best = last;
+  if (last && last.alive && kinds.includes(last.kind) && last.amount > 0 && last.users < 2 && free(last) && last.badUntil <= g.time && g.inArea(within, last.x, last.z)) best = last;
   if (!best) {
+    // Where more than one material is marked, the area's hands spread over them: a nearer wood does not
+    // keep everyone from the boulders. Each hand already at a material makes it count as further off.
+    const busy: Partial<Record<NodeKind, number>> = {};
+    if (kinds.length > 1) {
+      for (const o of g.units) {
+        if (o === u || !o.alive || o.team !== 0 || o.job !== within.id) continue;
+        let at: NodeKind | undefined;
+        if (o.task && o.task.t === 'gather') at = w.nodes[o.task.node]?.kind;
+        else if (o.carry && o.carryN > 0) at = kinds.find((k) => NODE_RES[k] === o.carry);
+        if (at) busy[at] = (busy[at] ?? 0) + 1;
+      }
+    }
     let bestD = 1e9;
     for (const n of w.nodes) {
-      if (!n || !kinds.includes(n.kind) || n.amount <= 0 || n.users >= 2 || n.badUntil > g.time) continue;
-      const d = Math.abs(n.x + 0.5 - u.x) + Math.abs(n.z + 0.5 - u.z) + n.users * 3;
+      if (!n || !kinds.includes(n.kind) || n.amount <= 0 || n.users >= 2 || !free(n) || n.badUntil > g.time || !g.inArea(within, n.x, n.z)) continue;
+      const d = Math.abs(n.x + 0.5 - u.x) + Math.abs(n.z + 0.5 - u.z) + (bound.get(n.id) ?? 0) * 3 + (busy[n.kind] ?? 0) * WORK.spread;
       if (d < bestD) {
         bestD = d;
         best = n;
@@ -580,6 +814,7 @@ function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[], quiet = false)
   }
   if (!best) return false;
   u.lastNode = best.id;
+  trade(g, u, TRADE_OF[best.kind]);
   u.task = { t: 'gather', node: best.id, phase: 0, timer: 0 };
   u.path = null;
   return true;
@@ -643,28 +878,59 @@ function pickArm(g: Game, u: Unit): boolean {
   return true;
 }
 
-/**
- * With nothing of its own to do, a builder or crafter goes after whichever of timber and stone is
- * shorter - until there is a fair stock of each, and only while that leaves stockpiles free for other things.
- */
-function lendHand(g: Game, u: Unit): boolean {
-  const wood = (g.res.wood + g.res.logs * 3) / 40;
-  const stone = (g.res.stone + g.res.gravel * 0.4) / 20;
-  const order: NodeKind[] = wood <= stone ? ['tree', 'rock'] : ['rock', 'tree'];
-  for (const kind of order) {
-    if ((kind === 'tree' ? wood : stone) >= 1 || g.enough(NODE_RES[kind])) continue;
-    if (g.spareRoom(NODE_RES[kind]) && pickGather(g, u, [kind], true)) return true;
+/** What is gathered in a gather area, as the kinds of thing it is got from and the goods that lie about. */
+function gathered(a: WorkArea): { nodes: NodeKind[]; goods: ResKind[] } {
+  const nodes: NodeKind[] = [];
+  const goods: ResKind[] = [];
+  for (let i = 0; i < GATHERED.length; i++) {
+    if (!(a.res & (1 << i))) continue;
+    nodes.push(GATHER_NODE[i]);
+    goods.push(GATHERED[i]);
+    if (GATHERED[i] === 'gravel') goods.push('stone'); // a boulder that fell and split lies about as stone
   }
-  return false;
+  return { nodes, goods };
 }
 
+/** The work of an area, for one of the hands it has: the nearest thing there that can be got on with. */
+function pickArea(g: Game, u: Unit, a: WorkArea, more: ResKind | null): boolean {
+  switch (a.kind) {
+    case 'gather': {
+      const { nodes, goods } = gathered(a);
+      // With something in the basket, only more of the same.
+      const want = more ? goods.filter((k) => k === more) : goods;
+      const from = more ? nodes.filter((k) => NODE_RES[k] === more && NODE_YIELD[k] > 0) : nodes;
+      // What lies about already - a heap, a felled tree's logs - is carried in before more is got.
+      if (!more && pickHaul(g, u, want, a)) return true;
+      if (pickCollect(g, u, want, a)) return true;
+      return pickGather(g, u, from, a);
+    }
+    case 'dig':
+      trade(g, u, 'quarrier');
+      return pickDig(g, u, a.id);
+    case 'mine':
+      trade(g, u, 'miner');
+      return pickBore(g, u, a.id) || pickDig(g, u, a.id);
+    case 'fill':
+      trade(g, u, 'builder');
+      return !more && pickBuild(g, u, a.id);
+    case 'level':
+      trade(g, u, 'quarrier');
+      return pickDig(g, u, a.id) || (!more && pickBuild(g, u, a.id));
+  }
+}
+
+/**
+ * Nobody goes looking for work. Each of the crew does the job the game has put it to - building and
+ * carrying, the workshops, or one of the areas the keeper marked out - and with no job, or nothing left
+ * to do at it, has nothing to do (and goes and sits by the beacon).
+ */
 function chooseTask(g: Game, u: Unit): void {
-  const role = u.role;
-  // A guard or an archer who has no weapon yet (one with a weapon is not here at all) lends a hand like a builder.
-  const waiting = role === 'guard' || role === 'archer';
-  const hands = role === 'builder' || role === 'crafter' || waiting;
+  // A guard or an archer who has no weapon yet (one with a weapon is not here at all) builds and carries meanwhile.
+  const waiting = u.role === 'guard' || u.role === 'archer';
+  const job = waiting ? JOB_BUILD : u.job;
+  const area = job >= AREA0 ? g.areas.get(job) : undefined;
   if (u.kit) {
-    if (pickBuild(g, u)) return;
+    if (job === JOB_BUILD && pickBuild(g, u)) return;
     // A lamp taken up to be moved, with no place to set it up any more: it goes to a stockpile like any other.
     const item = LAMP_ITEM[u.kit];
     u.kit = BT.None;
@@ -682,50 +948,27 @@ function chooseTask(g: Game, u: Unit): void {
     // Something in hand. What was taken off a stockpile to build with goes on to a blueprint that wants it;
     // what was gathered is added to, if there is room in the basket; and else it is carried to a store.
     if (u.issued) {
-      if (hands && pickBuild(g, u)) return;
-    } else if (u.carryN < carryCap(u.carry)) {
+      if (job === JOB_BUILD && pickBuild(g, u)) return;
+    } else if (area && u.carry && u.carryN < carryCap(u.carry)) {
       // Only a basket that was filled by digging goes on digging: nobody digs with an armful of planks.
-      if (u.spoil && DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
-      if (u.carry && COLLECTS[role].includes(u.carry) && pickCollect(g, u, [u.carry])) return;
-      const same = NODES_OF[role].filter((k) => NODE_RES[k] === u.carry && NODE_YIELD[k] > 0);
-      if (pickGather(g, u, same)) return;
+      if (area.kind === 'gather' ? pickArea(g, u, area, u.carry) : u.spoil && pickArea(g, u, area, u.carry)) return;
     }
     u.task = { t: 'deposit' };
     return;
   }
   if (waiting && pickArm(g, u)) return;
-  if (role === 'crafter' && pickCraft(g, u)) return;
-  if (hands) {
-    if (pickBuild(g, u)) return;
-    if (pickDemolish(g, u)) return;
-    if (pickFetch(g, u) || pickWanted(g, u, NONE_OF)) return;
-    if (pickBore(g, u) || pickDig(g, u)) return;
-    if (role !== 'crafter' && pickCraft(g, u)) return;
+  if (job === JOB_CRAFT) {
+    pickCraft(g, u);
+    return;
+  }
+  if (job === JOB_BUILD) {
+    // What the keeper pointed at comes first: this tree, that boulder, the block lying there.
+    if (pickBuild(g, u) || pickDemolish(g, u) || pickFetch(g, u) || pickWanted(g, u, NONE_OF)) return;
     if (pickHaul(g, u, null)) return;
-    if (pickCollect(g, u, waiting ? COLLECTS.builder : COLLECTS[role])) return;
-    lendHand(g, u);
+    pickCollect(g, u, ANYTHING);
     return;
   }
-  // A miner goes for ore and brimstone first: what already lies cut on the ground, then a lode laid bare, then
-  // whatever is marked to be mined or dug - a mine is an order - and only then the outcrops and vents.
-  if (role === 'miner') {
-    if (
-      pickFetch(g, u) || pickWanted(g, u, NODES_OF[role]) ||
-      pickHaul(g, u, HAULS[role]) || pickBore(g, u, true) || pickDig(g, u, true) || pickBore(g, u) || pickDig(g, u) ||
-      pickGather(g, u, NODES_OF[role]) || pickHaul(g, u, ['gravel'])
-    ) return;
-    pickBuild(g, u);
-    return;
-  }
-  // The other trades: ground marked for digging is an order and comes first, then what they gather by themselves.
-  // What lies about already - a heap, a felled tree's logs, a fallen block - is carried in before more is got.
-  // (And before any of it, what the keeper pointed at: this tree, that boulder, the block lying there.)
-  if (pickFetch(g, u) || pickWanted(g, u, NODES_OF[role])) return;
-  if (DIGS[role] && (pickBore(g, u) || pickDig(g, u))) return;
-  if (pickHaul(g, u, HAULS[role])) return;
-  if (pickCollect(g, u, COLLECTS[role])) return;
-  if (pickGather(g, u, NODES_OF[role])) return;
-  pickBuild(g, u);
+  if (area) pickArea(g, u, area, null);
 }
 
 // ---- doing work -----------------------------------------------------------------------------------
@@ -779,6 +1022,27 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
     walk(g.nav, u, dt, g.laneFn);
     return;
   }
+  if (t.phase === 4) {
+    // Straight from the ground: a felled log for a sawhorse, planks for a stockpile.
+    const lack = g.lackOf(b);
+    const kind = u.carryN > 0 && u.carry ? u.carry : SPEND.find((k) => (lack[k] ?? 0) > 0 && g.lying(k) > 0);
+    const need = kind ? lack[kind as SpendKind] ?? 0 : 0;
+    if (!kind || need <= 0 || (u.carryN > 0 && !u.issued)) {
+      releaseTask(g, u);
+      if (!kind) g.shortage(lack);
+      u.think = kind ? 0 : 1.5;
+      return;
+    }
+    const r = fetchLying(g, u, t, kind, need, dt);
+    if (r === 'got' || (r === 'none' && u.carryN > 0)) {
+      t.phase = 1;
+      u.path = null;
+    } else if (r === 'none') {
+      releaseTask(g, u);
+      u.think = 1.5;
+    }
+    return;
+  }
   if (t.phase === 0) {
     // To a stockpile for something it still lacks: one kind of thing at a time, as much as two hands hold.
     const lack = g.lackOf(b);
@@ -800,6 +1064,16 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
     }
     const kinds: SpendKind[] = SPEND.filter((k) => (lack[k] ?? 0) > 0 && g.res[k] > 0);
     if (kinds.length === 0) {
+      // A sawhorse or a stockpile: what it lacks may lie on the ground - a felled log, planks by the sawhorse.
+      if (g.groundBuilt(b.type) && SPEND.some((k) => (lack[k] ?? 0) > 0 && g.lying(k) > 0)) {
+        t.phase = 4;
+        t.piece = 0;
+        t.loose = 0;
+        t.tries = 0;
+        t.timer = 0;
+        u.path = null;
+        return;
+      }
       // Nothing of what it lacks is on a stockpile. What was brought stays here; the rest when there is some.
       releaseTask(g, u);
       g.shortage(lack);
@@ -1045,7 +1319,7 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
         return;
       }
       if (!goTo(g, u, digStands(g, x, z, H))) {
-        w.digBad[t.col] = g.time + 8;
+        g.digPutOff(t.col, 8);
         releaseTask(g, u);
         u.think = 0.3;
         return;
@@ -1061,7 +1335,7 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
   t.timer = 0;
   // A last look, now that others may have dug around it.
   if (!g.nav.wayOutAfterDig(x, z)) {
-    w.digBad[t.col] = g.time + 6;
+    g.digPutOff(t.col, 6, true);
     g.pitNote();
     releaseTask(g, u);
     u.think = 0.2;
@@ -1081,7 +1355,8 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
     g.stats.dug++;
   }
   w.ev({ t: 'dug', x: x + 0.5, y: H - 0.5, z: z + 0.5, n: got, a: n });
-  if (!w.digMark[t.col]) {
+  // On down the same column only while that keeps it on the layer the dig has got to; else to another cube.
+  if (!w.digMark[t.col] || !g.digOpen(t.col)) {
     releaseTask(g, u);
     u.think = 0;
   } else t.phase = 0;
@@ -1092,7 +1367,7 @@ function tickHaul(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   const w = g.world;
   const p = t.loose ? w.loose.get(t.loose) : undefined;
   const b = t.block ? w.blocks[t.block] : undefined;
-  const kind = p ? p.kind : b && b.built && isStore(b.type) && b.want && b.store !== b.want ? b.store : null;
+  const kind = p ? p.kind : b && b.built && isStore(b.type) && g.misplaced(b) ? b.store : null;
   const there = p ? p.n : b ? b.stock : 0;
   if (!kind || there <= 0 || (u.carryN > 0 && (u.carry !== kind || u.issued)) || u.carryN >= carryCap(kind)) {
     releaseTask(g, u);
@@ -1218,7 +1493,7 @@ function tickDemolish(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { 
   if (t.timer < 0.55) return;
   // What it was made of comes down with it: what two hands hold they take with them, the rest is laid at
   // their feet and fetched after. (A lamp comes down whole.)
-  const cost = BLOCKS[b.type].cost;
+  const cost = g.costFor(b.type);
   const cx = cellX(u.cell), cy = cellY(u.cell), cz = cellZ(u.cell);
   for (const k of SPEND) {
     let n = cost[k] ?? 0;
@@ -1301,6 +1576,15 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       const kinds: ResKind[] = [];
       for (const k of ALL_RES) if ((r.in[k] ?? 0) > (b.got?.[k] ?? 0) && g.res[k] > 0) kinds.push(k);
       if (kinds.length === 0) {
+        // A sawhorse with no log on any stockpile: one that lies where it fell will do.
+        if (b.type === BT.Sawhorse && r === list[0] && !chargeReady(b, r) && g.lying('logs') > 0) {
+          t.phase = 3;
+          t.piece = 0;
+          t.loose = 0;
+          t.tries = 0;
+          t.timer = 0;
+          return;
+        }
         // All of it is at the workshop (or the rest is nowhere to be had, and `craftable` says so next time).
         t.phase = 1;
         return;
@@ -1331,6 +1615,21 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       w.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y, z: u.z, n: got, kind: k });
       t.phase = 1;
       break;
+    }
+    return;
+  }
+  if (t.phase === 3) {
+    // To a log that lies where it fell, and back to the sawhorse with it.
+    if (u.carryN > 0 && (u.carry !== 'logs' || !u.issued)) {
+      releaseTask(g, u);
+      u.think = 0;
+      return;
+    }
+    const got = fetchLying(g, u, t, 'logs', 1, dt);
+    if (got !== 'going') {
+      t.phase = 1;
+      t.timer = 0;
+      u.path = null;
     }
     return;
   }
@@ -1402,6 +1701,15 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   g.stats.crafted += r.n;
   if (r.out === 'glass') g.stats.glass += r.n;
   w.ev({ t: 'crafted', x: b.x + 0.5, y: b.y + 1.1, z: b.z + 0.5, n: r.n, kind: r.out, a: b.type });
+  // With no store to take it - the first planks of a new hold - it is laid down by the workshop, for the
+  // stockpiles that are to be made of it.
+  if (u.carryN > 0 && u.carry === r.out && g.roomFor(r.out) <= 0) {
+    g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), r.out, u.carryN);
+    u.carry = null;
+    u.carryN = 0;
+    u.spoil = false;
+    u.issued = false;
+  }
   // On with the next charge while its makings lie here and there is a hand free for what it gives; else off with the goods.
   if (chargeReady(b, r) && u.carryN + r.n <= carryCap(r.out) && g.craftable(b, u) === r) return;
   releaseTask(g, u);
@@ -1421,6 +1729,8 @@ function tickArm(g: Game, u: Unit, dt: number): void {
     const rack = g.storeBeside(u, weapon, false);
     if (rack && g.takeOut(rack, weapon, 1) > 0) {
       u.armed = true;
+      // The watch's clothes go on with the weapon, here at the rack.
+      u.garb = u.role === 'guard' ? 1 : 2;
       g.world.ev({ t: 'armed', id: u.id, x: u.x, y: u.y + 1.0, z: u.z, kind: weapon });
       releaseTask(g, u);
       u.station = -1;
@@ -1507,6 +1817,17 @@ function homeSpot(g: Game, u: Unit, ring: number): number {
   return cells[(u.id * 7) % cells.length];
 }
 
+/**
+ * Where to go to shelter: a cell before the beacon's door, to go in at. If that side is built up, any
+ * cell against the tower's foot (they are let in there), and failing that the ground about it.
+ */
+function shelterSpot(g: Game, u: Unit): number {
+  const door = g.nav.doorCells();
+  if (door.length > 0) return door[u.id % door.length];
+  const foot = homeSpot(g, u, 1);
+  return foot >= 0 ? foot : homeSpot(g, u, 2);
+}
+
 function tickGoto(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'goto' }>, dt: number): void {
   if (!u.path && !u.seg && u.cell !== t.cell) {
     u.repath -= dt;
@@ -1528,8 +1849,27 @@ function tickGoto(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   const r = walk(g.nav, u, dt, g.laneFn);
   if (r !== ARRIVED) return;
   if (u.cell !== t.cell) return; // path was cut short; try again next tick
+  if (!t.shelter && u.seat === t.cell) {
+    // At the seat: pull up the stool and sit facing the circle - at the outer side of the cell, to leave room for everybody's legs.
+    u.sat = true;
+    const mid = g.seatFaces(u.seat);
+    u.ox = mid ? Math.sign(cellX(u.cell) - mid.cx) * 0.27 : 0;
+    u.oz = mid ? Math.sign(cellZ(u.cell) - mid.cz) * 0.27 : 0;
+    u.x = cellX(u.cell) + 0.5 + u.ox;
+    u.z = cellZ(u.cell) + 0.5 + u.oz;
+    u.task = null;
+    u.idle = true;
+    return;
+  }
   u.idle = t.shelter;
-  if (t.shelter) return; // stays until the all-clear
+  if (t.shelter) {
+    // At the tower's foot: in at the door, and out of reach of what comes ashore. Stays until the all-clear.
+    if (g.nav.byBeacon(u.cell) && g.world.beacon.hp > 0) {
+      u.inside = true;
+      g.world.ev({ t: 'sheltered', id: u.id, x: u.x, y: u.y, z: u.z });
+    }
+    return;
+  }
   t.hold -= dt;
   if (t.hold <= 0) {
     u.task = null;
@@ -1690,6 +2030,19 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
 // ---- entry point ----------------------------------------------------------------------------------
 
 export function tickCrew(g: Game, u: Unit, dt: number): void {
+  if (u.inside) {
+    // In the tower. Out again at the all-clear - or at once for a weapon that has come free, if this one is of the watch.
+    const forArms = (u.role === 'guard' || u.role === 'archer') && !u.kit && g.res[WEAPON_OF[u.role]] > 0;
+    if (g.sheltering && !forArms && g.world.beacon.hp > 0) {
+      u.idle = true;
+      u.hurt = 0;
+      return;
+    }
+    u.inside = false;
+    g.world.ev({ t: 'unsheltered', id: u.id, x: u.x, y: u.y, z: u.z });
+  }
+  // The watch's clothes come off when the weapon is hung back on a rack (or was let go of): not before.
+  if (u.garb !== 0 && !u.armed && !(u.carryN > 0 && (u.carry === WEAPON_OF.guard || u.carry === WEAPON_OF.archer))) u.garb = 0;
   // A guard or an archer fights once there is a weapon in hand; until then they work, and shelter, like the rest.
   if (fights(u)) {
     tickFighter(g, u, dt);
@@ -1698,12 +2051,20 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
   u.cd -= dt;
   let t = u.task;
 
+  // Whoever was sitting and is not on the seat any more (shoved off it, or the ground went) is up again.
+  if (u.sat && (u.cell !== u.seat || g.sheltering)) {
+    u.sat = false;
+    u.seat = -1;
+  }
+
   // A raider within arm's reach: stand and hit back with whatever is in hand.
   if (g.enemies > 0 && !u.seg) {
     const foe = g.nearest(1, u.x, u.y, u.z, 1.45, 1.3);
     if (foe && !foe.rag && foe.spawnT <= 0.5) {
       faceTo(u, foe.x, foe.z, dt);
       u.idle = false;
+      u.sat = false;
+      u.seat = -1;
       if (u.cd <= 0) {
         u.cd = UNITS.worker.cd;
         u.swing = 0.3;
@@ -1715,6 +2076,17 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       }
       return;
     }
+  }
+
+  // Walk after walk has found no way: can this one still get home at all? If not, they climb out.
+  if (t && t.t === 'escape') {
+    tickEscape(g, u, t, dt);
+    return;
+  }
+  if (u.lost >= LOST_TRIES && !u.seg) {
+    // (Looked into once per run of failures, and not again for a good while if walking home is possible.)
+    u.lost = -4 * LOST_TRIES;
+    if (climbOut(g, u)) return;
   }
 
   // A guard or an archer whose weapon hangs on a rack goes for it first, bell or no bell: the watch
@@ -1739,7 +2111,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
   if (g.sheltering && !(t && t.t === 'arm')) {
     if (!t || t.t !== 'goto' || !t.shelter) {
       releaseTask(g, u);
-      const spot = homeSpot(g, u, 2);
+      const spot = shelterSpot(g, u);
       if (spot < 0) {
         if (u.seg) walk(g.nav, u, dt, g.laneFn);
         return;
@@ -1761,6 +2133,15 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       walk(g.nav, u, dt, g.laneFn);
       return;
     }
+    if (u.sat) {
+      // Sitting: turned to the others in the circle, until there is work.
+      const f = g.seatFaces(u.seat);
+      if (f) faceTo(u, f.cx + 0.5, f.cz + 0.5, dt);
+      else {
+        u.sat = false;
+        u.seat = -1;
+      }
+    }
     u.think -= dt;
     if (u.think > 0) {
       u.idle = true;
@@ -1771,7 +2152,19 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
     t = u.task;
     if (!t) {
       u.idle = true;
+      // Nothing to do at all: off to a seat by the beacon (with empty hands; a guard without a blade stands by).
+      if (!u.sat && u.job === JOB_IDLE && u.role !== 'guard' && u.role !== 'archer' && u.carryN === 0 && !u.kit) {
+        if (u.seat < 0 || !g.seatFaces(u.seat)) u.seat = g.freeSeat(u);
+        if (u.seat >= 0) {
+          u.task = { t: 'goto', cell: u.seat, hold: 0, shelter: false };
+          u.repath = 0;
+        }
+      }
       return;
+    }
+    if (u.sat || u.seat >= 0) {
+      u.sat = false;
+      u.seat = -1;
     }
   }
   u.idle = false;

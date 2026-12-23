@@ -9,7 +9,7 @@ import { createServer, type Server } from 'node:http';
 import { attachRelay, type Relay } from '../server/relay.mjs';
 import { NetSession, TICKS_PER_TURN, type NetHost } from '../src/net/session';
 import type { CmdResult, Command } from '../src/sim/commands';
-import { BT, TICK, colOf } from '../src/sim/config';
+import { BT, GATHER_ALL, TICK, colOf } from '../src/sim/config';
 import { Game } from '../src/sim/game';
 import type { PlanCell } from '../src/sim/world';
 
@@ -260,15 +260,15 @@ async function main(): Promise<void> {
     a.net.cursor(bx + 2.26, bz - 3.11);
     a.net.mark(bx + 2, 9, bz - 3);
     await frames([a, b], 400);
-    b.net.send({ k: 'role', role: 'quarrier', delta: 1 }, (r) => (roled = r));
+    b.net.send({ k: 'role', role: 'archer', delta: 1 }, (r) => (roled = r));
     await frames([a, b], 1700);
     const secs = (performance.now() - t0) / 1000;
-    const quarriers = [a.game!.countRole('quarrier'), b.game!.countRole('quarrier')];
+    const quarriers = [a.game!.countRole('archer'), b.game!.countRole('archer')];
     check('an order is carried out by everyone, and whoever gave it hears how it went',
       planned !== null && (planned as CmdResult).n === cells.length && roled !== null && (roled as CmdResult).n === 1
       && a.game!.world.blueprints.size + a.game!.world.structs.size >= cells.length && b.game!.world.blueprints.size + b.game!.world.structs.size >= cells.length
-      && quarriers[0] === quarriers[1],
-      `wall of ${cells.length}: ${JSON.stringify(planned)}; quarriers ${quarriers.join(' and ')}`);
+      && quarriers[0] === 1 && quarriers[1] === 1,
+      `wall of ${cells.length}: ${JSON.stringify(planned)}; archers ${quarriers.join(' and ')}`);
     check('the others are told whose order it was', b.applied.some(([by, k, n]) => by === 1 && k === 'plan' && n === cells.length) && a.applied.some(([by, k]) => by === 2 && k === 'role') && !a.applied.some(([by]) => by === 1) && !b.applied.some(([by]) => by === 2));
     const cur = b.net.cursors.get(1);
     check('cursors and marks reach the others and not oneself', cur !== undefined && Math.abs(cur.x - (bx + 2.3)) < 1e-6 && Math.abs(cur.z - (bz - 3.1)) < 1e-6 && b.marks === 1 && a.marks === 0 && a.net.cursors.size === 0, cur ? `${cur.x}, ${cur.z}` : 'no cursor');
@@ -302,13 +302,25 @@ async function main(): Promise<void> {
     pageAt(st.port);
     // A ward stands in every one of these games from the first morning, so that there is a lamp to move.
     let ward = 0;
-    // And one of the crew has fallen, with the light nearly gathered, so that there is someone to call back.
+    // And one of the crew has fallen and been made again: a soul waits by the lamp, so that there is someone to call back.
     prep = (game) => {
       const [at] = lampSpots(game);
       if (at) ward = game.world.addBuilt(BT.Ward, at[0], at[1], at[2])?.id ?? 0;
       const u = game.units.find((x) => x.alive && x.team === 0 && x.role === 'builder');
-      if (u) game.kill(u);
-      game.charge = 0.9;
+      if (u) {
+        game.kill(u);
+        game.soulNames.push(game.making.pop()?.name ?? '');
+        game.souls = 1;
+      }
+      // A hold begins with nothing: these games begin an hour in, with a yard of stockpiles and stone
+      // and planks on them, so that there is something to build the walls of.
+      for (const [kind, n] of [['stone', 4], ['stone', 4], ['stone', 4], ['stone', 4], ['wood', 12], [null, 0], [null, 0], [null, 0]] as const) {
+        const pile = game.addPile(BT.Depot);
+        if (pile && kind) {
+          game.putIn(pile, kind, n);
+          pile.want = kind;
+        }
+      }
     };
     const p = seat('Pim'), q = seat('Quin');
     p.net.connect('hold-2', 'Pim');
@@ -336,7 +348,9 @@ async function main(): Promise<void> {
       [5, p, { k: 'mine', path: way }],
       [8, p, { k: 'plan', cells: wall(g, bx - 6, bz + 6, 7, 2) }],
       [12, q, { k: 'moveLamp', block: ward, x: to[0], y: to[1], z: to[2] }],
-      [20, q, { k: 'role', role: 'quarrier', delta: 1 }],
+      [20, q, { k: 'role', role: 'archer', delta: 1 }],
+      [22, p, { k: 'area', x0: bx - 30, z0: bz - 30, x1: bx + 33, z1: bz + 33, res: GATHER_ALL, max: 6 }],
+      [26, q, { k: 'job', job: 'craft', max: 1 }],
       [35, q, { k: 'dig', cols: [{ x: bx + 7, z: bz + 3 }, { x: bx + 8, z: bz + 3 }], depth: 2 }],
       [50, p, { k: 'plan', cells: [{ x: bx + 5, y: g.terrain.h[colOf(bx + 5, bz + 4)], z: bz + 4, type: BT.Depot, want: 'stone' }] }],
       [40, p, { k: 'limit', kind: 'wood', n: 60 }],
@@ -346,7 +360,7 @@ async function main(): Promise<void> {
       [100, q, { k: 'fetch', piece: 1, on: true }],
       [140, p, { k: 'revive' }],
       [90, p, { k: 'bell' }],
-      [120, q, { k: 'role', role: 'woodcutter', delta: 1 }],
+      [120, q, { k: 'role', role: 'guard', delta: 1 }],
       [150, p, { k: 'bell' }],
       [200, q, { k: 'plan', cells: wall(g, bx - 6, bz - 6, 5, 1) }],
     ];
@@ -393,7 +407,11 @@ async function main(): Promise<void> {
       check('a tree one player points at is the crew\'s work in both games', heard.get('want') === 1 && (both(felled) || both((x) => x.world.wantedNodes.has(tree.id))), `tree ${tree.id}: ${felled(p.game!) ? 'felled' : 'still asked for'}`);
       const levelled = heard.get('level') ?? -1;
       check('ground one player has levelled is marked in both games', levelled > 0 && q.applied.some(([by, k, n]) => by === 1 && k === 'level' && n === levelled), `${levelled} of ${flat.length} cells`);
-      check('one of the fallen is called back in both games', heard.get('revive') === 1 && both((x) => x.stats.revived === 1 && x.spirits === 0) && p.game!.crew >= crew0, `crew ${crew0} at first (one fallen), ${p.game!.crew} now; called back ${p.game!.stats.revived}`);
+      check('one of the fallen is called back in both games', heard.get('revive') === 1 && both((x) => x.stats.revived === 1 && x.souls === 0) && p.game!.crew >= crew0, `crew ${crew0} at first (one fallen), ${p.game!.crew} now; called back ${p.game!.stats.revived}`);
+      // This round's: a place of work marked out by one player, and how many may stand at the workshops set by the other.
+      const areas = (x: Game): string => [...x.areas.values()].map((a) => `${a.kind} ${a.x0},${a.z0}-${a.x1},${a.z1} res ${a.res} max ${a.max}`).join('; ');
+      check('a gather area one player marks out is a place of work in both games', (heard.get('area') ?? 0) > 0 && both((x) => [...x.areas.values()].some((a) => a.kind === 'gather' && a.max === 6 && a.res === GATHER_ALL)) && areas(p.game!) === areas(q.game!), areas(p.game!));
+      check('how many may stand at the workshops is set for everyone', heard.get('job') === 1 && both((x) => x.jobMax.craft === 1));
       check('an order to fetch a piece is heard by everyone alike', heard.has('fetch') && q.applied.every(([, k]) => k !== 'fetch') && p.applied.some(([by, k, n]) => by === 2 && k === 'fetch' && n === heard.get('fetch')), `answer ${heard.get('fetch')}`);
     }
     check('no drift is reported between games that agree', p.desyncs === 0 && q.desyncs === 0 && !p.net.desynced && !q.net.desynced);
@@ -418,11 +436,11 @@ async function main(): Promise<void> {
     await drainUntil([p, q, r], () => !p.net.paused && !q.net.paused && !r.net.paused, 5000);
     const from = p.net.turn;
     let roled: CmdResult | null = null;
-    r.net.send({ k: 'role', role: 'forager', delta: 1 }, (res) => (roled = res));
+    r.net.send({ k: 'role', role: 'archer', delta: 1 }, (res) => (roled = res));
     await drainUntil([p, q, r], () => p.net.turn >= from + 60 && q.net.turn >= from + 60 && r.net.turn >= from + 60, 10000);
     q.net.send({ k: 'pause', on: true });
     await settle([p, q, r]);
-    check('three players stay in step, the late one giving orders too', same([p, q, r]) && roled !== null && p.applied.some(([by, k]) => by === 3 && k === 'role') && p.game!.countRole('forager') === r.game!.countRole('forager'), sums([p, q, r]));
+    check('three players stay in step, the late one giving orders too', same([p, q, r]) && roled !== null && p.applied.some(([by, k]) => by === 3 && k === 'role') && p.game!.countRole('archer') === r.game!.countRole('archer'), sums([p, q, r]));
     check('a turn is six ticks at normal speed', TICKS_PER_TURN === 6 && p.ticks > 0);
 
     // One game is nudged out of step: at the next fingerprint the relay tells everyone, once.
@@ -468,6 +486,40 @@ async function main(): Promise<void> {
     check('and for whoever joins it later', joined && quiet(j) && same([h, i, j]), sums([h, i, j]));
     st.relay.close();
     await until(() => h.closed.length === 1 && i.closed.length === 1 && j.closed.length === 1);
+    st.http.closeAllConnections();
+    await new Promise<void>((done) => st.http.close(() => done()));
+  }
+
+  // ---- 4. a sandbox: nothing costs, for everyone alike ----------------------------------------------
+  {
+    const st = await stand(10);
+    pageAt(st.port);
+    prep = null;
+    const k = seat('Kit'), l = seat('Lou');
+    k.net.connect('hold-4', 'Kit');
+    await until(() => k.net.state === 'lobby');
+    l.net.connect('hold-4', 'Lou');
+    await until(() => k.net.players.length === 2 && l.net.players.length === 2);
+    k.net.begin(seed, { sandbox: true });
+    const going = await until(() => k.net.active && l.net.active);
+    if (!going) throw new Error('the sandbox game did not begin');
+    const free = (x: Seat): boolean => !!x.game && x.game.sandbox && x.game.peaceful && Object.keys(x.game.costFor(BT.Furnace)).length === 0;
+    check('a sandbox is a sandbox for everyone', free(k) && free(l));
+    // One player lays out a wall and a furnace with nothing in the stores: it is set in both games.
+    const gk = k.game!;
+    const b = gk.world.beacon;
+    const cells: PlanCell[] = wall(gk, b.x - 6, b.z + 7, 5, 2);
+    let laid: CmdResult | null = null;
+    l.net.send({ k: 'speed', s: 4 });
+    l.net.send({ k: 'plan', cells }, (r) => (laid = r));
+    await drainUntil([k, l], () => k.net.turn >= 400 && l.net.turn >= 400, 20000);
+    k.net.send({ k: 'pause', on: true });
+    await settle([k, l]);
+    const stands = (x: Seat): number => cells.filter((c) => x.game!.world.blockAt(c.x, c.y, c.z)?.built).length;
+    check('what is laid out there is set without materials, in both games alike', laid !== null && (laid as CmdResult).n === cells.length && stands(k) === cells.length && stands(l) === cells.length && same([k, l])
+      && Object.values(k.game!.res).every((n) => n === 0), `${stands(k)} and ${stands(l)} of ${cells.length} blocks set; ${sums([k, l])}`);
+    st.relay.close();
+    await until(() => k.closed.length === 1 && l.closed.length === 1);
     st.http.closeAllConnections();
     await new Promise<void>((done) => st.http.close(() => done()));
   }

@@ -4,8 +4,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
 import {
   BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAPS, GRAVEL, TREE, FALL, BLOCKS, UNITS,
-  DUG_RES, YIELD, dugYield, idx, cellX, cellY, cellZ, colOf, BUMP, LIMITED, START_WORKERS, REGROW, CAIRN_GUARD, REVIVE, FINAL_NIGHT, MAX_WORKERS,
-  START_RACKS, LOADED, LAMP_ITEMS, loadPace, type ResKind,
+  DUG_RES, YIELD, dugYield, idx, cellX, cellY, cellZ, colOf, BUMP, LIMITED, START_WORKERS, REGROW, CAIRN_GUARD, FINAL_NIGHT, MAX_WORKERS,
+  LOADED, LAMP_ITEMS, loadPace, GATHERED, GATHER_ALL, SOULS, BEACON, BEACON_MEND, ROPE, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, sizeOf, extent, isShaped, BUILD_ORDER, RECIPES, DIG_SPREAD, CREW_NAMES, type ResKind,
 } from '../src/sim/config';
 import { DK_LOG, DK_ROCK } from '../src/sim/physics';
 import { type Command, applyCommand, saneCommand } from '../src/sim/commands';
@@ -48,12 +48,92 @@ function uncapped(game: Game): Game {
   return game;
 }
 
+/** One kind of what is gathered, as the bit a gather area knows it by. */
+const bit = (...kinds: ResKind[]): number => kinds.reduce((m, k) => m | (1 << GATHERED.indexOf(k)), 0);
+
+/** What a camp holds when the checks begin: stockpiles in the yard by the beacon, each kept for its kind. */
+const CAMP_YARD: readonly (readonly [ResKind | null, number])[] = [
+  ['wood', 12], ['logs', 4], [null, 0], ['stone', 4], ['stone', 4], ['stone', 4], ['wood', 12], ['wood', 12], [null, 0],
+  ['iron', 6], ['rope', 4], ['brim', 6], ['stone', 4], ['stone', 4], [null, 0], [null, 0], [null, 0], [null, 0],
+  [null, 0], [null, 0], [null, 0], [null, 0], [null, 0], [null, 0],
+];
+const CAMP_RACKS: readonly (readonly [ResKind, number])[] = [['blade', 3], ['bow', 3]];
+
+/**
+ * A hold begins with the beacon and nothing else. Most checks are about what comes after the first
+ * hour: this sets up a camp as a keeper would have by then - a yard of stockpiles with something on
+ * them, a sawhorse, two weapon racks - and marks the whole island to be gathered, with every hand
+ * allowed there, so that the crew gathers whatever there is room for.
+ */
+function camp(game: Game): Game {
+  for (const [kind, n] of CAMP_YARD) {
+    const b = game.addPile(BT.Depot);
+    if (b && kind) {
+      game.putIn(b, kind, n);
+      b.want = kind === 'gravel' ? 'stone' : kind;
+    }
+  }
+  for (const [kind, n] of CAMP_RACKS) {
+    const b = game.addPile(BT.Rack);
+    if (b) {
+      game.putIn(b, kind, n);
+      b.want = kind;
+    }
+  }
+  game.addPile(BT.Sawhorse);
+  game.addArea('gather', 1, 1, MAP - 2, MAP - 2, GATHER_ALL, MAX_WORKERS);
+  game.world.events.length = 0;
+  return game;
+}
+
+/** Level, open ground for `n` stockpiles near the beacon, as blueprint cells: what a keeper lays out first. */
+function pileCells(game: Game, n: number, rMin = 5, want?: ResKind): PlanCell[] {
+  const w = game.world, t = game.terrain;
+  const b = w.beacon;
+  const size = sizeOf(BT.Depot);
+  const out: PlanCell[] = [];
+  const flat = (x: number, z: number): boolean => {
+    const h = t.h[colOf(x, z)];
+    for (let dz = -1; dz <= size; dz++) for (let dx = -1; dx <= size; dx++) {
+      const c = colOf(x + dx, z + dz);
+      if (t.h[c] !== h || w.nodeAtCol(x + dx, z + dz) || w.blockAt(x + dx, h, z + dz) || w.digMark[c]) return false;
+    }
+    return w.canPlace(BT.Depot, x, h, z);
+  };
+  for (let r = rMin; r < 30 && out.length < n; r++) {
+    for (let dz = -r; dz <= r + BEACON.size && out.length < n; dz++) {
+      for (let dx = -r; dx <= r + BEACON.size && out.length < n; dx++) {
+        if (dx !== -r && dx !== r + BEACON.size && dz !== -r && dz !== r + BEACON.size) continue;
+        const x = b.x + dx, z = b.z + dz;
+        if (out.some((c) => Math.abs(c.x - x) < size + 1 && Math.abs(c.z - z) < size + 1)) continue;
+        if (flat(x, z)) out.push({ x, y: t.h[colOf(x, z)], z, type: BT.Depot, want });
+      }
+    }
+  }
+  return out;
+}
+
+/** A hand of the crew put to one kind of gathering and nothing else: a gather area of its own round it, for it alone. */
+function gatherOnly(game: Game, kinds: ResKind[], x0: number, z0: number, x1: number, z1: number, max = MAX_WORKERS): number {
+  for (const a of [...game.areas.values()]) if (a.kind === 'gather') game.removeArea(a.id);
+  const a = game.addArea('gather', x0, z0, x1, z1, bit(...kinds), max);
+  return a ? a.id : 0;
+}
+
 async function main(): Promise<void> {
   await RAPIER.init();
   const seed = Number(process.argv[2] ?? 7);
 
   // ---- 1. the island --------------------------------------------------------------------------
   let g = uncapped(new Game(seed));
+  {
+    // The hold begins with the beacon and nothing else.
+    const w0 = g.world;
+    const nothing = w0.structs.size === 0 && w0.devices.size === 0 && w0.depots.size === 0 && w0.workshops.size === 0 && w0.blueprints.size === 0;
+    const empty = Object.values(g.res).every((n) => n === 0);
+    check('a hold begins with the beacon and nothing else: no store, no workshop, nothing in hand', nothing && empty && g.areas.size === 0 && g.souls === 0 && g.units.filter((u) => u.alive && u.team === 0).every((u) => u.carryN === 0 && !u.kit),
+      `${w0.structs.size} blocks, ${w0.depots.size} stores, ${w0.workshops.size} workshops`);
+  }
   const t = g.terrain;
   let reach = 0;
   let land = 0;
@@ -118,14 +198,17 @@ async function main(): Promise<void> {
     check('a cell of ground gives 2 to 4, and more the deeper it lay', d0 === YIELD.min && d0max === YIELD.max && d8 === YIELD.min + 2 && deep === YIELD.max + YIELD.extra, `${d0}..${d0max} at the top, from ${d8} eight down, at most ${deep}`);
   }
   check('crew spawned', g.crew === START_WORKERS, `${g.crew}`);
-  check('the camp has a sawhorse', g.world.workshops.size === 1);
+  camp(g);
+  check('the camp the checks set up has its yard, its racks and a sawhorse', g.world.workshops.size === 1 && g.world.depots.size === CAMP_YARD.length + CAMP_RACKS.length && g.res.stone === 20 && g.res.blade === 3,
+    `${g.world.depots.size} stores, ${g.world.workshops.size} workshop`);
 
   // ---- 2. gathering ---------------------------------------------------------------------------
   const before = { ...g.res };
   let ms = run(g, 60);
-  console.log(`after 60 s: planks ${g.res.wood} (logs ${g.res.logs}), stone ${g.res.stone}, iron ${g.res.iron}  (${ms.toFixed(3)} ms/tick)`);
+  console.log(`after 60 s: planks ${g.res.wood} (logs ${g.res.logs}), stone ${g.res.stone} (gravel ${g.res.gravel}), iron ${g.res.iron}  (${ms.toFixed(3)} ms/tick)`);
   check('logs come in and are sawn into planks', g.res.wood > before.wood && g.stats.crafted > 0, `planks ${before.wood} -> ${g.res.wood}, sawn ${g.stats.crafted}`);
-  check('stone comes in', g.res.stone > before.stone);
+  // (Stone comes in as gravel, ten baskets to four stones: either counts, on an island where the boulders are a longer walk.)
+  check('stone comes in', g.res.stone + g.res.gravel > before.stone + before.gravel, `stone ${before.stone} -> ${g.res.stone}, gravel ${before.gravel} -> ${g.res.gravel}`);
 
   // ---- 3. building a wall ---------------------------------------------------------------------
   const bx = g.world.beacon.x;
@@ -134,7 +217,6 @@ async function main(): Promise<void> {
   const placed = g.placeBlueprints(cells);
   check('blueprints accepted', placed.placed === 27, JSON.stringify(placed));
   g.grant('stone', 40);
-  for (let i = 0; i < 2; i++) g.adjustRole('woodcutter', -1);
   ms = run(g, 150);
   let built = 0;
   for (const c of cells) {
@@ -366,8 +448,6 @@ async function main(): Promise<void> {
     const rope0 = g.res.rope;
     const brim0 = g.res.brim;
     g.take('iron', g.res.iron); // so that the furnace has something to make
-    g.adjustRole('crafter', 1);
-    g.adjustRole('crafter', 1);
     g.setLimit('brim', 0); // (nobody goes for more brimstone meanwhile, so that what the furnace burns can be counted)
     const brimHeld0 = g.held('brim'); // in the stores, lying loose and in hands
     run(g, 90); // (every charge is carried to the furnace and what it gives carried away, which takes its time)
@@ -376,8 +456,6 @@ async function main(): Promise<void> {
     check('the furnace smelts ore into iron and burns brimstone', g.res.iron >= 6 && g.held('brim') <= brimHeld0 - 2, `iron ${g.res.iron}, brimstone in all ${brimHeld0} -> ${g.held('brim')}`);
     check('the loom works flax into rope', g.res.rope >= rope0 + 3, `rope ${rope0} -> ${g.res.rope}`);
     g.grant('iron', iron0);
-    g.adjustRole('crafter', -1);
-    g.adjustRole('crafter', -1);
 
     // Filling: two levels on one column. Soil is not a material: it costs nothing and is in no store.
     const [ex, ey, ez] = spot(5);
@@ -406,8 +484,29 @@ async function main(): Promise<void> {
     const walker = g.units.find((u) => u.alive && u.team === 0)!;
     const before = g.nav.findPath(walker.cell, [far], 120000, st.sx, st.sz);
     check('a skerry cannot be reached without a bridge', before === null, `strait of ${st.gap} cells to isle ${skerry.id}`);
-    g.grant('wood', 24);
-    g.grant('rope', 12);
+    g.grant('wood', 40);
+    g.grant('rope', 20);
+    // A deck on its own juts one cell from its footing and no further: laid without posts, only its two ends are taken.
+    const bare = w.planSupport(spans);
+    const jut = bare.filter((ok) => ok).length;
+    check('a bridge deck without ropes juts one cell from the bank at each end, and no further', spans.length === st.gap && (st.gap <= 2 || (jut === 2 && bare[0] && bare[spans.length - 1])), `${jut} of ${spans.length} deck cells would hold`);
+    // Posts: stone set beside each end of the deck, heads above it. One with its head k cells above the deck carries deck within twice k cells of it.
+    const px = sx !== 0 ? 0 : 1, pz = sx !== 0 ? 1 : 0;
+    const need = Math.min(ROPE.most, Math.ceil((Math.ceil(st.gap / 2) + 1) / ROPE.reach));
+    const posts: { x: number; z: number }[] = [];
+    for (const [ex, ez] of [[st.hx, st.hz], [st.sx, st.sz]] as const) for (const side of [-1, 1]) posts.push({ x: ex + px * side, z: ez + pz * side });
+    const raise = (k: number): void => {
+      for (const c of posts) for (let y = Math.min(t.h[colOf(c.x, c.z)], deck + 1); y <= deck + k; y++) if (!t.ground(c.x, y, c.z) && !w.blockAt(c.x, y, c.z)) w.addBuilt(BT.Stone, c.x, y, c.z);
+    };
+    const mid = spans[Math.floor(spans.length / 2)];
+    raise(1);
+    const low = w.planSupport(spans).filter((ok) => ok).length;
+    const lowPost = w.ropePost(mid.x, mid.y, mid.z);
+    raise(need);
+    const high = w.planSupport(spans).filter((ok) => ok).length;
+    check('posts with their heads above the deck carry it, and higher posts carry it further',
+      (st.gap <= 6 || (low < spans.length && lowPost < 0)) && high === spans.length && w.ropePost(mid.x, mid.y, mid.z) >= 0 && ROPE.reach === 2,
+      `posts one cell above the deck hold ${low} of ${spans.length} cells; ${need} above hold ${high}`);
     const laid = g.placeBlueprints(spans);
     let builtSpans = 0;
     // (Every plank and every hank of rope is carried across the island to it: that takes its time.)
@@ -416,7 +515,7 @@ async function main(): Promise<void> {
       run(g, 10);
       builtSpans = spans.filter((c) => w.blockAt(c.x, c.y, c.z)?.built).length;
     }
-    check('the crew builds a bridge across the strait', laid.placed === spans.length && spans.length === st.gap && builtSpans === spans.length, `${builtSpans}/${spans.length} spans, placed ${laid.placed}, refused ${laid.refused}`);
+    check('the crew builds a rope bridge across the strait', laid.placed === spans.length && builtSpans === spans.length && w.ropes.size > 0, `${builtSpans}/${spans.length} spans, placed ${laid.placed}, refused ${laid.refused}, ${w.ropes.size} cells hang from ropes`);
     g.orderMove([walker.id], far);
     let across = false;
     g.clock = 0;
@@ -465,9 +564,7 @@ async function main(): Promise<void> {
       }
       return [-1, 0, -1];
     };
-    const cutters = g.countRole('woodcutter');
-    if (cutters === 0) g.adjustRole('woodcutter', 1);
-    // Fill every store with planks and logs: the woodcutters must stop.
+    // Fill every store with planks and logs: the felling must stop.
     g.grant('wood', g.roomFor('wood'));
     g.grant('logs', g.roomFor('logs'));
     const full = g.roomFor('logs') === 0 && g.roomFor('wood') === 0;
@@ -493,15 +590,23 @@ async function main(): Promise<void> {
       run(g, 10);
     }
     const stocked = inUse();
-    const whole = piles.every(([x, y, z]) => w.blockAt(x + 1, y + 1, z + 1) === w.blockAt(x, y, z) && !w.blockAt(x + 2, y, z) && !w.blockAt(x, y + 2, z));
+    const whole = piles.every(([x, y, z]) => {
+      const b = w.blockAt(x, y, z);
+      return !!b && w.blockAt(x + 1, y + 1, z + 1) === b && w.blockAt(x + 1, y, z) === b && w.blockAt(x, y, z + 1) === b && w.blockAt(x + 2, y, z) !== b && w.blockAt(x, y + 2, z) !== b && w.blockAt(x, y, z + 2) !== b;
+    });
     check('a stockpile is two by two by two', piles.length === 2 && whole);
     check('a stockpile gives room and the gathering goes on', piles.length === 2 && room === 2 * PILE_CAPS.logs && stocked >= 1 && g.res.logs + g.res.wood > sum1, `room ${room}, stockpiles in use ${stocked}/2, logs and planks ${sum1} -> ${g.res.logs + g.res.wood}`);
     // A cap: of what there is enough of no more is gathered, though the stores have room for it.
     const fresh = new Game(seed);
-    const startsCapped = LIMITED.every((k) => fresh.limits[k] !== undefined) && fresh.enough('logs');
+    const startsCapped = LIMITED.every((k) => fresh.limits[k] !== undefined) && !fresh.enough('logs');
     g.setLimit('logs', 0);
     run(g, 25); // what is already cut comes home
-    g.addPile(); // (and there is room for more, so that it is the cap that holds the gathering back)
+    // (And there is room for more than all that is cut and not yet home, so that it is the cap that holds the gathering back.)
+    for (let i = 0; i < 12 && g.roomFor('logs') <= g.held('logs') - g.res.logs; i++) {
+      const spare = g.addPile();
+      if (!spare) break;
+      g.setPileKind([spare.id], 'logs');
+    }
     const held1 = g.held('logs');
     g.clock = 0;
     run(g, 40);
@@ -517,30 +622,14 @@ async function main(): Promise<void> {
     const after = g.enough('gravel') && g.enough('stone');
     g.setLimit('stone', null);
     check('the cap on stone holds back gravel too', !before && after, `stone held ${stoneNow}`);
-    if (cutters === 0) g.adjustRole('woodcutter', -1);
   }
 
   // ---- 5f. a mine: a drift into the hill ---------------------------------------------------------------
   g.clock = 0;
   {
     const w = g.world;
-    let x0 = -1, z0 = -1;
-    for (let z = 24; z < MAP - 24 && x0 < 0; z++) {
-      for (let x = 24; x < MAP - 36 && x0 < 0; x++) {
-        if (Math.abs(x + 6 - bx) < 20 && Math.abs(z - bz) < 16) continue; // well clear of the hold
-        let ok = true;
-        for (let i = -1; i <= 12 && ok; i++) {
-          const c = colOf(x + i, z);
-          if (t.h[c] < SEA + 5 || t.reach[c] !== 1 || w.colBlocked[c] || w.digMark[c]) ok = false;
-        }
-        if (ok) {
-          x0 = x;
-          z0 = z;
-        }
-      }
-    }
-    check('found ground for the mine test', x0 >= 0);
-    if (x0 >= 0) {
+    /** A drift of twelve cells along +x from here: a step down each cell until there is a roof over it, then level. */
+    const driftFrom = (x0: number, z0: number): { x: number; z: number; f: number }[] => {
       const path: { x: number; z: number; f: number }[] = [];
       let f = t.h[colOf(x0, z0)] - 1;
       let under = false;
@@ -550,6 +639,28 @@ async function main(): Promise<void> {
         path.push({ x, z: z0, f });
         if (!under && f + 1 <= t.h[colOf(x, z0)] - 3) under = true;
       }
+      return path;
+    };
+    let x0 = -1, z0 = -1;
+    for (let z = 24; z < MAP - 24 && x0 < 0; z++) {
+      for (let x = 24; x < MAP - 36 && x0 < 0; x++) {
+        if (Math.abs(x + 6 - bx) < 20 && Math.abs(z - bz) < 16) continue; // well clear of the hold
+        let ok = true;
+        for (let i = -1; i <= 12 && ok; i++) {
+          const c = colOf(x + i, z);
+          if (t.h[c] < SEA + 5 || t.reach[c] !== 1 || w.colBlocked[c] || w.digMark[c]) ok = false;
+        }
+        // Into the hill, not out of it: the far half of the drift has ground over it (the islands slope now).
+        if (ok && driftFrom(x, z).some((c, i) => i >= 6 && t.h[colOf(c.x, c.z)] < c.f + 3)) ok = false;
+        if (ok) {
+          x0 = x;
+          z0 = z;
+        }
+      }
+    }
+    check('found ground for the mine test', x0 >= 0);
+    if (x0 >= 0) {
+      const path = driftFrom(x0, z0);
       const end = path[path.length - 1];
       const roofed0 = t.h[colOf(end.x, end.z)];
       const marked = g.markMine(path);
@@ -617,11 +728,15 @@ async function main(): Promise<void> {
     const mend = put(BT.Mend, near(BT.Mend, bx + 5, bz + 5, (x, z) => w.inLight(x, z)));
     const hurt = g.units.filter((u) => u.alive && u.team === 0).slice(0, 2);
     for (const u of hurt) u.hp = u.maxHp * 0.3;
-    if (mend) g.orderMove(hurt.map((u) => u.id), idx(mend.x + 1, t.h[colOf(mend.x + 1, mend.z)], mend.z));
     g.clock = 0;
     const mendBumps = g.stats.bumps;
-    run(g, 40);
-    check('a mend ward heals the crew near it', !!mend && mend.on && hurt.every((u) => !u.alive || u.hp > u.maxHp * 0.8), `${hurt.map((u) => `${u.hp.toFixed(0)}/${u.maxHp}`).join(', ')}; tumbles meanwhile ${g.stats.bumps - mendBumps}`);
+    // (They may be a long walk away, at work on the far side of the island: the call is repeated until they have had their time by the ward.)
+    let mendSecs = 0;
+    for (; mendSecs < 120 && hurt.some((u) => u.alive && u.hp <= u.maxHp * 0.8); mendSecs += 10) {
+      if (mend) g.orderMove(hurt.filter((u) => u.alive).map((u) => u.id), idx(mend.x + 1, t.h[colOf(mend.x + 1, mend.z)], mend.z));
+      run(g, 10);
+    }
+    check('a mend ward heals the crew near it', !!mend && mend.on && hurt.every((u) => !u.alive || u.hp > u.maxHp * 0.8), `${hurt.map((u) => `${u.hp.toFixed(0)}/${u.maxHp}`).join(', ')} after ${mendSecs} s; tumbles meanwhile ${g.stats.bumps - mendBumps}`);
 
     // A spark ward throws bolts at raiders, and has to cool down after a burst.
     const spark = put(BT.Spark, near(BT.Spark, bx - 6, bz - 5, (x, z) => w.inLight(x, z)));
@@ -867,7 +982,8 @@ async function main(): Promise<void> {
     // Drowned lights: slower to kindle, they call wardens while they are worked on, and send part of every raid until they burn clean.
     const drowned = w.cairns.filter((c) => c.foe);
     console.log(`cairn lights: ${w.cairns.length}, of them drowned: ${drowned.length}`);
-    check('an island has cold lights and drowned lights', w.cairns.length === 10 && drowned.length >= 3 && drowned.length <= 5 && w.cairns.filter((c) => !c.foe && !c.lit).length >= 5, `${drowned.length} drowned of ${w.cairns.length}`);
+    // (One light on every island but the keeper's own: three large islands and five small ones. Two of the large ones' lights are drowned.)
+    check('an island has cold lights and drowned lights', w.cairns.length === 8 && drowned.length === 2 && w.cairns.filter((c) => !c.foe && !c.lit).length >= 5, `${drowned.length} drowned of ${w.cairns.length}`);
     const plan = (): number => {
       const inner = gn as unknown as { planRaid(): void; spawnQueue: unknown[] };
       inner.planRaid();
@@ -1015,28 +1131,53 @@ async function main(): Promise<void> {
     check('a hold where nothing comes ashore has no drowned lights and no guards', gp.peaceful && gp.enemies === 0 && gp.wardens === 0 && wp.cairns.length === wq.cairns.length && wp.cairns.every((c) => !c.foe),
       `${wp.cairns.length} cairn lights, ${wp.cairns.filter((c) => c.foe).length} drowned, ${gp.enemies} enemies`);
     run(gp, 20, day);
-    const idle0 = gp.charge;
+    // Souls. The lamp makes one new soul every morning, and one more for every cairn light that burns; one of
+    // the crew who dies is made again over two full days. They dance by the lamp until a click on the beacon calls them out.
+    const toDawn = (): void => {
+      const d0 = gp.day;
+      gp.clock = gp.dayLen + NIGHT_LEN - 0.5;
+      for (let i = 0; i < 100 && gp.day === d0; i++) run(gp, 0.1);
+    };
     const crew0 = gp.crew;
-    gp.kill(gp.units.find((u) => u.alive && u.team === 0)!);
-    const early = applyCommand(gp, { k: 'revive' });
-    check('one who dies waits by the lamp as a spirit, and only then does the beacon gather light', idle0 === 0 && gp.spirits === 1 && gp.crew === crew0 - 1 && early.n === 0 && gp.reviveBar() !== '',
-      `light before ${idle0}, spirits ${gp.spirits}, crew ${crew0} -> ${gp.crew}`);
-    run(gp, 60, day);
-    const slow = gp.charge;
-    wp.cairns[0].lit = true;
-    run(gp, 60, day);
-    const fast = gp.charge - slow;
-    check('the beacon gathers light, and faster for every cairn light that burns', Math.abs(slow - 60 / REVIVE.time) < 0.01 && Math.abs(fast - (60 * (1 + REVIVE.perCairn)) / REVIVE.time) < 0.01,
-      `${(slow * 100).toFixed(1)}% in a minute alone, ${(fast * 100).toFixed(1)}% in the next with one cairn lit`);
-    for (let i = 0; i < 300 && gp.charge < 1; i++) run(gp, 1, day);
+    const none = applyCommand(gp, { k: 'revive' });
+    check('on the first day no soul dances by the lamp yet, and a click on the beacon calls nobody', gp.souls === 0 && gp.making.length === 0 && none.n === 0 && gp.soulBar() !== '', `souls ${gp.souls}, called ${none.n}`);
+    toDawn();
+    const first = gp.souls;
     const ids = new Set(gp.units.map((u) => u.id));
-    const ready = gp.charge === 1 && gp.reviveBar() === '';
-    const back = applyCommand(gp, { k: 'revive' });
+    const out = applyCommand(gp, { k: 'revive' });
     const came = gp.units.find((u) => !ids.has(u.id));
-    check('at full light one of the fallen is called back, and the light starts over', ready && back.n === 1 && gp.spirits === 0 && gp.crew === crew0 && gp.charge === 0 && !!came && came.role === 'builder' && !came.armed && gp.stats.revived === 1,
-      `ready ${ready}, called back ${back.n}, crew ${gp.crew}/${crew0}, light ${gp.charge}`);
-    run(gp, 20, day);
-    check('with nobody waiting, the light does not gather', gp.charge === 0 && applyCommand(gp, { k: 'revive' }).n === 0);
+    run(gp, 1, day);
+    check('every morning the lamp has made one new soul, and a click on the beacon calls it out to work', first === SOULS.perDawn && out.n === 1 && gp.souls === 0 && gp.crew === crew0 + 1 && !!came && came.role === 'builder' && !came.armed && came.carryN === 0 && gp.stats.revived === 1,
+      `${first} at dawn, called ${out.n}, crew ${crew0} -> ${gp.crew}`);
+    // One of the crew dies on day 2: made again over days 3 and 4, and there on the morning of day 5.
+    const died = gp.day;
+    gp.kill(gp.units.find((u) => u.alive && u.team === 0)!);
+    run(gp, 1, day);
+    const waiting = gp.making.length;
+    const mornings: number[] = [];
+    for (let i = 0; i < SOULS.days + 1; i++) {
+      toDawn();
+      mornings.push(gp.souls);
+      applyCommand(gp, { k: 'revive' });
+      run(gp, 1, day);
+    }
+    check('one who dies is made again over two full days, and is ready on the morning after them', waiting === 1 && gp.day === died + SOULS.days + 1 && mornings.join() === [1, 1, 2].join() && gp.making.length === 0 && gp.crew === crew0 + 1 + SOULS.days + 1,
+      `died on day ${died}; souls on the mornings after: ${mornings.join(', ')}; crew ${gp.crew}`);
+    // A cairn light that burns for the hold: one more soul every morning.
+    wp.cairns[0].lit = true;
+    toDawn();
+    const withCairn = gp.souls;
+    wp.cairns[0].lit = false;
+    // Souls wait by the lamp for as long as they are left to, and the rock feeds no more than MAX_WORKERS hands.
+    toDawn();
+    const kept = gp.souls;
+    for (let i = 0; i < MAX_WORKERS + 4; i++) toDawn();
+    const most = gp.crew + gp.souls + gp.making.length;
+    const all = applyCommand(gp, { k: 'revive' }).n;
+    run(gp, 1, day);
+    check('a cairn light that burns makes one more soul every morning; souls wait to be called, and the rock feeds no more than its number of hands',
+      withCairn === SOULS.perDawn + SOULS.perCairn && kept === withCairn + SOULS.perDawn && most === MAX_WORKERS && all === MAX_WORKERS - (crew0 + 1 + SOULS.days + 1) && gp.crew === MAX_WORKERS && gp.souls === 0 && gp.soulBar() !== '',
+      `${withCairn} with a cairn lit, ${kept} a morning later, ${most} in all at most; called ${all}, crew ${gp.crew}`);
     check('the new orders are checked like any other', saneCommand({ k: 'revive' }) && saneCommand({ k: 'want', node: 3, on: true }) && saneCommand({ k: 'fetch', piece: 2, on: false })
       && !saneCommand({ k: 'want', node: 0, on: true }) && !saneCommand({ k: 'want', node: 3 }) && !saneCommand({ k: 'fetch', piece: 'a', on: true }));
 
@@ -1087,8 +1228,12 @@ async function main(): Promise<void> {
     check('an order is withdrawn as easily as it is given', t3.alive && t3.wanted === 0 && !wo.wantedNodes.has(t3.id) && !go.units.some((u) => u.alive && u.task?.t === 'gather' && u.task.node === t3.id));
     // A fallen piece that is pointed at is fetched before a nearer one.
     for (let i = 0; i < 200 && go.phys.debris.some((d) => d.keep && !d.dead); i++) run(go, 1, noon);
-    const hands = go.units.filter((u) => u.alive && u.team === 0).slice(0, 2);
-    for (const u of hands) go.setRole(u, 'builder');
+    // (Room for two more logs, whatever the felling before this left on the stacks.)
+    for (let i = 0; i < 2; i++) {
+      const stack = go.addPile();
+      if (stack) go.setPileKind([stack.id], 'logs');
+    }
+    const logRoom = go.roomFor('logs');
     const spot = (dx: number): number => go.nav.nearestStandable(hb.x + dx, hb.y, hb.z + 6, 6);
     const nearAt = spot(3), farAt = spot(15);
     const lay = (cell: number, sd: number) => go.phys.spawnLog(cellX(cell) + 0.5, cellY(cell) + 0.4, cellZ(cell) + 0.5, 0, 0, 0, false, sd);
@@ -1110,7 +1255,7 @@ async function main(): Promise<void> {
       if (tNear < 0 && (nearLog.claim || nearLog.dead)) tNear = tick;
     }
     check('a fallen piece the keeper points at is fetched before a nearer one', nearAt >= 0 && farAt >= 0 && settled && order.n === 1 && tFar >= 0 && (tNear < 0 || tFar <= tNear),
-      `both lying still ${settled}; the far one taken at tick ${tFar}, the near one at ${tNear}`);
+      `both lying still ${settled}; room for ${logRoom} logs; the far one taken at tick ${tFar}, the near one at ${tNear}`);
 
     // No seventh night to hold out for, and no defeat while the beacon stands.
     gp.day = FINAL_NIGHT;
@@ -1120,12 +1265,12 @@ async function main(): Promise<void> {
     check('there is no seventh night to hold out for: the building goes on', gp.day === FINAL_NIGHT + 1 && gp.state === 'playing' && ashore === 0 && gp.crew <= MAX_WORKERS, `day ${gp.day}, state ${gp.state}, ${ashore} ashore`);
     for (const u of gp.units) if (u.alive && u.team === 0) gp.kill(u);
     run(gp, 3);
-    check('with nobody left alive the hold is not lost while the beacon stands', gp.crew === 0 && gp.spirits > 0 && gp.state === 'playing', `crew ${gp.crew}, spirits ${gp.spirits}, state ${gp.state}`);
+    check('with nobody left alive the hold is not lost while the beacon stands', gp.crew === 0 && gp.making.length > 0 && gp.state === 'playing', `crew ${gp.crew}, being made again ${gp.making.length}, state ${gp.state}`);
   }
 
   // ---- 5m. weapon racks, weapons taken and hung back, weapons made up to their cap, lamps four to a stack ----
   {
-    const ga = new Game(seed); // (as a new game is: with the caps it starts with)
+    const ga = camp(new Game(seed)); // (with the caps a new game starts with)
     const wa = ga.world;
     const keepDay = (): void => {
       if (ga.clock > 150) ga.clock = 40;
@@ -1133,9 +1278,9 @@ async function main(): Promise<void> {
     const stores = (): { id: number; type: BT; store: ResKind | null; stock: number }[] => [...wa.depots].map((id) => wa.blocks[id]!);
     const racks = stores().filter((b) => b.type === BT.Rack);
     const onRacks = (kind: ResKind): number => stores().reduce((n, b) => n + (b.type === BT.Rack && b.store === kind ? b.stock : 0), 0);
-    check('the hold begins with its weapons hanging on racks, four to a rack at most',
-      racks.length === START_RACKS.length && START_RACKS.every(([k, n]) => onRacks(k) === n && ga.res[k] === n) && PILE_CAPS.blade === 4 && PILE_CAPS.bow === 4 && racks.every((b) => b.stock <= 4),
-      `${racks.length} racks: ${START_RACKS.map(([k]) => `${onRacks(k)} ${k}`).join(', ')}`);
+    check('weapons hang on weapon racks, four to a rack at most',
+      racks.length === CAMP_RACKS.length && CAMP_RACKS.every(([k, n]) => onRacks(k) === n && ga.res[k] === n) && PILE_CAPS.blade === 4 && PILE_CAPS.bow === 4 && racks.every((b) => b.stock <= 4),
+      `${racks.length} racks: ${CAMP_RACKS.map(([k]) => `${onRacks(k)} ${k}`).join(', ')}`);
     const pile = stores().find((b) => b.type === BT.Depot && b.stock === 0)!;
     const wrongRack = applyCommand(ga, { k: 'pile', ids: [racks[0].id], kind: 'wood' });
     const wrongPile = applyCommand(ga, { k: 'pile', ids: [pile.id], kind: 'blade' });
@@ -1226,21 +1371,31 @@ async function main(): Promise<void> {
     const called = hands().filter((u) => u.task !== null && u.task.t === 'goto' && u.task.shelter && (u.path === null || u.path[u.path.length - 1] === u.task.cell)).length;
     check('the bell is obeyed on the very next tick: every errand is dropped, and no walk goes on past the step under way',
       dest >= 0 && walkers.length >= 6 && called === hands().length, `${walkers.length} well on their way; ${called} of ${hands().length} bound for the beacon a tick after it rang`);
-    run(gb, 1);
-    const on1 = walkers.filter((u) => !u.rag).map((u) => out(u) - at0.get(u.id)!);
-    run(gb, 2.5);
-    const on2 = walkers.filter((u) => !u.rag).map((u) => out(u) - at0.get(u.id)!);
+    // (When eight in a file all turn on the spot, two of them may run into each other and go down - and roll
+    // where the slope takes them. That is a rule of its own, with its own checks: they are left out here.)
+    const fell = new Set<number>();
+    const tumbles = (): void => {
+      for (const u of gb.units) if (u.alive && u.team === 0 && (u.rag || u.spare > 0)) fell.add(u.id);
+    };
+    run(gb, 1, tumbles);
+    const on1 = walkers.filter((u) => !fell.has(u.id)).map((u) => out(u) - at0.get(u.id)!);
+    run(gb, 2.5, tumbles);
+    const on2 = walkers.filter((u) => !fell.has(u.id)).map((u) => out(u) - at0.get(u.id)!);
     check('nobody walks on towards the old errand: all are on their way back within a second',
-      on1.length >= 6 && Math.max(...on1) <= 1.5 && Math.max(...on2) <= -1.5,
-      `after 1 s at most ${Math.max(...on1).toFixed(1)} cells further out; after 3.5 s all at least ${(-Math.max(...on2)).toFixed(1)} cells nearer`);
+      on1.length >= 5 && on2.length >= 5 && Math.max(...on1) <= 1.5 && Math.max(...on2) <= -1.5,
+      `after 1 s at most ${Math.max(...on1).toFixed(1)} cells further out; after 3.5 s all at least ${(-Math.max(...on2)).toFixed(1)} cells nearer (${fell.size} knocked over on the way)`);
     // The all-clear, while they are still far from home.
-    const stillOut = hands().filter((u) => u.task !== null && u.task.t === 'goto' && u.task.shelter && u.cell !== u.task.cell && out(u) > 4).length;
+    const steady = hands().filter((u) => !fell.has(u.id));
+    const stillOut = steady.filter((u) => u.task !== null && u.task.t === 'goto' && u.task.shelter && u.cell !== u.task.cell && out(u) > 4).length;
     applyCommand(gb, { k: 'bell' });
     gb.update(TICK);
     gb.world.events.length = 0;
-    const freed = hands().filter((u) => !(u.task !== null && u.task.t === 'goto' && u.task.shelter) && (u.task !== null || u.path === null)).length;
-    check('the all-clear is as quick: nobody walks on to the beacon first', stillOut >= 6 && freed === hands().length && !gb.sheltering,
-      `${stillOut} still on their way in; ${freed} of ${hands().length} free of the call a tick later`);
+    const freed = steady.filter((u) => !(u.task !== null && u.task.t === 'goto' && u.task.shelter) && (u.task !== null || u.path === null)).length;
+    // Whoever was knocked over is let go too, the moment they are back on their feet.
+    run(gb, 3.5);
+    const late = hands().filter((u) => fell.has(u.id) && u.task !== null && u.task.t === 'goto' && u.task.shelter).length;
+    check('the all-clear is as quick: nobody walks on to the beacon first', stillOut >= 5 && freed === steady.length && late === 0 && !gb.sheltering,
+      `${stillOut} still on their way in; ${freed} of ${steady.length} free of the call a tick later; ${late} of the ${fell.size} knocked over still called in after 3.5 s`);
   }
 
   // ---- 5i. commands, and two machines playing the same hold ------------------------------------------
@@ -1253,15 +1408,19 @@ async function main(): Promise<void> {
     const crewIds = a.units.filter((u) => u.alive && u.team === 0).slice(0, 2).map((u) => u.id);
     const hereY = a.terrain.h[colOf(ax + 4, az - 9)]; // (all of it clear of the yard of stockpiles round the beacon)
     const script: [number, Command][] = [
+      [5, { k: 'plan', cells: pileCells(a, 6, 9) }],
+      [12, { k: 'area', x0: ax - 40, z0: az - 40, x1: ax + 40, z1: az + 40, res: bit('logs', 'gravel', 'flax'), max: 5 }],
       [30, { k: 'plan', cells }],
-      [90, { k: 'role', role: 'quarrier', delta: 1 }],
+      [90, { k: 'job', job: 'build', max: 3 }],
       [180, { k: 'dig', cols: [{ x: ax + 12, z: az + 3 }, { x: ax + 13, z: az + 3 }], depth: 2 }],
       [240, { k: 'move', ids: crewIds, cell: idx(ax + 4, hereY, az - 9) }],
       [300, { k: 'plan', cells: [{ x: ax + 12, y: a.terrain.h[colOf(ax + 12, az + 6)], z: az + 6, type: BT.Depot, want: 'stone' }] }],
       [420, { k: 'opt', shelter: false }],
       [600, { k: 'bell' }],
       [900, { k: 'bell' }],
-      [1200, { k: 'role', role: 'woodcutter', delta: 1 }],
+      [1200, { k: 'areaSet', id: AREA0, res: bit('logs', 'gravel'), max: 3 }],
+      [1500, { k: 'role', role: 'archer', delta: 1 }],
+      [1800, { k: 'job', job: 'craft', max: 1 }],
     ];
     const ticks = 60 * 45;
     const drive = (game: Game, viaText: boolean, upTo: number, twist = false): void => {
@@ -1373,10 +1532,9 @@ async function main(): Promise<void> {
 
     // A tree: three strokes, three logs, each carried home by itself.
     gr.grant('wood', 120);
-    gr.grant('stone', 120); // nobody lends a hand at the trees
-    for (const u of crew()) gr.setRole(u, 'forager');
-    const cutter = crew()[0];
-    gr.setRole(cutter, 'woodcutter');
+    gr.grant('stone', 120);
+    // One hand at the trees and nobody else: the whole island marked for logs, with one hand allowed there.
+    const felling = gatherOnly(gr, ['logs'], 1, 1, MAP - 2, MAP - 2, 1);
     // Somewhere for the logs to go: stacks set aside for them, four logs to a stack.
     for (let i = 0; i < 8; i++) {
       const stack = gr.addPile();
@@ -1403,11 +1561,11 @@ async function main(): Promise<void> {
       check('a tree takes three strokes of the axe and comes down as three logs', fellAt > 0 && strokes === TREE.chops && atFall === TREE.logs, `${strokes} strokes, ${atFall} logs`);
       check('every log is a load of its own, and all of them are accounted for', felled >= 1 && home >= 3 && home + logsLying() + carried === felled * TREE.logs, `${felled} trees: ${home} logs home, ${logsLying()} lying, ${carried} in hand`);
     }
-    gr.setRole(cutter, 'forager');
+    gr.removeArea(felling);
 
     // A log that comes at a tree brings it down; a slow one does not; one that comes at a person knocks them over.
     {
-      const lone = (skip: Set<number>): NonNullable<ReturnType<typeof w.nodeAtCol>> => {
+      const lone = (skip: Set<number>, clear = 5): NonNullable<ReturnType<typeof w.nodeAtCol>> => {
         for (const n of w.nodes) {
           if (!n || !n.alive || n.kind !== 'tree' || skip.has(n.id) || tr.reach[colOf(n.x, n.z)] !== 1) continue;
           const H = tr.h[colOf(n.x, n.z)];
@@ -1418,17 +1576,26 @@ async function main(): Promise<void> {
           }
           // No other tree where the log flies in, or beside this one.
           for (let i = 0; i <= 3 && ok; i++) for (const j of [-1, 1]) if (w.nodeAtCol(n.x - i, n.z + j)?.kind === 'tree') ok = false;
+          // Nor any within reach of its trunk when it goes over: the woods stand close, and a falling trunk brings its neighbours down with it.
+          for (let dz = -clear; dz <= clear && ok; dz++) for (let dx = -clear; dx <= clear && ok; dx++) {
+            if (!dx && !dz) continue;
+            const o = w.nodeAtCol(n.x + dx, n.z + dz);
+            if (o && o.alive && o.kind === 'tree') ok = false;
+          }
           if (ok) return n;
         }
+        if (clear > 0) return lone(skip, clear - 1);
         throw new Error('no tree standing by itself');
       };
+      // (The trunks the woodcutters brought down a moment ago are given time to come to rest first.)
+      run(gr, 5);
       const seen = new Set<number>();
       const slowAt = lone(seen);
       seen.add(slowAt.id);
       const f0 = gr.stats.felled;
       gr.phys.spawnLog(slowAt.x - 1.2, slowAt.y + 0.5, slowAt.z + 0.5, 1.3, 0, 0, false, 0.31).power = 1;
       run(gr, 1.5);
-      const stood = slowAt.alive && gr.stats.felled === f0;
+      const stood = slowAt.alive;
       const fastAt = lone(seen);
       // (Counted by the tree: elsewhere on the island the crew set logs down too.)
       const known = new Set(gr.phys.debris.map((d) => d.id));
@@ -1438,7 +1605,8 @@ async function main(): Promise<void> {
       gr.phys.spawnLog(fastAt.x - 2.3, fastAt.y + 1.4, fastAt.z + 0.5, 6, 1, 0, false, 0.57).power = 1;
       run(gr, 1.0);
       const byFast = newBy(fastAt);
-      const down1 = !fastAt.alive && gr.stats.felled === f0 + 1 && byFast === 1 + TREE.logs;
+      // (Its own three logs lie by it - and three more for every neighbour its trunk took along.)
+      const down1 = !fastAt.alive && gr.stats.felled > f0 && byFast >= 1 + TREE.logs && (byFast - 1) % TREE.logs === 0;
       // A log that is not part of a falling trunk - one that rolls off a heap, say - brings nothing down, however fast.
       seen.add(fastAt.id);
       const spentAt = lone(seen);
@@ -1504,7 +1672,6 @@ async function main(): Promise<void> {
         if (stack) gr.setPileKind([stack.id], 'stone');
       }
       const stone0 = gr.res.stone;
-      gr.setRole(crew().find((u) => u.role === 'forager')!, 'builder');
       gr.clock = 0;
       let time = 0, goneAt = -1;
       run(gr, 120, () => {
@@ -1716,7 +1883,6 @@ async function main(): Promise<void> {
 
     // A mine: a drift down from the surface to below the tide line, and a gallery at its foot.
     {
-      for (const u of crew()) gr.setRole(u, 'miner');
       let x0 = -1, z0 = -1;
       const floor = SEA - 2;
       for (let r = 9; r < 30 && x0 < 0; r++) {
@@ -1801,6 +1967,8 @@ async function main(): Promise<void> {
         two.forEach((u, i) => {
           u.role = 'builder';
           u.armed = false;
+          // (What one of them had in hand is set down where it stood: nothing is lost from the count.)
+          if (u.carry && u.carryN > 0) gr.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
           u.carry = null;
           u.carryN = 0;
           u.kit = BT.None;
@@ -1855,19 +2023,14 @@ async function main(): Promise<void> {
           const [x, y, z] = level(3, 6, deep(3));
           const amount = 6;
           const rock = w.addNode('rock', x + 1, z + 1, amount)!;
-          // Nobody is to carry any of it off before it has been counted.
-          for (const u of crew()) if (u.role === 'quarrier' || u.role === 'builder' || u.role === 'crafter') u.role = 'forager';
+          // Nobody is to carry any of it off before it has been counted: no hands for carrying, only the two at the digging.
+          gr.setJobMax('build', 0);
           diggers(x - 1, y, z + 1);
           const before = rockWorth();
           applyCommand(gr, { k: 'dig', cols: [{ x: x + 1, z: z + 1 }], depth: 1 });
           let landed = -1, fall = 0;
-          const two = crew().filter((u) => u.role === 'builder');
           for (let k = 0; k < 16 && landed < 0; k++) watch(5, (e) => {
-            if (e.t === 'rockFall') {
-              fall++;
-              // The diggers stand back: this is about the rock, not about who fetches it.
-              for (const u of two) u.role = 'forager';
-            }
+            if (e.t === 'rockFall') fall++;
             if (e.t === 'rockLand') landed = e.n ?? 0;
           });
           watch(3, () => {});
@@ -1886,7 +2049,7 @@ async function main(): Promise<void> {
         // (Gravel left lying by the checks before this one is cleared away, and there is room for all of it.)
         for (const p of [...w.loose.values()]) if (p.kind === 'gravel') w.takeLoose(p, p.n);
         for (let i = 0; i < 14; i++) gr.addPile();
-        crew().slice(0, 4).forEach((u) => { u.role = 'quarrier'; u.task = null; });
+        gr.setJobMax('build', MAX_WORKERS); // those who carry are back
         let baskets = 0;
         for (let i = 0; i < 70 && rocks() > 0; i++) watch(5, (e) => { if (e.t === 'pickup' && e.kind === 'gravel') baskets++; });
         // (All of it, unless the stockpiles are full before that: what is left then lies there until there is room.)
@@ -1898,7 +2061,6 @@ async function main(): Promise<void> {
       {
         const [x, y, z] = level(3, 6, deep(3));
         const flax = w.addNode('flax', x + 1, z + 1, 5)!;
-        for (const u of crew()) if (u.role === 'forager') u.role = 'woodcutter';
         const held0 = gr.held('flax');
         diggers(x - 1, y, z + 1);
         applyCommand(gr, { k: 'dig', cols: [{ x: x + 1, z: z + 1 }], depth: 1 });
@@ -1966,7 +2128,8 @@ async function main(): Promise<void> {
         for (let i = 0; i < 40 && cols.some((c) => tr.h[colOf(c.x, c.z)] !== y); i++) watch(5, () => {});
         const flat = cols.filter((c) => tr.h[colOf(c.x, c.z)] === y).length;
         check('levelling digs the high ground down and fills the low ground up', rough === 4 && res.n === 4 && marks === 2 && earth === 3 && flat === 25,
-          `${rough} columns off level, ${res.n} took an order (${marks} to dig, ${earth} loads of earth); level in the end: ${flat}/25`);
+          `${rough} columns off level, ${res.n} took an order (${marks} to dig, ${earth} loads of earth); level in the end: ${flat}/25` +
+            cols.filter((c) => tr.h[colOf(c.x, c.z)] !== y).map((c) => ` [${c.x - x},${c.z - z}: ${tr.h[colOf(c.x, c.z)] - y > 0 ? '+' : ''}${tr.h[colOf(c.x, c.z)] - y}, mark ${w.digMark[colOf(c.x, c.z)]}, step ${w.digStep[colOf(c.x, c.z)]}, earth laid out ${[...w.blueprints].filter((id) => w.blocks[id]!.x === c.x && w.blocks[id]!.z === c.z).length}]`).join(''));
         const sane = saneCommand({ k: 'level', cols, y }) && !saneCommand({ k: 'level', cols, y: 0.5 } as unknown as Command) && !saneCommand({ k: 'level', cols: [], y } as unknown as Command);
         check('a levelling order is checked like any other', sane);
       }
@@ -1979,6 +2142,337 @@ async function main(): Promise<void> {
   g.grant('wood', 60);
   g.grant('rope', 10);
   check('the ballista looses slower still', Math.abs(BALLISTA.cd - 14.4) < 1e-9, `every ${BALLISTA.cd} s`);
+  // ---- 14. the beginning of a hold: sawhorse, trees, stockpiles ------------------------------------------
+  {
+    const go = new Game(seed);
+    const wo = go.world, to = go.terrain, bo = wo.beacon;
+    const used = new Set<number>();
+    for (let x = bo.x; x < bo.x + BEACON.size; x++) for (let z = bo.z + 4; z < bo.z + 8; z++) used.add(colOf(x, z));
+    /** Level, free ground for a piece, in rings round the beacon, a cell clear of whatever was found before. */
+    const spot = (type: BT, rMin: number, rMax: number): PlanCell | null => {
+      const [ex, , ez] = extent(type, 0);
+      for (let r = rMin; r <= rMax; r++) for (let dz = -r; dz <= r + 3; dz++) for (let dx = -r; dx <= r + 3; dx++) {
+        if (dx !== -r && dx !== r + 3 && dz !== -r && dz !== r + 3) continue;
+        const x = bo.x + dx, z = bo.z + dz, y = to.h[colOf(x, z)];
+        let free = true;
+        for (let j = 0; j < ez && free; j++) for (let i = 0; i < ex && free; i++) if (used.has(colOf(x + i, z + j)) || to.h[colOf(x + i, z + j)] !== y || wo.nodeAtCol(x + i, z + j)) free = false;
+        if (!free || !wo.canPlace(type, x, y, z, 0)) continue;
+        for (let j = -1; j <= ez; j++) for (let i = -1; i <= ex; i++) used.add(colOf(x + i, z + j));
+        return { x, y, z, type, dir: 0 };
+      }
+      return null;
+    };
+    const sawStands = (): boolean => [...wo.workshops].some((id) => wo.blocks[id]!.built && wo.blocks[id]!.type === BT.Sawhorse);
+    const piles = (): number => [...wo.depots].filter((id) => wo.blocks[id]!.built && wo.blocks[id]!.type === BT.Depot).length;
+    // What is watched all the way through: how many hands are at one tree, and what is brought in besides timber.
+    let mostAtTree = 0;
+    let otherBefore = 0;
+    const watch = (): void => {
+      const at = new Map<number, number>();
+      for (const u of go.units) {
+        if (!u.alive || u.team !== 0) continue;
+        if (u.task && u.task.t === 'gather') {
+          const n = wo.nodes[u.task.node];
+          if (n && n.kind === 'tree') {
+            const k = (at.get(n.id) ?? 0) + 1;
+            at.set(n.id, k);
+            if (k > mostAtTree) mostAtTree = k;
+          } else if (piles() === 0) otherBefore++;
+        }
+        if (piles() === 0 && u.carry && u.carry !== 'logs' && u.carry !== 'wood') otherBefore++;
+      }
+    };
+    const hints: string[] = [go.openingHint()];
+    const laid = applyCommand(go, { k: 'plan', cells: [spot(BT.Sawhorse, 2, 5)!] });
+    hints.push(go.openingHint());
+    applyCommand(go, { k: 'area', x0: bo.x - 40, z0: bo.z - 40, x1: bo.x + 43, z1: bo.z + 43, res: GATHER_ALL, max: MAX_WORKERS });
+    hints.push(go.openingHint());
+    let sawAt = -1;
+    for (let i = 0; i < 200 / TICK && sawAt < 0; i++) {
+      run(go, TICK);
+      if (i % 5 === 0) watch();
+      if (sawStands()) sawAt = go.time;
+    }
+    const emptyThen = Object.values(go.res).every((n) => n === 0);
+    hints.push(go.openingHint());
+    const yard: PlanCell[] = [];
+    for (let i = 0; i < 8; i++) {
+      const c = spot(BT.Depot, 6, 22);
+      if (c) yard.push(c);
+    }
+    const laidYard = applyCommand(go, { k: 'plan', cells: yard });
+    hints.push(go.openingHint());
+    let pileAt = -1;
+    for (let i = 0; i < 200 / TICK && pileAt < 0; i++) {
+      run(go, TICK);
+      if (i % 5 === 0) watch();
+      if (piles() > 0) pileAt = go.time;
+    }
+    hints.push(go.openingHint());
+    const beforePile = otherBefore;
+    run(go, 240, watch);
+    const r = go.res;
+    console.log(`opening: sawhorse stands at ${sawAt.toFixed(0)} s, first stockpile at ${pileAt.toFixed(0)} s, ${piles()}/${yard.length} stockpiles at ${go.time.toFixed(0)} s; hints ${hints.map((h) => h || '-').join(' > ')}; ` +
+      `stores then: logs ${r.logs}, planks ${r.wood}, gravel ${r.gravel}, stone ${r.stone}, flax ${r.flax}, ore ${r.ore}, brimstone ${r.brim}; most hands at one tree ${mostAtTree}`);
+    check('a log gives two planks, and a stockpile costs two planks', RECIPES[BT.Sawhorse]![0].n === 2 && BLOCKS[BT.Depot].cost.wood === 2 && Object.keys(BLOCKS[BT.Depot].cost).length === 1 && BLOCKS[BT.Sawhorse].cost.logs === 1);
+    check('the crew says what a new hold needs next: a sawhorse, trees to fell, then a stockpile',
+      hints.join() === ['sawhorse', 'trees', 'felling', 'stockpile', 'planks', ''].join() && go.begun, hints.map((h) => h || '-').join(' > '));
+    check('the sawhorse is built first, from a log that lies where its tree fell', laid.n === 1 && sawAt > 0 && sawAt < 150 && emptyThen, `stands at ${sawAt.toFixed(0)} s, stores empty then: ${emptyThen}`);
+    check('the first stockpile is built of planks sawn at the sawhorse and carried over from it', laidYard.n === yard.length && yard.length >= 6 && pileAt > sawAt && pileAt - sawAt < 150, `stands at ${pileAt.toFixed(0)} s`);
+    check('until a stockpile stands nothing is gathered but timber', beforePile === 0, `${beforePile} sightings of something else gathered or carried`);
+    check('with stockpiles standing the rest is gathered too', piles() >= 6 && r.gravel + r.stone + r.flax + r.ore + r.brim > 0, `${piles()} stockpiles; gravel ${r.gravel}, stone ${r.stone}, flax ${r.flax}, ore ${r.ore}, brimstone ${r.brim}`);
+    check('no two hands go for the same tree', mostAtTree === 1, `at most ${mostAtTree} at one tree`);
+  }
+
+  // ---- 15. digging goes down a layer at a time ------------------------------------------------------------
+  {
+    const gd = camp(uncapped(new Game(seed)));
+    const wd = gd.world, td = gd.terrain, bd = wd.beacon;
+    const N = 6, DEEP = 4;
+    let at: { x: number; z: number } | null = null;
+    for (let r = 12; r < 44 && !at; r++) {
+      for (let dz = -r; dz <= r && !at; dz++) for (let dx = -r; dx <= r && !at; dx++) {
+        if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+        const x0 = bd.x + dx, z0 = bd.z + dz;
+        if (x0 < 3 || z0 < 3 || x0 + N > MAP - 3 || z0 + N > MAP - 3) continue;
+        const h0 = td.h[colOf(x0, z0)];
+        if (h0 - DEEP < SEA) continue;
+        let ok = true;
+        for (let j = -1; j <= N && ok; j++) for (let i = -1; i <= N && ok; i++) {
+          const c = colOf(x0 + i, z0 + j);
+          const rim = i < 0 || j < 0 || i >= N || j >= N;
+          // The pit itself on one level; round it, ground to walk on that is no more than a step off.
+          if ((rim ? Math.abs(td.h[c] - h0) > 1 : td.h[c] !== h0) || td.reach[c] !== 1 || td.massif[c] || wd.nodeAtCol(x0 + i, z0 + j) || wd.blockAt(x0 + i, td.h[c], z0 + j) || wd.digMark[c]) ok = false;
+        }
+        if (ok) at = { x: x0, z: z0 };
+      }
+    }
+    check('found level ground for a wide pit', at !== null);
+    if (at) {
+      const cols: { x: number; z: number }[] = [];
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) cols.push({ x: at.x + i, z: at.z + j });
+      const h0 = td.h[colOf(at.x, at.z)];
+      const res = applyCommand(gd, { k: 'dig', cols, depth: DEEP, max: 8 });
+      gd.clock = 0;
+      const wayHome = (u: Unit): boolean => gd.nav.findPath(u.cell, gd.nav.beaconCells(2, false), 20000, bd.x + 1, bd.z + 1) !== null;
+      let widest = 0, mostOnCube = 0, stranded = 0, n = 0;
+      const look = (): void => {
+        gd.clock = 0; // (a day's work: the night is kept away)
+        if (++n % 3 !== 0) return;
+        // The working layer: the highest column still to be dug that is not left standing as a step.
+        let top = 0, low = 99;
+        for (const c of cols) {
+          const col = colOf(c.x, c.z);
+          if (td.h[col] < low) low = td.h[col];
+          if (wd.digMark[col] && !wd.digStep[col] && td.h[col] > top) top = td.h[col];
+        }
+        if (top && top - low > widest) widest = top - low;
+        const on = new Map<number, number>();
+        for (const u of gd.units) {
+          if (!u.alive || u.team !== 0 || !u.task || u.task.t !== 'dig') continue;
+          const k = (on.get(u.task.col) ?? 0) + 1;
+          on.set(u.task.col, k);
+          if (k > mostOnCube) mostOnCube = k;
+        }
+        if (n % 360 === 0) for (const u of gd.units) if (u.alive && u.team === 0 && !u.seg && !u.rag && !u.inside && !wayHome(u)) stranded++;
+      };
+      let spent = 0;
+      const left = (): number => cols.reduce((a, c) => a + (wd.digMark[colOf(c.x, c.z)] && !wd.digStep[colOf(c.x, c.z)] ? 1 : 0), 0);
+      while (spent < 900 && left() > 0) {
+        run(gd, 15, look);
+        spent += 15;
+      }
+      let dug = 0, deepest = 0, steps = 0;
+      for (const c of cols) {
+        const col = colOf(c.x, c.z);
+        const d = h0 - td.h[col];
+        dug += d;
+        if (d > deepest) deepest = d;
+        if (wd.digStep[col]) steps++;
+      }
+      console.log(`wide pit: ${res.n} columns marked ${DEEP} deep, ${dug} cubes out in ${spent} s, deepest ${deepest}, ${steps} columns left as steps, widest gap between the working layer and the floor ${widest}, most hands on one cube ${mostOnCube}`);
+      check('a wide pit is dug', res.n === N * N && dug >= N * N * DEEP * 0.75 && deepest === DEEP, `${dug} of ${N * N * DEEP} cubes, deepest ${deepest}`);
+      check(`it goes down a layer at a time: the floor is never more than ${DIG_SPREAD} below the layer being worked`, widest <= DIG_SPREAD && widest > 0, `widest gap ${widest}`);
+      check('one hand to a cube', mostOnCube === 1, `at most ${mostOnCube}`);
+      check('steps are left standing for the way out, and nobody is cut off', steps > 0 && steps <= N * 2 && stranded === 0, `${steps} steps, ${stranded} sightings of a digger with no way home`);
+    }
+  }
+
+  // ---- 16. the sandbox: nothing costs, nothing comes ashore ------------------------------------------------
+  {
+    const gs = new Game(seed, { sandbox: true });
+    const ws = gs.world, ts = gs.terrain, bs = ws.beacon;
+    const used = new Set<number>();
+    for (let x = bs.x; x < bs.x + BEACON.size; x++) for (let z = bs.z + 4; z < bs.z + 8; z++) used.add(colOf(x, z));
+    const spot = (type: BT, rMin: number, rMax: number): PlanCell | null => {
+      const [ex, , ez] = extent(type, 0);
+      for (let r = rMin; r <= rMax; r++) for (let dz = -r; dz <= r + 3; dz++) for (let dx = -r; dx <= r + 3; dx++) {
+        if (dx !== -r && dx !== r + 3 && dz !== -r && dz !== r + 3) continue;
+        const x = bs.x + dx, z = bs.z + dz, y = ts.h[colOf(x, z)];
+        let free = true;
+        for (let j = -1; j <= ez && free; j++) for (let i = -1; i <= ex && free; i++) if (used.has(colOf(x + i, z + j)) || ts.h[colOf(x + i, z + j)] !== y || ws.nodeAtCol(x + i, z + j)) free = false;
+        if (!free || !ws.canPlace(type, x, y, z, 0)) continue;
+        for (let j = -1; j <= ez; j++) for (let i = -1; i <= ex; i++) used.add(colOf(x + i, z + j));
+        return { x, y, z, type, dir: 0 };
+      }
+      return null;
+    };
+    // One of every piece that can stand on open ground by itself, laid out with nothing in the stores.
+    const cells: PlanCell[] = [];
+    const skipped: string[] = [];
+    for (const type of BUILD_ORDER) {
+      if (type === BT.Kindler) continue; // (that one is only taken by a cairn light: it has checks of its own)
+      const c = spot(type, 3, 26);
+      if (c) cells.push(c);
+      else skipped.push(BLOCKS[type].name);
+    }
+    const laid = applyCommand(gs, { k: 'plan', cells });
+    const free = BUILD_ORDER.every((type) => Object.keys(gs.costFor(type)).length === 0);
+    run(gs, 150, () => {
+      gs.clock = 0;
+    });
+    let stood = 0;
+    const missing: string[] = [];
+    for (const c of cells) {
+      const b = ws.blockAt(c.x, c.y, c.z);
+      if (b && b.built && b.type === c.type) stood++;
+      else missing.push(BLOCKS[c.type].name);
+    }
+    const empty = Object.values(gs.res).every((n) => n === 0);
+    // The night: nothing comes ashore.
+    gs.day = 3;
+    gs.warned = false;
+    gs.clock = gs.dayLen - 30;
+    let most = 0;
+    run(gs, 30 + NIGHT_LEN * 0.6, () => {
+      if (gs.enemies > most) most = gs.enemies;
+    });
+    console.log(`sandbox: ${laid.n} of ${cells.length} pieces laid out (${skipped.length ? 'not on bare ground: ' + skipped.join(', ') : 'every kind'}), ${stood} set in 150 s${missing.length ? ' (not set: ' + missing.join(', ') + ')' : ''}; enemies at night ${most}`);
+    check('a sandbox is a hold with no raiders, and says nothing about how to begin', gs.sandbox && gs.peaceful && gs.openingHint() === '' && ws.cairns.every((c) => !c.foe));
+    check('in a sandbox no piece costs anything', free && Object.keys(new Game(seed).costFor(BT.Furnace)).length > 0);
+    check('every piece is set by the crew with nothing in the stores', laid.n === cells.length && cells.length >= BUILD_ORDER.length - 7 && stood === cells.length && empty, `${stood} of ${cells.length} set, ${skipped.length} kinds need something to stand on or hang from`);
+    check('nothing comes ashore at night', most === 0, `${most} enemies`);
+  }
+
+  // ---- 17. mountains ----------------------------------------------------------------------------------------
+  {
+    const tm = g.terrain;
+    let cols = 0, walked = 0, faces = 0, facesLode = 0, inside = 0, insideLode = 0, low = 0, highest = 0;
+    for (let z = 1; z < MAP - 1; z++) {
+      for (let x = 1; x < MAP - 1; x++) {
+        const c = colOf(x, z);
+        if (!tm.massif[c]) continue;
+        cols++;
+        if (tm.reach[c] === 1) walked++;
+        const H = tm.h[c];
+        if (H > highest) highest = H;
+        // The lowest open ground beside it tells how high the mountain's foot stands over the plain.
+        let step = 99;
+        for (let k = 0; k < 8; k++) {
+          const n = colOf(x + [1, -1, 0, 0, 1, 1, -1, -1][k], z + [0, 0, 1, -1, 1, -1, 1, -1][k]);
+          if (!tm.massif[n] && tm.h[n] >= SEA && H - tm.h[n] < step) step = H - tm.h[n];
+        }
+        if (step < 3) low++;
+        const side = Math.min(tm.h[colOf(x + 1, z)], tm.h[colOf(x - 1, z)], tm.h[colOf(x, z + 1)], tm.h[colOf(x, z - 1)]);
+        for (let y = SEA + 2; y < H; y++) {
+          const m = tm.materialAt(x, z, y);
+          const lode = m === M_ORE || m === M_BRIM;
+          // A face in the open: the top of the column, or a cube that looks out over a lower neighbour.
+          if (y === H - 1 || y >= side) {
+            faces++;
+            if (lode) facesLode++;
+          } else {
+            inside++;
+            if (lode) insideLode++;
+          }
+        }
+      }
+    }
+    const pFace = faces ? facesLode / faces : 0, pIn = inside ? insideLode / inside : 0;
+    console.log(`mountains: ${cols} columns up to level ${highest}, ${walked} of them walked to from the beacon, ${low} with open ground less than three below; lode in ${(pFace * 100).toFixed(1)}% of ${faces} open faces and in ${(pIn * 100).toFixed(1)}% of ${inside} cubes inside`);
+    check('an island has mountains, standing well over the plain', cols > 400 && highest >= SEA + 14, `${cols} columns, highest ${highest}`);
+    check('nobody walks up a mountain: its foot is a cliff all the way round', walked === 0 && low === 0, `${walked} columns walked to, ${low} with a low foot`);
+    check('the outside of a mountain is mostly plain rock', pFace < 0.08, `lode in ${(pFace * 100).toFixed(1)}% of the open faces`);
+    check('inside, a mountain is rich in ore and brimstone', pIn > 0.3 && pIn > pFace * 5, `lode in ${(pIn * 100).toFixed(1)}% of the cubes inside`);
+  }
+
+  // ---- 18. names ---------------------------------------------------------------------------------------------
+  {
+    const gn = new Game(seed);
+    const crewOf = (game: Game): Unit[] => game.units.filter((u) => u.alive && u.team === 0);
+    const first = crewOf(gn).map((u) => u.name);
+    const other = crewOf(new Game(seed + 1)).map((u) => u.name);
+    const again = crewOf(new Game(seed)).map((u) => u.name);
+    // Everyone the rock can feed, and then some: no name twice until the list has come round.
+    const all = new Set(first);
+    let twice = 0;
+    for (let i = 0; i < CREW_NAMES.length - first.length; i++) {
+      const u = gn.spawnWorker();
+      if (!u) break;
+      if (all.has(u.name)) twice++;
+      all.add(u.name);
+    }
+    const late = gn.spawnWorker();
+    // One who dies keeps the name: the soul that is made again is called out under it.
+    const gk = new Game(seed);
+    const dead = crewOf(gk)[2];
+    const name = dead.name;
+    gk.kill(dead);
+    run(gk, 1);
+    const kept = gk.making.length === 1 && gk.making[0].name === name;
+    let back: Unit | undefined;
+    for (let d = 0; d < SOULS.days + 2 && !back; d++) {
+      gk.clock = gk.dayLen + NIGHT_LEN - 1;
+      run(gk, 3);
+      const ids = new Set(gk.units.map((u) => u.id));
+      applyCommand(gk, { k: 'revive' });
+      back = gk.units.find((u) => !ids.has(u.id) && u.name === name);
+    }
+    console.log(`names: ${first.join(', ')}; on the next island ${other.slice(0, 4).join(', ')}...; ${all.size} given out with ${twice} twice, then ${late ? late.name : '-'}`);
+    check('everyone has a name of their own', first.length === START_WORKERS && first.every((n) => n.length > 0 && CREW_NAMES.includes(n)) && new Set(first).size === first.length, first.join(', '));
+    check('the same island gives the same names, another island others', first.join() === again.join() && first.join() !== other.join());
+    check('no name is given twice until every name is taken, and then it comes with a number', twice === 0 && all.size === CREW_NAMES.length && !!late && / \d+$/.test(late.name), `${all.size} names, then ${late ? late.name : '-'}`);
+    check('one who dies comes back from the lamp under the same name', kept && !!back, `${name}: ${kept ? 'kept while made again' : 'lost'}, ${back ? 'called out again' : 'not seen again'}`);
+  }
+
+  // ---- 19. the lamp bench works to order ---------------------------------------------------------------------
+  {
+    const gb = camp(uncapped(new Game(seed)));
+    const wb = gb.world, tb = gb.terrain, bb = wb.beacon;
+    const bench = gb.addPile(BT.Bench);
+    // Somewhere on open ground for a mend lamp, a little way off.
+    let at: PlanCell | null = null;
+    for (let r = 9; r < 26 && !at; r++) for (let dz = -r; dz <= r && !at; dz++) for (let dx = -r; dx <= r && !at; dx++) {
+      if (Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+      const x = bb.x + dx, z = bb.z + dz, y = tb.h[colOf(x, z)];
+      if (tb.reach[colOf(x, z)] === 1 && !wb.nodeAtCol(x, z) && !wb.blockAt(x, y, z) && wb.canPlace(BT.Mend, x, y, z)) at = { x, y, z, type: BT.Mend };
+    }
+    check('found a place for a lamp bench and a lamp', !!bench && !!at);
+    if (bench && at) {
+      const laid = applyCommand(gb, { k: 'plan', cells: [at] });
+      // How long anyone stays on the bench's order once it is taken: the hands are divided anew every second.
+      let longest = 0, since = -1, casting = -1, set = -1;
+      const look = (): void => {
+        gb.clock = 0;
+        const on = gb.units.some((u) => u.alive && u.team === 0 && u.task && u.task.t === 'craft' && u.task.block === bench.id);
+        if (on && since < 0) since = gb.time;
+        if (!on && since >= 0) {
+          longest = Math.max(longest, gb.time - since);
+          since = -1;
+        }
+        if (casting < 0 && gb.stats.glass > 0) casting = gb.time;
+        const b = wb.blockAt(at!.x, at!.y, at!.z);
+        if (set < 0 && b && b.built && b.type === BT.Mend) set = gb.time;
+      };
+      for (let i = 0; i < 240 / TICK && set < 0; i++) run(gb, TICK, look);
+      if (since >= 0) longest = Math.max(longest, gb.time - since);
+      console.log(`lamp bench: brimglass cast after ${casting.toFixed(0)} s, the lamp set after ${set.toFixed(0)} s; the longest anyone stayed on the bench's order ${longest.toFixed(1)} s`);
+      check('a crafter who takes up an order at the bench stays on it when the hands are divided anew', longest > WORK.every * 4, `${longest.toFixed(1)} s at a stretch`);
+      check('the bench casts brimglass and puts a lamp together when one is laid out', laid.n === 1 && casting > 0 && gb.stats.glass >= 1, `cast after ${casting.toFixed(0)} s`);
+      check('and a builder sets the lamp up where it was laid out', set > casting && set > 0, `set after ${set.toFixed(0)} s`);
+    }
+  }
+
   for (let i = 0; i < 2; i++) g.adjustRole('archer', 1);
   g.adjustRole('guard', 1);
   check('fighters armed', g.countRole('archer') === 2 && g.countRole('guard') === 1);
@@ -1986,7 +2480,16 @@ async function main(): Promise<void> {
   const tx = bx + 5;
   const tz = bz + 5;
   g.world.addBuilt(BT.Ballista, tx, t.h[colOf(tx, tz)], tz);
-  // Skip ahead to dusk.
+  // The first night is quiet: nothing comes ashore.
+  {
+    const plan1 = g.raidPlan(1), plan2 = g.raidPlan(2), plan7 = g.raidPlan(FINAL_NIGHT);
+    const sum = (p: Record<string, number>): number => Object.values(p).reduce((a, b) => a + b, 0);
+    check('the first night is quiet, and what comes after grows night by night', sum(plan1) === 0 && plan2.scuttler >= 2 && plan2.breaker === 0 && sum(plan7) > sum(plan2) * 3 && plan7.maw === 1,
+      `night 1: ${sum(plan1)}, night 2: ${sum(plan2)}, night ${FINAL_NIGHT}: ${sum(plan7)}`);
+  }
+  // Skip ahead to the dusk of the second day (the raid is planned at the warning, which has to come again).
+  g.day = 2;
+  g.warned = false;
   g.clock = g.dayLen - 42;
   let maxEnemies = 0;
   let fieldOk = false;
@@ -2007,13 +2510,14 @@ async function main(): Promise<void> {
         if (u.team === 1 && u.alive && Number.isFinite(g.nav.eDist[u.cell])) fieldOk = true;
       }
     }
-    if (g.day === 2) break;
+    if (g.day === 3) break;
   }
   console.log(
-    `night 1: up to ${maxEnemies} raiders ashore, kills ${g.stats.kills}, crew lost ${g.stats.lost}, beacon ${hp0} -> ${g.world.beacon.hp}, ` +
+    `night 2: up to ${maxEnemies} raiders ashore, kills ${g.stats.kills}, crew lost ${g.stats.lost}, beacon ${hp0} -> ${g.world.beacon.hp}, ` +
       `avg ${(total / stepsNight).toFixed(3)} ms/tick, worst ${worst.toFixed(2)} ms`,
   );
-  check('raiders come ashore', g.stats.kills + g.enemies - g.wardens >= 5 && maxEnemies >= 2, `${g.stats.kills} killed`);
+  // (Three come on the second night, one after another: with a watch and a ballista waiting, seldom two at once.)
+  check('raiders come ashore', g.stats.kills + g.enemies - g.wardens >= 3 && maxEnemies >= 1, `${g.stats.kills} killed, up to ${maxEnemies} ashore at once`);
   {
     // A ward: a raider in its light is seared and slowed; one behind a wall is not.
     const w = g.world;
@@ -2046,13 +2550,12 @@ async function main(): Promise<void> {
       e.spawnT = 0;
       shaded.spawnT = 0;
       const hp = e.hp;
-      const hp2 = shaded.hp;
       let slowed = false;
       let shadeHit = false;
       run(g, 2, () => {
         if (e.slow > 0) slowed = true;
-        // Only while it still stands behind the wall.
-        if (shaded.cell === far && shaded.hp < hp2) shadeHit = true;
+        // Only while it still stands behind the wall. (Seared is slowed: an arrow from the watch does not count.)
+        if (shaded.cell === far && shaded.slow > 0) shadeHit = true;
       });
       check('a ward sears and slows a raider in its light', e.hp < hp - 5 && slowed, `hp ${hp} -> ${Math.round(e.hp)}, slowed ${slowed}`);
       check('a wall shades a raider from the ward', !shadeHit);
@@ -2066,20 +2569,89 @@ async function main(): Promise<void> {
     } else check('a ward sears and slows a raider in its light', false, 'no place to test it');
   }
   check('raiders find a way to the beacon', fieldOk);
-  check('dawn comes', g.day === 2 && !g.night, `day ${g.day}`);
+  check('dawn comes', g.day === 3 && !g.night, `day ${g.day}`);
   check('the game is still on', g.state === 'playing', g.state);
   run(g, 10);
   check('daylight clears the raid', g.enemies - g.wardens === 0, `${g.enemies - g.wardens} left`);
   console.log(`the first island's tally: ${JSON.stringify(g.stats)}`);
 
+  // ---- 20. nobody is left where there is no walking out ------------------------------------------------------
+  {
+    const ge = new Game(seed, { sandbox: true });
+    const we = ge.world, te = ge.terrain, be = we.beacon;
+    const put = (u: Unit, x: number, y: number, z: number): void => {
+      u.task = null; u.path = null; u.seg = null; u.target = 0; u.forced = false;
+      u.cell = idx(x, y, z);
+      u.ox = 0; u.oz = 0;
+      u.x = x + 0.5; u.y = y; u.z = z + 0.5;
+      u.sat = false; u.seat = -1; u.lost = 0;
+      u.spawnT = 0; u.stun = 0; u.spare = 0; u.wait = 0; u.vx = 0; u.vz = 0;
+      u.hp = u.maxHp;
+    };
+    // Level, open ground near the beacon for a yard five cells square, with room round it.
+    const N = 5;
+    let site: { x: number; y: number; z: number } | null = null;
+    for (let r = 4; r < 44 && !site; r++) for (let dz = -r; dz <= r && !site; dz++) for (let dx = -r; dx <= r && !site; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const x = be.x + dx, z = be.z + dz, y = te.h[colOf(x, z)];
+      let ok = true;
+      for (let j = -2; j < N + 2 && ok; j++) for (let i = -2; i < N + 2 && ok; i++) {
+        const cx = x + i, cz = z + j;
+        if (te.h[colOf(cx, cz)] !== y || we.nodeAtCol(cx, cz) || we.blockAt(cx, y, cz)) ok = false;
+        if (cx >= be.x - 3 && cx < be.x + BEACON.size + 3 && cz >= be.z - 3 && cz < be.z + BEACON.size + 3) ok = false;
+      }
+      if (ok && ge.nav.standable(x - 2, y, z - 2)) site = { x, y, z };
+    }
+    if (!site) check('level ground for a yard was found near the beacon', false);
+    else {
+      const { x: sx, y: sy, z: sz } = site;
+      // A ring of stone three high with no gate, and one block two high standing apart.
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        if (i > 0 && i < N - 1 && j > 0 && j < N - 1) continue;
+        for (let k = 0; k < 3; k++) we.addBuilt(BT.Stone, sx + i, sy + k, sz + j);
+      }
+      const px = sx - 2, pz = sz + N + 1;
+      for (let k = 0; k < 2; k++) we.addBuilt(BT.Stone, px, sy + k, pz);
+      const hands = ge.units.filter((u) => u.alive && u.team === 0 && u.kind === 'worker');
+      const [onWall, inYard, onBlock, outside] = hands;
+      put(onWall, sx + 2, sy + 3, sz); // on the wall's top
+      put(inYard, sx + 2, sy, sz + 2); // shut in the yard
+      put(onBlock, px, sy + 2, pz); // two up: that is a drop, not a climb
+      put(outside, sx - 2, sy, sz - 2); // on open ground
+      const home = ge.nav.beaconCells(2, false);
+      const walksHome = (u: Unit): boolean => !u.seg && ge.nav.findPath(u.cell, home, 30000) !== null;
+      const before = [walksHome(onWall), walksHome(inYard), walksHome(onBlock), walksHome(outside)];
+      const climbed = new Set<number>();
+      let wallDown = -1, yardOut = -1;
+      let t = 0;
+      run(ge, 60, () => {
+        ge.clock = 0;
+        t += TICK;
+        for (const u of hands) if (u.task && u.task.t === 'escape') climbed.add(u.id);
+        if (wallDown < 0 && walksHome(onWall)) wallDown = t;
+        if (yardOut < 0 && walksHome(inYard)) yardOut = t;
+      });
+      const unhurt = onWall.hp === onWall.maxHp && inYard.hp === inYard.maxHp;
+      console.log(
+        `stranded: before - wall top ${before[0] ? 'can' : 'cannot'} walk home, yard ${before[1] ? 'can' : 'cannot'}, block ${before[2] ? 'can' : 'cannot'}, open ground ${before[3] ? 'can' : 'cannot'}; ` +
+          `off the wall after ${wallDown.toFixed(1)} s, out of the yard after ${yardOut.toFixed(1)} s; climbed: ${[...climbed].map((id) => hands.find((u) => u.id === id)?.name).join(', ') || 'nobody'}`,
+      );
+      check('a hand on a wall with no way down, and one shut in a yard with no gate, cannot walk home', !before[0] && !before[1] && before[2] && before[3]);
+      check('the hand on the wall climbs down its face, unhurt', wallDown > 0 && wallDown < 30 && climbed.has(onWall.id) && unhurt, `${wallDown.toFixed(1)} s`);
+      check('the hand in the yard climbs over the wall and out', yardOut > 0 && yardOut < 45 && climbed.has(inYard.id), `${yardOut.toFixed(1)} s`);
+      check('whoever can walk - or drop two cells - does not climb', !climbed.has(onBlock.id) && !climbed.has(outside.id) && climbed.size === 2, `${climbed.size} climbed`);
+    }
+  }
+
   // ---- 7. a long soak with a fortified hold and heavier raids ---------------------------------
-  g = uncapped(new Game(seed + 1));
+  g = camp(uncapped(new Game(seed + 1)));
   const b2x = g.world.beacon.x;
   const b2z = g.world.beacon.z;
   g.grant('stone', 400);
   g.grant('wood', 300);
   g.grant('iron', 80);
   g.grant('rope', 20);
+  g.grant('bow', 2);
   // A ring wall with a gate, drawn the way the player would.
   const ring: PlanCell[] = [];
   const R = 6;
@@ -2092,8 +2664,7 @@ async function main(): Promise<void> {
   }
   const pr = g.placeBlueprints(ring);
   console.log(`ring wall: ${pr.placed} blueprints`);
-  for (let i = 0; i < 8; i++) g.spawnWorker(); // 14 hands, all builders to begin with
-  for (let i = 0; i < 2; i++) g.adjustRole('woodcutter', -1);
+  for (let i = 0; i < 8; i++) g.spawnWorker(); // sixteen hands
   for (let i = 0; i < 4; i++) g.adjustRole('archer', 1);
   for (let i = 0; i < 2; i++) g.adjustRole('guard', 1);
   console.log(`soak crew: ${g.crew} (builders ${g.countRole('builder')}, archers ${g.countRole('archer')}, guards ${g.countRole('guard')})`);
