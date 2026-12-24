@@ -376,6 +376,172 @@ scenes.masonry = {
   },
 };
 
+// Round nine's stairs: one of each at the front, whole and hard hit, and behind them each built with.
+scenes.flights = {
+  view: [0, 1.6, 0, 13],
+  build() {
+    const Q = Math.PI / 2;
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    let k = 3;
+    const pick = (): Geo => stone[(k = (k * 73 + 11) % 101) % 3];
+    const ss = build.stairStone(0), wallR = build.sideStairs(1, 0), wallL = build.sideStairs(-1, 0), wood = build.woodStairs(0);
+    const timber = build.timberBlock(0);
+    // In a row: stair stone whole and hit, walled stairs of both hands and hit, wooden stairs whole and hit, a plain flight to tell them from.
+    put(ss, -6.5, 0.5, 5);
+    put(build.stairStone(1), -4, 0.5, 5);
+    put(wallR, -2, 0.5, 5);
+    put(wallL, -0.5, 0.5, 5);
+    put(build.sideStairs(1, 1), 1, 0.5, 5);
+    put(wood, 2.5, 0.5, 5);
+    put(build.woodStairs(1), 4, 0.5, 5);
+    put(build.stairsBlock(0), 5.5, 0.5, 5);
+    // A staircase of stair stones: each stands on the block of the one before, nothing under it.
+    for (let i = 0; i < 5; i++) put(ss, -6 + i, i + 0.5, 1.5);
+    for (let y = 0; y < 5; y++) for (let x = 0; x < 2; x++) put(pick(), -0.5 + x, y + 0.5, 1.5);
+    unit('worker', 'builder', -3.5, 1.5, 0).y = GROUND + 2.6;
+    // Walled stairs up the face of a wall: the cheek wall on the open side, the flights filled in underneath.
+    for (let i = 0; i < 4; i++) {
+      for (let y = 0; y < i; y++) put(pick(), 2.5 + i, y + 0.5, -1.5);
+      put(wallR, 2.5 + i, i + 0.5, -1.5);
+      for (let y = 0; y < 5; y++) put(pick(), 2.5 + i, y + 0.5, -2.5);
+    }
+    for (let y = 0; y < 4; y++) put(pick(), 6.5, y + 0.5, -1.5);
+    unit('worker', 'woodcutter', 4.5, -1.5, 0).y = GROUND + 2.5;
+    // Wooden stairs up to a timber deck.
+    for (let i = 0; i < 3; i++) {
+      for (let y = 0; y < i; y++) put(timber, -6.5 + i, y + 0.5, -2.5);
+      put(wood, -6.5 + i, i + 0.5, -2.5);
+    }
+    for (let x = 0; x < 3; x++) put(timber, -3.5 + x, 2.5, -2.5);
+    for (const x of [-3.5, -1.5]) for (let y = 0; y < 2; y++) put(masonryBlock(BT.Post, 0), x, y + 0.5, -2.5);
+  },
+};
+
+// Round nine's stone: merlons, an inner parapet, crown pillar and pier, channel stones. One of each
+// at the front, whole and hard hit; behind them a wall top, an arcade and a gutter.
+scenes.stonework = {
+  view: [0, 1.6, 0, 14],
+  build() {
+    const Q = Math.PI / 2;
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    let k = 9;
+    const pick = (): Geo => stone[(k = (k * 73 + 11) % 101) % 3];
+    const kinds: BT[] = [];
+    for (let t = BT.ParapetV; t <= BT.ChannelEnd; t++) kinds.push(t);
+    const whole = new Map<BT, Geo>(kinds.map((t) => [t, masonryBlock(t, 0)]));
+    const set = (t: BT, x: number, y: number, z: number, face = 1): THREE.Mesh => put(whole.get(t) ?? masonryBlock(t, 0), x + 0.5, y + 0.5, z + 0.5, (1 - face) * Q);
+    let x = -9;
+    for (const t of kinds) {
+      put(whole.get(t)!, x + 0.5, 0.5, 6.5);
+      put(masonryBlock(t, 1), x + 0.5, 0.5, 4.5);
+      x += 1.5;
+    }
+    // A wall three high with a fighting top: merlons of the four kinds with gaps between, a parapet behind the gaps.
+    for (let i = 0; i < 9; i++) for (let y = 0; y < 3; y++) put(pick(), -8.5 + i, y + 0.5, 0.5);
+    const teeth = [BT.Merlon, BT.MerlonSlit, BT.MerlonGable, BT.MerlonSpire, BT.Merlon];
+    teeth.forEach((t, i) => set(t, -9 + i * 2, 3, 0));
+    for (let i = 0; i < 4; i++) set(BT.Parapet, -8 + i * 2, 3, 0);
+    unit('worker', 'archer', -5.5, -0.5, 0).y = GROUND;
+    // An arcade: crown pillars on pillars carrying a deck two cells out; a crown pier at each end.
+    const pil = [0, 1, 2, 3].map((p) => build.pillarBlock(p));
+    for (let i = 0; i < 3; i++) {
+      put(pil[0], 3.5 + i * 2, 0.5, -1.5);
+      set(BT.CrownPillar, 3 + i * 2, 1, -2);
+    }
+    for (const px of [1, 9]) {
+      put(pick(), px + 0.5, 0.5, -1.5);
+      set(BT.CrownPier, px, 1, -2);
+    }
+    for (let i = 0; i < 9; i++) for (let z = -3; z <= -1; z++) put(pick(), 1.5 + i, 2.5, z + 0.5);
+    unit('worker', 'builder', 6.5, -1.5, Q);
+    // A gutter of channel stones: a run, a corner, a tee, a cross and an end.
+    set(BT.ChannelEnd, 2, 0, 2, 0);
+    set(BT.Channel, 3, 0, 2, 0);
+    set(BT.ChannelT, 4, 0, 2, 1);
+    set(BT.Channel, 5, 0, 2, 0);
+    set(BT.ChannelX, 6, 0, 2);
+    set(BT.Channel, 7, 0, 2, 0);
+    set(BT.ChannelL, 8, 0, 2, 2);
+    set(BT.Channel, 4, 0, 3, 1);
+    set(BT.Channel, 6, 0, 3, 1);
+    set(BT.Channel, 6, 0, 1, 1);
+    set(BT.Channel, 8, 0, 3, 1);
+    // The inner parapet where a wall-walk turns inwards.
+    for (let i = 0; i < 3; i++) put(pick(), -1.5 + i, 0.5, 2.5);
+    for (let i = 0; i < 2; i++) put(pick(), 0.5, 0.5, 3.5 + i);
+    set(BT.Parapet, -2, 1, 2, 3);
+    set(BT.Parapet, -1, 1, 2, 3);
+    set(BT.ParapetV, 0, 1, 2, 0);
+    set(BT.Parapet, 0, 1, 3, 0);
+  },
+};
+
+// Round nine's carpentry: post, beam, framed wall, window, palisade, fence, roof. One of each at the
+// front, whole and hard hit; behind them a house, a yard fenced and palisaded, and a propped beam.
+scenes.timber = {
+  view: [0, 1.8, 0, 14],
+  build() {
+    const Q = Math.PI / 2;
+    const kinds: BT[] = [];
+    for (let t = BT.Post; t <= BT.RoofCap; t++) kinds.push(t);
+    const whole = new Map<BT, Geo>(kinds.map((t) => [t, masonryBlock(t, 0)]));
+    // `face` is the side the piece turns its face to: 0 +x, 1 +z, 2 -x, 3 -z.
+    const set = (t: BT, x: number, y: number, z: number, face = 1): THREE.Mesh => put(whole.get(t)!, x + 0.5, y + 0.5, z + 0.5, (1 - face) * Q);
+    let x = -8;
+    for (const t of kinds) {
+      put(whole.get(t)!, x + 0.5, 0.5, 6.5);
+      put(masonryBlock(t, 1), x + 0.5, 0.5, 4.5);
+      x += 1.6;
+    }
+    // A house five long and three deep: framed walls two high, windows, a door's gap, a roof with a ridge.
+    const hx = -7, hz = -3;
+    for (let i = 0; i < 5; i++) {
+      for (const [z, face] of [[0, 3], [2, 1]] as const) {
+        for (let y = 0; y < 2; y++) {
+          const door = z === 2 && i === 2;
+          if (door) continue;
+          set(y === 1 && (i === 1 || i === 3) ? BT.Window : BT.Frame, hx + i, y, hz + z, face);
+        }
+        set(BT.Roof, hx + i, 2, hz + z, face);
+      }
+      set(BT.Ridge, hx + i, 3, hz + 1, 1);
+    }
+    for (const i of [0, 4]) {
+      for (let y = 0; y < 3; y++) set(BT.Frame, hx + i, y, hz + 1, i ? 0 : 2);
+    }
+    put(build.doorFrame(), hx + 2.5, 1, hz + 2.5);
+    put(build.doorLeaf(0), hx + 2.5 - build.DOOR_HINGE, 1, hz + 2.5, -0.9);
+    unit('worker', 'woodcutter', hx + 2.5, hz + 4.2, 0);
+    // A hipped roof on a small store three cells square: corners and slopes round a peak, on framed walls.
+    const sx = 0, sz = -4;
+    for (let dx = 0; dx < 3; dx++) {
+      for (let dz = 0; dz < 3; dz++) {
+        if (dx === 1 && dz === 1) {
+          set(BT.RoofCap, sx + 1, 2, sz + 1);
+          continue;
+        }
+        const edge = dx === 1 || dz === 1;
+        // A slope faces out; a corner's two outer sides are its face and the side a quarter turn before it.
+        const face = edge ? (dx === 2 ? 0 : dz === 2 ? 1 : dx === 0 ? 2 : 3) : dx === 2 ? (dz === 2 ? 1 : 0) : dz === 2 ? 2 : 3;
+        if (!(dx === 1 && dz === 2)) set(edge && dz !== 0 ? BT.Window : BT.Frame, sx + dx, 0, sz + dz, edge ? face : 1);
+        set(edge ? BT.Roof : BT.RoofL, sx + dx, 1, sz + dz, face);
+      }
+    }
+    // A yard: palisade along the back, fence round the front with corners.
+    for (let i = 0; i < 5; i++) set(BT.Palisade, 4 + i, 0, -3, 3);
+    for (let i = 0; i < 4; i++) set(BT.Fence, 5 + i, 0, 1, 1);
+    for (let i = 0; i < 3; i++) set(BT.Fence, 4, 0, -2 + i, 0);
+    set(BT.FenceL, 4, 0, 1, 3);
+    unit('worker', 'builder', 6.5, -0.5, Q);
+    // A frame: posts with braced heads, beams run between them; a deck of timber on one bay.
+    for (const px of [-2, 1]) {
+      set(BT.Post, px, 0, 2);
+      set(BT.Brace, px, 1, 2, 1);
+    }
+    for (const i of [-1, 0]) set(BT.Beam, i, 1, 2, 1);
+  },
+};
+
 // The shaped stones: one of each at the front, whole and hard hit, and behind them a length of wall
 // that uses them - loops in the wall, a corbelled wall-walk with a parapet, coping on a garden wall.
 scenes.kit = {
@@ -788,6 +954,9 @@ scenes.raiders = {
     unit('maw', 'builder', 3, 0);
     unit('worker', 'knight', 1.5, 1.2, Math.PI);
     unit('worker', 'builder', -2, 1.4, Math.PI);
+    // Filling a moat: each carries a clod of earth over its back.
+    unit('scuttler', 'builder', -4.4, 1.3, 0.5).cube = true;
+    unit('breaker', 'builder', 1.9, -1, -0.4).cube = true;
     const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
     for (let i = -5; i <= 5; i++) for (let y = 0; y < 3; y++) put(stone[(i + y + 9) % 3], i + 0.5, y + 0.5, -2.5);
   },

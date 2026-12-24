@@ -1,7 +1,7 @@
-import { BEACON, BEACON_DMG, BT, DROWNED, LOBBER, UNITS, SPIKES, WARD, cellX, cellY, cellZ } from './config';
+import { BEACON, BEACON_DMG, BT, DROWNED, LOBBER, MAP, UNITS, SPIKES, SIEGE, WARD, cellX, cellY, cellZ } from './config';
 import type { Game } from './game';
 import { PK_TAR } from './game';
-import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_CLIMB, SEG_DROP, type Unit } from './units';
+import { advanceSeg, stepInto, faceTo, SEG_WALK, SEG_DROP, type Unit } from './units';
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
 
@@ -215,6 +215,8 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
 
   // Otherwise: follow the tide in.
   const m = nav.enemyStep(e.cell);
+  if (m) e.cube = false;
+  else if (fillIn(g, e, pace, dt)) return;
   if (!m) {
     const bc = w.beacon;
     const c = nav.chaseStep(e.cell, bc.x + BEACON.half, bc.y, bc.z + BEACON.half);
@@ -225,6 +227,81 @@ export function tickRaider(g: Game, e: Unit, dt: number): void {
     e.breakId = nav.blockerOf(m.to);
     if (e.breakId) return;
   }
-  stepInto(nav, e, m.to, m.kind, (m.kind === SEG_CLIMB ? 0.9 : 1) * pace);
+  stepInto(nav, e, m.to, m.kind, pace);
 }
 
+/**
+ * A raider with no way in fills its way through. It cannot climb, so a moat or a cut bank stops it -
+ * until it has taken cubes out of the ground it stands by and set them down where its next step has
+ * to be. True while it is at that (or waiting to be told the way); false if there is no way through
+ * to be made from where it stands.
+ */
+const NOTHING = new Set<number>();
+
+function fillIn(g: Game, e: Unit, pace: number, dt: number): boolean {
+  const nav = g.nav;
+  const ready = g.fillReady(e);
+  if (ready !== 2) {
+    if (ready === 0) e.path = null;
+    return ready === 1; // 1: the way is being worked out - wait
+  }
+  const f = nav.fillStep(e.cell);
+  if (!f) {
+    e.path = null;
+    return false;
+  }
+  // Gone for a cube: to where the ground gives one, and take it.
+  if (!e.cube && e.path) {
+    if (e.pi < e.path.length) {
+      const kind = nav.plainStep(e.cell, e.path[e.pi]);
+      if (kind < 0) e.path = null;
+      else stepInto(nav, e, e.path[e.pi++], kind, pace);
+      return true;
+    }
+    const s = e.src;
+    if (s < 0 || !g.cubeOk(s, cellY(e.cell), NOTHING)) {
+      e.path = null;
+      return true;
+    }
+    faceTo(e, (s % MAP) + 0.5, ((s / MAP) | 0) + 0.5, dt);
+    if (e.cd > 0) return true;
+    if (g.raiderDig(e, s)) {
+      e.cube = true;
+      e.cd = SIEGE.dig;
+      e.swing = 0.35;
+    }
+    e.path = null;
+    return true;
+  }
+  if (!f.raise) {
+    if (f.enter > 0) {
+      e.breakId = nav.blockerOf(f.to);
+      if (e.breakId) return true;
+    }
+    stepInto(nav, e, f.to, f.kind, pace);
+    return true;
+  }
+  // The ground ahead has to come up first.
+  faceTo(e, cellX(f.to) + 0.5, cellZ(f.to) + 0.5, dt);
+  if (e.cd > 0) return true;
+  if (e.cube) {
+    if (g.raiderFill(e, cellX(f.to), cellZ(f.to))) e.swing = 0.35;
+    e.cube = false;
+    e.cd = SIEGE.place;
+    return true;
+  }
+  // No cube in hand: go for one (a few at a time; the rest wait at the head of the causeway).
+  const way = g.cubeWay(e);
+  if (way) {
+    e.path = way;
+    e.pi = 0;
+  } else if (way === false) {
+    // The ground near gives none: it scrapes one together where it stands. Slow, but nothing holds it for good.
+    e.cube = true;
+    e.cd = SIEGE.scrape;
+    e.swing = 0.35;
+    g.stats.moved++;
+    g.world.ev({ t: 'raiderDig', id: e.id, x: e.x, y: e.y, z: e.z });
+  } else e.cd = 1;
+  return true;
+}

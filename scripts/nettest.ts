@@ -306,6 +306,9 @@ async function main(): Promise<void> {
     let bench = 0, furnace = 0;
     // And one of the crew has fallen and been made again: a soul waits by the lamp, so that there is someone to call back.
     prep = (game) => {
+      // (A hold begins with three hands. An hour in it has eight: the same eight in every player's game.)
+      while (game.crew < 8 && game.spawnWorker()) { /* one more */ }
+      game.world.events.length = 0;
       const [at] = lampSpots(game);
       if (at) ward = game.world.addBuilt(BT.Ward, at[0], at[1], at[2])?.id ?? 0;
       const u = game.units.find((x) => x.alive && x.team === 0 && x.role === 'builder');

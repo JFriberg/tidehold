@@ -1,9 +1,9 @@
 import {
-  MAP, MAXY, SEA, DIR4X, DIR4Z, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
+  MAP, MAXY, SEA, DIR4X, DIR4Z, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, MEDALS, RAID_CAP, RAID_HP, CREW_MEND, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
   UNITS, FIGHT, FURNACE, ORDERS_MOST, MAX_WORKERS, SOULS, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD, WEAPONS, WEAPON_OF, LAMP_ITEMS, RES_ONE, BEACON_MEND,
   DIG_DEPTH, LADDER, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, PILE_CAPS, GRAVEL, looseCap, LOAD, SPARK, MEND, KINDLE, MINE, isStore, sizeOf, resText, recipeFor,
   DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, LIMITED, LIMIT_MAX, START_LIMITS, extent, idx, colOf, cellX, cellY, cellZ, costText,
-  loadPace, carryCap, STORE_ORDER, SAWHORSE, DIG_SPREAD, CREW_NAMES, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, GATHERED, GATHER_NODE, GATHER_ALL, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, isFighter, isBench, FIGHTERS, type AreaKind, type Cost, type Fighter, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind, BEACON,
+  loadPace, carryCap, STORE_ORDER, SAWHORSE, DIG_SPREAD, CREW_NAMES, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, GATHERED, GATHER_NODE, GATHER_ALL, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, isFighter, isBench, FIGHTERS, type AreaKind, type Cost, type Fighter, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind, BEACON, type Goal, SIEGE,
 } from './config';
 import { RNG, clamp, smoothstep, hash2 } from './rng';
 import { Terrain } from './terrain';
@@ -93,9 +93,16 @@ export interface GameOpts {
   peaceful?: boolean;
   /** Sandbox: build only, and every piece is set without materials - nothing has to be gathered for it. */
   sandbox?: boolean;
+  /** What the game is played for (when there are raids): the nights, with a medal every seventh, or every light on the water. */
+  goal?: Goal;
+  /** The keeper chooses where the beacon stands: the game waits, with nobody on the island, until it is set down. */
+  choose?: boolean;
 }
 
 /** A place where the keeper has said there is work: somewhere to gather, ground to dig, a mine, a fill, ground to level. */
+/** A sign over a place where work stands still: no way there, nothing to work with, or nowhere to put it. */
+export interface PlaceSign { x: number; y: number; z: number; why: 'path' | 'need' | 'full'; kind: ResKind | null }
+
 export interface WorkArea {
   id: number;
   kind: AreaKind;
@@ -131,7 +138,7 @@ export class Game {
   readonly limits: Partial<Record<ResKind, number>> = { ...START_LIMITS };
   readonly projs: Proj[] = [];
   readonly turrets = new Map<number, Turret>();
-  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, smelted: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0, revived: 0 };
+  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, smelted: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0, revived: 0, moved: 0, caved: 0, jostles: 0 };
 
   time = 0;
   day = 1;
@@ -140,7 +147,13 @@ export class Game {
   night = false;
   warned = false;
   state: 'playing' | 'won' | 'lost' = 'playing';
+  /** The beacon has not been set down yet: the keeper is choosing where, and nothing moves until it stands. */
+  placing: boolean;
   endless = false;
+  /** What the game is played for: 'tide' - hold out, a medal every seventh night; 'lights' - light every light on the water. */
+  readonly goal: Goal;
+  /** Survive the tide: the medals won so far (0 none, 1 bronze, 2 silver, 3 gold). */
+  medal = 0;
   /** The player rang the bell: everyone who is not a fighter takes shelter. */
   bell = false;
   autoShelter = true;
@@ -184,14 +197,9 @@ export class Game {
   private spawnQueue: SpawnItem[] = [];
   private quietT = 0;
   private lastField = -10;
-  private lastShortNote = -100;
-  private lastReachNote = -100;
   private lastPitNote = -1000;
   private wardT = 0;
   private lampT = 0;
-  private lastRoomNote = -100;
-  private lastArmNote = -100;
-  private lastSpillNote = -100;
   private hintT = 0;
   private readonly hinted = new Set<string>();
   private readonly blasts: { x: number; y: number; z: number }[] = [];
@@ -207,24 +215,27 @@ export class Game {
   private sweepT = 0;
   private nextUnitId = 1;
   private looseNavV = -1;
+  /** The world's `navVersion` when the plans that are out of reach were last looked over. */
+  private putOffV = -1;
 
   constructor(readonly seed: number, opts: GameOpts = {}) {
     this.sandbox = !!opts.sandbox;
     this.peaceful = !!opts.peaceful || this.sandbox;
+    this.goal = opts.goal === 'lights' ? 'lights' : 'tide';
     this.rng = new RNG(seed);
     this.terrain = new Terrain(seed);
-    this.world = new World(this.terrain, this.rng);
+    this.placing = !!opts.choose;
+    this.world = new World(this.terrain, this.rng, !this.placing);
     this.nav = new Nav(this.world);
     this.phys = new Physics(this.world, new RNG((seed ^ 0x5bd1e995) >>> 0));
     this.world.phys = this.phys;
-    this.world.onPileGone = (b, how) => this.pileGone(b, how);
-    this.world.onGoodsGone = (b) => this.goodsGone(b);
+    this.bind();
     for (let i = 0; i < HW * HW; i++) {
       this.hashP.push([]);
       this.hashE.push([]);
     }
     // The hold begins with the beacon and nothing else: no store, no workshop, nothing in hand.
-    for (let i = 0; i < START_WORKERS; i++) this.spawnWorker();
+    if (!this.placing) for (let i = 0; i < START_WORKERS; i++) this.spawnWorker();
     if (this.peaceful) {
       // No sea-things at all: the lights the sea had taken are only cold.
       for (const c of this.world.cairns) c.foe = c.foe0 = false;
@@ -249,12 +260,35 @@ export class Game {
     }
   }
 
+  /**
+   * Set the beacon down where the keeper chose - the corner of its foot at (x, z) - and bring the first
+   * hands out of it. False if it cannot stand there (it asks for level ground, and not a mountain's).
+   */
+  found(x: number, z: number): boolean {
+    if (!this.placing || !this.world.canFound(x, z)) return false;
+    this.world.found(x, z);
+    this.placing = false;
+    for (let i = 0; i < START_WORKERS; i++) this.spawnWorker();
+    return true;
+  }
+
   rand = (): number => this.rng.next();
+
+  /**
+   * The functions that are tied to this game: made when it is, and made again when it is taken up from
+   * a save (a save holds what the game is, not what it can do).
+   */
+  bind(): void {
+    this.rand = (): number => this.rng.next();
+    this.laneFn = (u, to, last, dt) => this.lane(u, to, last, dt);
+    this.world.onPileGone = (b, how) => this.pileGone(b, how);
+    this.world.onGoodsGone = (b) => this.goodsGone(b);
+  }
 
   // ---- clock ----------------------------------------------------------------------------------
 
   get dayLen(): number {
-    return DAY_LEN + (this.day === 1 ? FIRST_DAY_BONUS : 0);
+    return DAY_LEN;
   }
 
   /** 0..1 through the daylight, 1..2 through the night. */
@@ -845,7 +879,7 @@ export class Game {
       let ok = true;
       for (let dz = 0; dz < n && ok; dz++) for (let dx = 0; dx < n && ok; dx++) {
         const c = colOf(x + dx, z + dz);
-        if (this.terrain.h[c] !== bc.y || w.colBlocked[c] || w.digMark[c] || this.terrain.reach[c] !== 1) ok = false;
+        if (this.terrain.h[c] !== bc.y || w.colBlocked[c] || w.digMark[c] || this.terrain.reach[c] !== this.terrain.home) ok = false;
       }
       if (ok && w.canPlace(type, x, bc.y, z)) return { x, y: bc.y, z };
     }
@@ -904,7 +938,7 @@ export class Game {
     b.store = null;
     this.res[kind] -= n;
     this.dropLoose(b.x, b.y, b.z, kind, n);
-    if (how === 'debris') this.note(`A ${b.type === BT.Rack ? 'weapon rack' : b.type === BT.Furnace ? 'furnace' : 'stockpile'} was smashed: its ${resText(kind, n)} lie scattered on the ground.`, 'bad');
+    if (how === 'debris') this.note(`${b.type === BT.Rack ? 'Weapon rack' : b.type === BT.Furnace ? 'Furnace' : 'Stockpile'} smashed.`, 'bad');
   }
 
   /** A blueprint or a workshop has gone that had materials lying at it: they lie on the ground there now. */
@@ -1001,97 +1035,165 @@ export class Game {
     return ux >= bc.x - 2 && ux <= bc.x + BEACON.size + 1 && uz >= bc.z - 2 && uz <= bc.z + BEACON.size + 1 && Math.abs(uy - bc.y) <= 2;
   }
 
-  /** Someone is standing with a load and nowhere to put it - or, with `made`, a workshop has something to make and nowhere to keep it. */
-  noRoom(kind: ResKind, made = false): void {
-    if (this.time - this.lastRoomNote < 30) return;
-    this.lastRoomNote = this.time;
-    if (WEAPONS.includes(kind)) this.note(`No weapon rack has room for ${RES_NAME[kind]}: each holds ${PILE_CAPS[kind]} of one kind. Build another.`, 'warn');
-    else if (made) this.note(`No stockpile has room for ${RES_NAME[kind]}, so none is made. A stack holds one kind of thing: lay out another, or free one.`, 'warn');
-    else this.note(`The stockpiles are full of ${RES_NAME[kind]}: the gatherers have stopped. Lay out more - each stack holds ${PILE_CAPS[kind]} ${RES_NAME[kind]}.`, 'warn');
+  /**
+   * One of the crew cannot get on with what it set out to do, and says so with a sign over its head
+   * for a little while: no way there ('path'), nothing of what it needs in the stores ('need'), or
+   * nowhere to put what it carries or would fetch ('full'). `kind` is the thing needed or not stored.
+   */
+  stuckOn(u: Unit, why: 'path' | 'need' | 'full', kind: ResKind | null = null): void {
+    u.stuck = why;
+    u.stuckFor = kind;
+    u.stuckT = this.time;
   }
 
-  /** One of a fighting trade has no arms, and no rack has them. Say how they are come by. */
-  noWeapon(role: Fighter): void {
-    if (this.time - this.lastArmNote < 40) return;
-    this.lastArmNote = this.time;
-    const weapon = WEAPON_OF[role];
-    const made = recipeFor(weapon);
-    const one = RES_ONE[weapon] ?? weapon;
-    const shop = made ? BLOCKS[made.shop].name.toLowerCase() : 'bench';
-    let why = '';
-    let racks = 0;
-    for (const id of this.world.depots) if (this.world.blocks[id]!.type === BT.Rack) racks++;
-    let ordered = false;
-    let bench = false;
-    if (made) {
-      for (const id of this.world.workshops) {
-        const b = this.world.blocks[id]!;
-        if (b.type !== made.shop || !b.built) continue;
-        bench = true;
-        if (b.orders?.includes(weapon)) ordered = true;
+  /**
+   * Where work stands still for want of something, for the view to put a sign on: plans nobody can get
+   * on with (one sign to a stretch of wall), gather areas whose stores are full, workshops and furnaces
+   * that lack what they would work with or have nowhere to put it. It only reads the game.
+   */
+  placeSigns(out: PlaceSign[] = []): PlaceSign[] {
+    out.length = 0;
+    const w = this.world;
+    // (`at` holds each plan of the group: the middle of its footprint and its top.)
+    const groups = new Map<number, { x: number; z: number; n: number; at: number[]; why: PlaceSign['why']; kind: ResKind | null }>();
+    for (const id of w.blueprints) {
+      const b = w.blocks[id]!;
+      if (b.area) continue;
+      let why: PlaceSign['why'] | '' = '';
+      let kind: ResKind | null = null;
+      if (b.badUntil > this.time) why = 'path';
+      else if (!b.from) {
+        const lack = this.lackOf(b);
+        const ground = this.groundBuilt(b.type);
+        let wants = false, there = false;
+        for (const k of SPEND) {
+          if (!lack[k]) continue;
+          wants = true;
+          if (this.res[k] > 0 || (ground && this.lying(k) > 0)) there = true;
+          else if (!kind) kind = k;
+        }
+        if (wants && !there) why = 'need';
+      }
+      if (!why) continue;
+      const [bw, bh, bd] = extent(b.type, b.dir);
+      const key = ((b.x >> 3) * 64 + (b.z >> 3)) * 64 + (why === 'path' ? 31 : kind ? ALL_RES.indexOf(kind) : 30);
+      const mx = b.x + bw / 2, mz = b.z + bd / 2;
+      const g = groups.get(key);
+      if (g) {
+        g.x += mx;
+        g.z += mz;
+        g.n++;
+        g.at.push(mx, b.y + bh, mz);
+      } else groups.set(key, { x: mx, z: mz, n: 1, at: [mx, b.y + bh, mz], why, kind });
+    }
+    for (const g of groups.values()) {
+      if (out.length >= 24) break;
+      // The sign stands on a plan, not in the air between two: on the one nearest the middle of the
+      // group, at the top of what is planned in that place.
+      const cx = g.x / g.n, cz = g.z / g.n;
+      let best = 0, bestD = Infinity;
+      for (let i = 0; i < g.at.length; i += 3) {
+        const d = (g.at[i] - cx) ** 2 + (g.at[i + 2] - cz) ** 2;
+        if (d < bestD - 1e-6 || (d < bestD + 1e-6 && g.at[i + 1] > g.at[best + 1])) {
+          best = i;
+          bestD = d;
+        }
+      }
+      out.push({ x: g.at[best], y: g.at[best + 1] + 0.35, z: g.at[best + 2], why: g.why, kind: g.kind });
+    }
+    // A gather area with things in it that no store has room for.
+    for (const a of this.areas.values()) {
+      if (a.kind !== 'gather' || a.max <= 0 || out.length >= 30) continue;
+      for (let i = 0; i < GATHERED.length; i++) {
+        const k = GATHERED[i];
+        if (k === 'logs' || !(a.res & (1 << i)) || (a.there[i] ?? 0) <= 0 || this.enough(k) || this.takes(k)) continue;
+        const cx = (a.x0 + a.x1 + 1) / 2, cz = (a.z0 + a.z1 + 1) / 2;
+        out.push({ x: cx, y: this.terrain.h[colOf(Math.floor(cx), Math.floor(cz))] + 1.6, z: cz, why: 'full', kind: k });
+        break;
       }
     }
-    if (racks === 0) why = ' Build a weapon rack first: arms hang there until they are fetched.';
-    else if (made && !bench) why = ` Build ${/^[aeiou]/.test(shop) ? 'an' : 'a'} ${shop}.`;
-    else if (made && !ordered) why = ' Click the bench and ask for one: nothing is made there unasked.';
-    else if (this.roomFor(weapon) <= 0) why = ' No weapon rack has room for it: build another.';
-    else if (made) {
-      for (const k of ALL_RES) if ((made.r.in[k] ?? 0) > this.res[k]) { why = ` There is not enough ${RES_NAME[k]} in the stores for it.`; break; }
-      if (!why && this.jobMax.craft === 0) why = ' Give the workshops a hand in the Work panel.';
+    // A workshop that has been asked for something, or has work lying by, and cannot get on.
+    for (const id of w.workshops) {
+      if (out.length >= 36) break;
+      const b = w.blocks[id]!;
+      if (!b.built || b.demolish) continue;
+      const list = RECIPES[b.type];
+      if (!list) continue;
+      const bench = isBench(b.type);
+      if (bench && !b.orders?.length) continue;
+      const r = bench ? list.find((q) => q.out === b.orders![0]) : list[0];
+      if (!r || (!bench && this.enough(r.out))) continue;
+      let lackK: ResKind | null = null;
+      let some = false;
+      for (const k of ALL_RES) {
+        const need = r.in[k] ?? 0;
+        if (need <= 0) continue;
+        let m = this.res[k] + (b.got?.[k] ?? 0);
+        if (b.type === BT.Sawhorse) m += this.lying(k);
+        if (m < need) lackK ??= k;
+        if (m > 0) some = true;
+      }
+      let why: PlaceSign['why'] | '' = '';
+      let kind: ResKind | null = null;
+      // A bench was asked, so what it lacks is worth a sign; a saw or a loom with nothing lying by is simply idle.
+      if (lackK) {
+        if (bench) { why = 'need'; kind = lackK; }
+      } else if (some && this.roomFor(r.out) < r.n && !(b.type === BT.Sawhorse && this.wanted(r.out) > 0)) { why = 'full'; kind = r.out; }
+      if (!why) continue;
+      const [bw, bh, bd] = extent(b.type, b.dir);
+      out.push({ x: b.x + bw / 2, y: b.y + bh + 0.3, z: b.z + bd / 2, why, kind });
     }
-    const who = role === 'archer' || role === 'arbalist' ? `An ${role}` : `A ${role}`;
-    this.note(`${who} is waiting for a ${one}: it is made at ${/^[aeiou]/.test(shop) ? 'an' : 'a'} ${shop} from ${made ? costText(made.r.in) : 'what the stores hold'}, and they work as a builder until then.${why}`, 'warn');
+    for (const id of w.furnaces) {
+      if (out.length >= 40) break;
+      const b = w.blocks[id]!;
+      if (!b.built || b.demolish) continue;
+      const ore = b.got?.ore ?? 0, brim = b.got?.brim ?? 0;
+      let why: PlaceSign['why'] | '' = '';
+      let kind: ResKind | null = null;
+      if (b.stock >= FURNACE.plate) { why = 'full'; kind = 'iron'; }
+      else if (ore >= FURNACE.ore && brim < FURNACE.brim && this.res.brim <= 0) { why = 'need'; kind = 'brim'; }
+      else if (brim >= FURNACE.brim && ore < FURNACE.ore && this.res.ore <= 0) { why = 'need'; kind = 'ore'; }
+      if (!why) continue;
+      const [bw, bh, bd] = extent(b.type, b.dir);
+      out.push({ x: b.x + bw / 2, y: b.y + bh + 0.3, z: b.z + bd / 2, why, kind });
+    }
+    return out;
+  }
+
+  /** Nowhere to put more of this: the hand that found it so says it. */
+  noRoom(kind: ResKind, by: Unit | null = null): void {
+    if (by) this.stuckOn(by, 'full', kind);
+  }
+
+  /** One of a fighting trade has no arms, and no rack has them. */
+  noWeapon(u: Unit): void {
+    if (isFighter(u.role)) this.stuckOn(u, 'need', WEAPON_OF[u.role]);
   }
 
   /** Material from a digging was tipped out because no store had room for it. */
-  spilled(kind: ResKind, n: number): void {
+  spilled(u: Unit, kind: ResKind, n: number): void {
     this.stats.spilled += n;
-    if (this.time - this.lastSpillNote < 45) return;
-    this.lastSpillNote = this.time;
-    this.note(`No stockpile has room for the ${RES_NAME[kind]} from the diggings: it is left lying where it was dug. Lay out stockpiles and it is carried in.`, 'warn');
+    this.stuckOn(u, 'full', kind);
   }
 
-  /** The builders are waiting for something. Say what, and where it comes from. */
-  shortage(c?: Cost): void {
-    if (this.time - this.lastShortNote < 25) return;
-    this.lastShortNote = this.time;
+  /** A builder is waiting for something that no stockpile has. */
+  shortage(c: Cost | undefined, u: Unit | null = null): void {
+    if (!u) return;
     let kind: ResKind | null = null;
     if (c) for (const k of SPEND) if ((c[k] ?? 0) > this.res[k]) { kind = k; break; }
-    const what = kind ? RES_NAME[kind] : 'materials';
-    const lying = kind ? this.looseTotal(kind) : 0;
-    let how = '';
-    if (lying > 0) how = ` ${resText(kind!, lying)} lie loose on the ground: only what is on a stockpile is built with. Give it one with room.`;
-    else if (kind === 'wood') how = this.res.logs > 0 ? ' Logs are waiting for the sawhorse: raise "Workshops" in the Work panel.' : ' Planks are sawn from logs: mark a gather area over a wood.';
-    else if (kind === 'stone') {
-      how = this.res.gravel > 0
-        ? ` Stone is set from gravel: a stockpile full of it - ${GRAVEL.per}, four loads - is set into ${GRAVEL.makes} long stones. Give the gravel a stockpile of its own.`
-        : ` Stone is set from gravel: every cube of grey rock dug, and every load broken from a boulder, is ${LOAD} gravel, and a stockpile full of it (${GRAVEL.per}) is set into ${GRAVEL.makes} long stones.`;
-    } else if (kind === 'iron') how = ` Iron is smelted at a furnace, ${FURNACE.ore} ore and ${FURNACE.brim} brimglass to the bar: it works by itself as long as the crew keeps it fed.`;
-    else if (kind === 'rope') how = ' Rope is made from flax at a loom.';
-    else if (kind === 'parts') how = ' Metal parts are filed from iron at a fitter\'s bench: click the bench and ask for them.';
-    else if (kind === 'brim') how = ' Brimglass shows yellow in the rock, and lies under the vents: dig it out, or mine for it.';
-    else if (kind && LAMP_ITEMS.includes(kind)) {
-      const made = recipeFor(kind);
-      how = ` A ${RES_ONE[kind]} is put together at a lamp bench from ${made ? costText(made.r.in) : 'iron and brimglass'}, and stands on a stockpile until a builder sets it up. Nothing is made there unasked: click the bench and ask for one.`;
-    }
-    this.note(`Not enough ${what} on the stockpiles for the blueprints - the builders are waiting.${how}`, 'warn');
+    this.stuckOn(u, 'need', kind);
   }
-
-  private lastClimbNote = -1000;
 
   /** One of the crew has no way to walk home from where they stand, and climbs out. */
   climbsOut(u: Unit): void {
     this.world.ev({ t: 'climbOut', id: u.id, x: u.x, y: u.y, z: u.z });
-    if (this.time - this.lastClimbNote < 120) return;
-    this.lastClimbNote = this.time;
-    this.note(`${u.name || 'One of the crew'} had no way to walk from there, and climbs out. Stairs, or a gate, keep the way open.`, 'info');
+    this.stuckOn(u, 'path');
   }
 
-  cannotReach(): void {
+  /** A builder could not get to a blueprint. */
+  cannotReach(u: Unit | null = null): void {
     this.unreachable++;
-    if (this.time - this.lastReachNote < 30) return;
-    this.lastReachNote = this.time;
-    this.note('Some blueprints are out of reach. Builders place two cells above their feet and jump up one block at a time - give them stairs.', 'warn');
+    if (u) this.stuckOn(u, 'path');
   }
 
   /** The crew will not dig a hole it cannot get out of. */
@@ -1135,7 +1237,7 @@ export class Game {
   pitNote(): void {
     if (this.time - this.lastPitNote < 240) return;
     this.lastPitNote = this.time;
-    this.note('The diggers are leaving steps so they can get out of the pit: there is no place at its edge for a ladder. Build stairs down into it and they will dig the rest.', 'info');
+    this.note('Pit: steps left to climb out. Build stairs to dig the rest.', 'info');
   }
 
   // ---- goods lying loose ----------------------------------------------------------------------
@@ -1354,7 +1456,6 @@ export class Game {
         for (const k of ALL_RES) if ((r.in[k] ?? 0) > 0 && (b.got?.[k] ?? 0) > 0) begun = true;
         if (begun) return r;
         // It is wanted and could be made, but there is nowhere to put it: that is worth saying.
-        if (say) this.noRoom(r.out, true);
         continue;
       }
       return r;
@@ -1553,7 +1654,8 @@ export class Game {
 
   spawnEnemy(kind: UnitKind, cell: number): Unit {
     const u = makeUnit(this.nextUnitId++, kind, 1, cell, this.rand);
-    const scale = 1 + 0.07 * (this.day - 1);
+    // Tougher night by night: quickly up to the bronze night, slowly from there on (a long game is not to be an arms race).
+    const scale = 1 + RAID_HP.early * (Math.min(this.day, MEDALS[0]) - 1) + RAID_HP.late * Math.max(0, this.day - MEDALS[0]);
     u.maxHp = Math.round(u.maxHp * scale);
     u.hp = u.maxHp;
     u.spawnT = 1.1;
@@ -1631,7 +1733,7 @@ export class Game {
         }
       }
       if (!pick) {
-        this.note('Nobody is left to put under arms.', 'warn');
+        this.note('Nobody left to arm.', 'warn');
         return false;
       }
       pick.job = JOB_IDLE;
@@ -1734,7 +1836,7 @@ export class Game {
   /** Mark out a place of work. Null when there are too many already. */
   addArea(kind: AreaKind, x0: number, z0: number, x1: number, z1: number, res = 0, max: number = WORK.hands): WorkArea | null {
     if (this.areas.size >= WORK.most) {
-      this.note(`No more than ${WORK.most} places of work at once: close one first.`, 'warn');
+      this.note(`At most ${WORK.most} work areas.`, 'warn');
       return null;
     }
     const a: WorkArea = {
@@ -2107,7 +2209,7 @@ export class Game {
   }
 
   /** `lane`, as a function to hand to `walk`. */
-  readonly laneFn = (u: Unit, to: number, last: boolean, dt: number): boolean => this.lane(u, to, last, dt);
+  laneFn = (u: Unit, to: number, last: boolean, dt: number): boolean => this.lane(u, to, last, dt);
 
   /** What a fall of so many cells does to a unit that lands on its feet or its head. The maw is too heavy to care. */
   fallHurt(u: Unit, fell: number): void {
@@ -2141,6 +2243,13 @@ export class Game {
       });
       if (!hit) continue;
       const o = hit as Unit;
+      if (this.nav.nearBrink(u.cell) || this.nav.nearBrink(o.cell)) {
+        // On a brink, or a step from one, nobody runs anybody down: the two pull up, and let each other by.
+        this.stats.jostles++;
+        u.spare = o.spare = BUMP.spare;
+        u.wait = o.wait = 0;
+        continue;
+      }
       const d = Math.hypot(o.x - u.x, o.z - u.z);
       const sx = d > 1e-3 ? (o.x - u.x) / d : 1, sz = d > 1e-3 ? (o.z - u.z) / d : 0;
       const ovx = o.seg ? o.vx : 0, ovz = o.seg ? o.vz : 0;
@@ -2300,7 +2409,15 @@ export class Game {
       if (o && this.makeWay(o, u, to)) return false;
       if (this.goRound(u, to, last)) return false;
     }
-    if (u.wait < BUMP.wait) return false;
+    // On a brink - a pit's rim, a ledge, a wall top - they wait longer, and then squeeze past with care:
+    // nobody is run down where the fall would kill.
+    const narrow = this.nav.brink(u.cell) || this.nav.brink(to);
+    if (u.wait < (narrow ? BUMP.hold : BUMP.wait)) return false;
+    if (narrow) {
+      u.spare = BUMP.spare;
+      if (o) o.spare = Math.max(o.spare, BUMP.spare);
+      return take(rx * 0.5, rz * 0.5, true);
+    }
     // Waited long enough: go, and never mind who is standing there - straight at them, across the cell
     // where they stand in it, so that it is a collision and not a lucky squeeze past.
     this.stats.shoves++;
@@ -2366,7 +2483,7 @@ export class Game {
       this.crew--;
       // The lamp makes them again: over two full days, ready on the morning after.
       this.making.push({ born: this.time, due: this.time + this.untilDawn + SOULS.days * (DAY_LEN + NIGHT_LEN), day: this.day + SOULS.days + 1, name: u.name });
-      this.note(`${u.name || 'One of the crew'} has fallen. The lamp makes their soul again: it is ready on the morning of day ${this.day + SOULS.days + 1}.`, 'bad');
+      this.note(`${u.name || 'One of the crew'} has fallen. Back on day ${this.day + SOULS.days + 1}.`, 'bad');
       this.world.ev({ t: 'spirit', x: u.x, y: u.y + 0.8, z: u.z, n: this.making.length });
       // What was being carried lies where it fell.
       const cx = Math.floor(u.x), cz = Math.floor(u.z), cy = cellY(u.cell);
@@ -2877,17 +2994,15 @@ export class Game {
     w.lightDirty = true;
     w.ev({ t: 'cairnLit', id: c.id, x: c.x + 0.5, y: c.y + 2, z: c.z + 0.5, n: was ? 1 : 0 });
     if (was) for (const u of this.units) if (u.alive && u.gloom === c.id) u.burn = true;
+    if (this.goal === 'lights' && !this.peaceful && !this.endless && this.state === 'playing' && w.cairns.every((o) => o.lit)) {
+      this.state = 'won';
+      w.ev({ t: 'won' });
+    }
     const cold = w.cairns.filter((o) => !o.lit && !o.foe).length;
     const drowned = w.cairns.filter((o) => o.foe).length;
     const rest = [cold ? `${cold} still cold` : '', drowned ? `${drowned} still drowned` : ''].filter((s) => s).join(', ');
     const where = this.compassOf(colOf(c.x, c.z));
-    this.note(
-      (was
-        ? `The drowned light on the ${where} island burns clean. Its raiders stay in the sea from tonight, and it is yours: wards work in its light, and the lamp makes one more soul each dawn.`
-        : `The cairn light on the ${where} island burns again. Wards work in its light, and the lamp makes one more soul each dawn.`) +
-        (rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ' Every light on the water is yours.'),
-      'good',
-    );
+    this.note(`${was ? 'Drowned light' : 'Cairn'} on the ${where} island: yours.${rest ? ` ${rest[0].toUpperCase()}${rest.slice(1)}.` : ' Every light is yours.'}`, 'good');
   }
 
   /** The kindling ward at work on a cairn, if there is one. */
@@ -2905,7 +3020,7 @@ export class Game {
     if (!c.told) {
       c.told = true;
       c.nextCall = this.time + 6;
-      this.note('The drowned light fights the kindling: things are coming out of the water around it. Guard the ward until the light burns clean.', 'warn');
+      this.note('The drowned light fights back: guard the ward.', 'warn');
     }
     if (this.time < c.nextCall) return;
     c.nextCall = this.time + DROWNED.every;
@@ -3003,7 +3118,6 @@ export class Game {
       this.stats.revived++;
       this.world.ev({ t: 'revived', id: u.id, x: u.x, y: u.y, z: u.z, n: this.souls });
     }
-    if (n) this.note(n === 1 ? 'A soul walks out of the light and takes up a body.' : `${n} souls walk out of the light.`, 'good');
     return n;
   }
 
@@ -3162,7 +3276,7 @@ export class Game {
     if (n.kind !== 'tree' && n.kind !== 'flax') return;
     const [least, spread] = REGROW[n.kind];
     const w = this.world;
-    w.regrow.push({ x: n.x, z: n.z, at: this.time + (DAY_LEN + NIGHT_LEN) * (least + this.rand() * spread), kind: n.kind });
+    w.regrow.push({ x: n.x, z: n.z, at: this.time + least + this.rand() * spread, kind: n.kind });
     w.regrow.sort((a, b) => a.at - b.at);
   }
 
@@ -3184,7 +3298,7 @@ export class Game {
     const b = w.blockAt(x, y, z);
     if (b && !b.built && b.y === y) {
       w.removeBlock(b, 'cancel');
-      this.note(`The ground was dug from under a planned ${BLOCKS[b.type].name.toLowerCase()}: the plan is given up.`, 'info');
+      this.note('Plan dropped: the ground under it was dug away.', 'info');
     }
   }
 
@@ -3354,6 +3468,7 @@ export class Game {
       return true;
     });
     if (apart.length) free = apart;
+    const anywhere = free;
     if (this.landing.length) {
       // Each archer takes one of the landing sites, so every threatened side gets its share.
       const s = this.landing[u.id % this.landing.length];
@@ -3368,21 +3483,260 @@ export class Game {
       free = Array.from({ length: 24 }, (_, i) => free[Math.floor(i * step)]);
     }
     if (free.includes(u.station)) return u.station;
-    const path = this.nav.findPath(u.cell, free, 5000);
+    let path = this.nav.findPath(u.cell, free, 5000);
+    // No way up on that side (a wall walk cut by a tower or a machine, a flight of stairs down): any
+    // wall top that can be reached is better than the ground.
+    if (!path && anywhere.length > free.length) {
+      if (anywhere.includes(u.station)) return u.station;
+      path = this.nav.findPath(u.cell, anywhere, 8000);
+    }
     if (!path) return -1;
     return path.length ? path[path.length - 1] : u.cell;
   }
 
   /** What will come ashore on night n. */
+  // ---- raiders filling their way through ------------------------------------------------------
+
+  private lastFill = -10;
+
+  /**
+   * Is the way through known for a raider that the cost field does not reach? 2: yes, as far as there
+   * is one; 1: it is being worked out - wait; 0: there is nothing to work out.
+   */
+  fillReady(e: Unit): number {
+    const nav = this.nav;
+    const w = this.world;
+    // (The way through is worked out from where the tide's own field reaches: that one first.)
+    if (nav.eVersion !== w.navVersion) return 1;
+    if (nav.fillCovers(e.cell)) return 2;
+    if (this.time - this.lastFill < 0.5) return 1;
+    this.lastFill = this.time;
+    let x0 = MAP, z0 = MAP, x1 = -1, z1 = -1;
+    for (const u of this.units) {
+      if (!u.alive || u.team !== 1 || u.gloom || u.rag || nav.eDist[u.cell] < Infinity) continue;
+      const x = cellX(u.cell), z = cellZ(u.cell);
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (z < z0) z0 = z;
+      if (z > z1) z1 = z;
+    }
+    if (x1 < 0) return 0;
+    nav.buildFillField(x0 - SIEGE.pad, z0 - SIEGE.pad, x1 + SIEGE.pad, z1 + SIEGE.pad);
+    return nav.fillCovers(e.cell) ? 2 : 0;
+  }
+
+  /** The columns of the way through ahead of a cell (as far as it is known): where no cube is taken from. */
+  fillAhead(cell: number): Set<number> {
+    const nav = this.nav;
+    const out = new Set<number>();
+    for (let i = 0; i < 48; i++) {
+      const f = nav.fillStep(cell);
+      if (!f) break;
+      cell = f.to;
+      out.add(colOf(cellX(cell), cellZ(cell)));
+    }
+    return out;
+  }
+
+  /** Roofs with nothing to hold them: the top cell of the hollow under each, and when it comes down. */
+  readonly loose = new Map<number, number>();
+  private creakT = 0;
+  private readonly roofScratch: number[] = [];
+
+  /**
+   * Mined-out roofs: look at those near where something changed; one with nothing to hold it starts
+   * to creak, and comes down when its time is up - unless it has been propped by then.
+   */
+  private tickRoofs(dt: number): void {
+    const w = this.world;
+    const t = this.terrain;
+    const s = MINE.span;
+    if (w.roofTouched.length) {
+      const seen = new Set<number>();
+      const tops = this.roofScratch;
+      for (const c of w.roofTouched.splice(0, w.roofTouched.length)) {
+        const cx = c % MAP, cz = (c / MAP) | 0;
+        for (let dz = -s; dz <= s; dz++) {
+          for (let dx = -s; dx <= s; dx++) {
+            const x = cx + dx, z = cz + dz;
+            if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) continue;
+            const n = z * MAP + x;
+            if (seen.has(n) || !t.caveN[n]) continue;
+            seen.add(n);
+            tops.length = 0;
+            w.roofsOf(n, tops);
+            for (const cell of tops) {
+              if (w.roofHeld(x, cellY(cell), z)) this.loose.delete(cell);
+              else if (!this.loose.has(cell)) {
+                this.loose.set(cell, this.time + MINE.creak);
+                w.ev({ t: 'roofLoose', x: x + 0.5, y: cellY(cell) + 1, z: z + 0.5 });
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!this.loose.size) return;
+    this.creakT += dt;
+    const creak = this.creakT >= 1.1;
+    if (creak) this.creakT = 0;
+    let said = 0;
+    const due: number[] = [];
+    for (const [cell, at] of this.loose) {
+      const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+      // Still a roofed hollow, and still nothing holding it?
+      if (!t.cave[cell] || t.cave[cell + MAP * MAP] || y >= t.h[colOf(x, z)] - 1 || w.roofHeld(x, y, z)) {
+        this.loose.delete(cell);
+        continue;
+      }
+      if (this.time < at) {
+        // The nearer its time, the more it sheds.
+        if (creak && said < 10 && this.rand() < 0.45 + 0.55 * (1 - (at - this.time) / MINE.creak)) {
+          said++;
+          w.ev({ t: 'creak', x: x + 0.5, y: y + 1, z: z + 0.5, n: at - this.time < MINE.creak * 0.35 ? 1 : 0 });
+        }
+        continue;
+      }
+      due.push(cell);
+    }
+    if (!due.length) return;
+    // One at a time, the middle of the patch first: what has come down holds up what is next to it.
+    let worst = due[0], most = -1;
+    for (const cell of due) {
+      const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+      let near = 0;
+      for (let dz = -s; dz <= s; dz++) for (let dx = -s; dx <= s; dx++) if (this.loose.has(idx(x + dx, y, z + dz))) near++;
+      if (near > most) {
+        most = near;
+        worst = cell;
+      }
+    }
+    this.loose.delete(worst);
+    this.caveIn(worst);
+  }
+
+  /** A roof comes down on whoever is under it. */
+  private caveIn(cell: number): void {
+    const w = this.world;
+    const x = cellX(cell), yT = cellY(cell), z = cellZ(cell);
+    const under: Unit[] = [];
+    for (const u of this.units) {
+      if (!u.alive || u.rag) continue;
+      const uy = cellY(u.cell);
+      if (cellX(u.cell) === x && cellZ(u.cell) === z && uy <= yT && this.terrain.cave[idx(x, uy, z)]) under.push(u);
+    }
+    const n = w.caveIn(cell);
+    if (!n) return;
+    this.stats.caved++;
+    for (const u of under) {
+      // Thrown clear into what is still open beside it; with nowhere to go, it is buried.
+      const out = this.nav.nearestStandable(x, cellY(u.cell), z, 3, u.team === 1);
+      if (out < 0) {
+        this.hurt(u, 9999, 0, 0, 0, false, true);
+        continue;
+      }
+      u.cell = out;
+      u.x = cellX(out) + 0.5;
+      u.z = cellZ(out) + 0.5;
+      u.y = this.nav.footY(out, u.x, u.z);
+      u.path = null;
+      u.seg = null;
+      this.hurt(u, MINE.hurt, u.x - (x + 0.5), 0, u.z - (z + 0.5), false, true);
+      if (u.alive) u.stun = Math.max(u.stun, 1.5);
+    }
+    // What stood on the ground over it goes down with it.
+    this.undermined(x, z, x + 0.5, z + 0.5);
+  }
+
+  /** Columns the raiders have raised: their causeways. No cube is taken out of one. (Forgotten at dawn.) */
+  readonly causeway = new Set<number>();
+
+  /** May a raider standing at the level `ey` take a cube out of this column? Bare ground, level with it or one above, no causeway, and not where it would leave a step of two for those who come after. */
+  cubeOk(c: number, ey: number, not: Set<number>): boolean {
+    const w = this.world;
+    const t = this.terrain;
+    const h = t.h;
+    const sx = c % MAP, sz = (c / MAP) | 0;
+    if (sx < 2 || sz < 2 || sx >= MAP - 2 || sz >= MAP - 2) return false;
+    const H = h[c];
+    if (not.has(c) || this.causeway.has(c) || (H !== ey && H !== ey + 1)) return false;
+    if (w.colBlocked[c] || w.colTop[c] || w.cellBlock[idx(sx, H, sz)] || t.caveN[c] || !w.canDig(sx, sz) || (t.sea[c] && H <= SEA)) return false;
+    for (let d = 0; d < 4; d++) if (h[colOf(sx + DIR4X[d], sz + DIR4Z[d])] === H + 1) return false;
+    return true;
+  }
+
+  /** The column a raider standing in `cell` could take a cube out of (none of the columns in `not`), or -1. */
+  cubeSourceAt(cell: number, not: Set<number>): number {
+    const ex = cellX(cell), ey = cellY(cell), ez = cellZ(cell);
+    let best = -1, bestScore = -1;
+    for (let k = 0; k < 8; k++) {
+      const c = colOf(ex + ROUND_X[k], ez + ROUND_Z[k]);
+      if (!this.cubeOk(c, ey, not)) continue;
+      const score = (this.terrain.h[c] - ey) * 10 + hash2(c % MAP, (c / MAP) | 0, cell);
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * For a raider at the head of the causeway with no cube in hand: the way to where the ground gives
+   * one (empty: right where it stands), with the column to take it from in `e.src`. Null: enough of
+   * them are carrying already - wait. False: the ground near gives none at all.
+   */
+  cubeWay(e: Unit): number[] | null | false {
+    let busy = 0;
+    for (const u of this.units) if (u.alive && u.team === 1 && u !== e && (u.cube || u.path)) busy++;
+    if (busy >= SIEGE.hands) return null;
+    // Not out of the way ahead, nor from under its own feet.
+    const not = this.fillAhead(e.cell);
+    not.add(colOf(cellX(e.cell), cellZ(e.cell)));
+    const way = this.nav.fetchWay(e.cell, (c) => this.cubeSourceAt(c, not) >= 0, SIEGE.fetch);
+    if (!way) return false;
+    e.src = this.cubeSourceAt(way.length ? way[way.length - 1] : e.cell, not);
+    return way;
+  }
+
+  /** A raider takes a cube out of the ground. */
+  raiderDig(e: Unit, col: number): boolean {
+    const x = col % MAP, z = (col / MAP) | 0;
+    if (this.world.dig(x, z) < 0) return false;
+    this.stats.moved++;
+    this.world.ev({ t: 'raiderDig', id: e.id, x: x + 0.5, y: this.terrain.h[col], z: z + 0.5 });
+    return true;
+  }
+
+  /** A raider sets its cube down on a column: the ground there comes up by one. */
+  raiderFill(e: Unit, x: number, z: number): boolean {
+    const w = this.world;
+    const c = colOf(x, z);
+    if (w.colBlocked[c] || w.colTop[c] || w.cellBlock[idx(x, this.terrain.h[c], z)]) return false;
+    w.fillAt(x, z);
+    this.causeway.add(c);
+    w.ev({ t: 'raiderFill', id: e.id, x: x + 0.5, y: this.terrain.h[c], z: z + 0.5 });
+    return true;
+  }
+
   raidPlan(n: number): Record<UnitKind, number> {
+    // A maw comes with every medal night and on no other: one for bronze, two for silver, three for gold.
+    // (Capture the lights: one, every seventh night - and there the raids stop growing after a while, for
+    // that game ends when the lights are lit, not when the nights are counted.)
+    const maw = n % MEDALS[0] === 0 ? (this.goal === 'lights' ? 1 : n / MEDALS[0]) : 0;
+    if (this.goal === 'lights' && n > RAID_CAP) n = RAID_CAP;
+    // The first night is quiet: the hold begins with nothing but the beacon and three hands. What comes
+    // after grows slowly - the nights are there to be built for, not to be raced against - and no faster
+    // than the crew does, a hand a day. Up to the bronze night it climbs night by night; from there to
+    // gold one more scuttler comes each night, and one more breaker and lobber every fourth.
+    const early = Math.min(n, MEDALS[0]);
+    const late = Math.max(0, n - MEDALS[0]);
     return {
       worker: 0,
-      // The first night is quiet: the hold begins with nothing but the beacon. What comes after grows slowly:
-      // the nights are there to be built for, not to be raced against.
-      scuttler: n >= 2 ? 3 * (n - 1) : 0,
-      breaker: n >= 4 ? n - 3 : 0,
-      lobber: n >= 5 ? n - 4 : 0,
-      maw: n === FINAL_NIGHT ? 1 : n > FINAL_NIGHT ? 1 + ((n - FINAL_NIGHT) >> 1) : 0,
+      scuttler: n >= 2 ? 2 * (early - 1) + late : 0,
+      breaker: n >= 4 ? ((early - 2) >> 1) + (late >> 2) : 0,
+      lobber: n >= 5 ? ((early - 3) >> 1) + (late >> 2) : 0,
+      maw,
     };
   }
 
@@ -3438,25 +3792,21 @@ export class Game {
     if (list.length === 0) {
       // The first night: nothing comes yet, and nothing is marked on the shore.
       this.landing = [];
-      this.note(`Night ${n} is coming, and the water is still. Tomorrow night the first of them come ashore.`, 'info');
+      this.note(`Night ${n}: quiet. They come tomorrow night.`, 'info');
       return;
     }
-    this.note(
-      `Night ${n} is coming. Shapes in the water off the ${names.join(' and ')} shore.` +
-        (from.length ? ` The drowned light${from.length > 1 ? 's' : ''} on the ${from.join(' and ')} island${from.length > 1 ? 's send their' : ' sends its'} own.` : ''),
-      'warn',
-    );
+    this.note(`Night ${n}: raiders from the ${names.join(' and ')}${from.length ? `, and from the drowned light${from.length > 1 ? 's' : ''}` : ''}.`, 'warn');
     // Two things a new keeper tends to miss.
     const archers = this.countRole('archer');
     if (this.armedCount() === 0) {
-      this.note('Nobody is armed. In the Work panel, put some hands under arms before dark - halberdiers, knights, arbalists or archers: each takes theirs from a weapon rack, and a bench makes them when you ask it to.', 'warn');
+      this.note('Nobody is armed: open Defence (O).', 'warn');
     } else if (!this.tipWalls && archers > 0 && this.world.structs.size >= 12) {
       const bats = new Set(this.battlements());
       let up = false;
       for (const u of this.units) if (u.alive && u.team === 0 && u.role === 'archer' && bats.has(u.station)) up = true;
       if (!up) {
         this.tipWalls = true;
-        this.note('Your archers are on the ground, where a wall only blocks their view. Give them steps - a block one high beside a block two high - and they man the wall top by themselves.', 'info');
+        this.note('Archers want a wall top: give them steps up.', 'info');
       }
     }
   }
@@ -3467,11 +3817,17 @@ export class Game {
     // By day the beacon mends itself, once the shore is clear.
     const bc = this.world.beacon;
     if (!this.night && bc.hp > 0 && bc.hp < bc.maxHp && this.enemies - this.wardens <= 0) bc.hp = Math.min(bc.maxHp, bc.hp + BEACON_MEND * dt);
+    // And so do the crew's wounds: whoever was hurt in the night is whole again by the afternoon.
+    if (!this.night && this.enemies - this.wardens <= 0) {
+      for (const u of this.units) {
+        if (u.alive && u.team === 0 && u.hp < u.maxHp && !u.rag) u.hp = Math.min(u.maxHp, u.hp + (u.maxHp / CREW_MEND) * dt);
+      }
+    }
     // On the morning of the second day: the one thing that loses the first raid. (The first night is quiet.)
     if (!this.tipArm && this.day === 2 && this.clock >= 20) {
       this.tipArm = true;
       if (!this.peaceful && FIGHTERS.every((r) => this.countRole(r) === 0)) {
-        this.note('Tonight the first of them come ashore. In the Work panel, put two or three hands under arms - halberdiers, knights, arbalists or archers. Each takes their arms from a weapon rack: ask a bench to make them. Unarmed crew can only shelter in the tower.', 'info');
+        this.note('Raiders come tonight: arm two or three in Defence (O).', 'info');
       }
     }
     if (!this.warned && this.clock >= d - DUSK_WARN) {
@@ -3552,17 +3908,19 @@ export class Game {
     this.souls += arrived;
     const bc = this.world.beacon;
     if (arrived) this.world.ev({ t: 'charged', x: bc.x + BEACON.half, y: bc.y + BEACON.lamp, z: bc.z + BEACON.half });
+    this.causeway.clear();
     this.world.ev({ t: 'dawn', n: this.day, a: arrived });
-    if (survived === FINAL_NIGHT && !this.endless && !this.peaceful) {
+    // Survive the tide: a medal for every seventh night held, and the third is the last of the tale.
+    const medal = this.peaceful || this.goal !== 'tide' ? 0 : MEDALS.indexOf(survived) + 1;
+    if (medal > this.medal) {
+      this.medal = medal;
+      this.world.ev({ t: 'medal', n: medal });
+    }
+    if (medal > 0 && survived === FINAL_NIGHT && !this.endless) {
       this.state = 'won';
       this.world.ev({ t: 'won' });
     } else {
-      this.note(
-        this.souls > 0
-          ? `Dawn of day ${this.day}. ${this.souls === 1 ? 'A soul dances' : `${this.souls} souls dance`} by the lamp: click the beacon to call ${this.souls === 1 ? 'it' : 'them'} out.`
-          : `Dawn of day ${this.day}.`,
-        'good',
-      );
+      if (this.souls > 0) this.note(`${this.souls === 1 ? 'A soul waits' : `${this.souls} souls wait`} at the lamp: click the lighthouse.`, 'good');
     }
   }
 
@@ -3570,6 +3928,7 @@ export class Game {
 
   update(dt: number): void {
     const w = this.world;
+    if (this.placing) return;
     if (this.state === 'lost') {
       // Let the rubble settle, nothing else.
       this.phys.step(dt, this.waterLevel);
@@ -3582,6 +3941,7 @@ export class Game {
     }
 
     if (w.lightDirty) w.refreshLight();
+    if (w.roofTouched.length || this.loose.size) this.tickRoofs(dt);
     if (w.structDirty) this.collapse();
     if (this.blasts.length) {
       const list = this.blasts.splice(0, this.blasts.length);
@@ -3662,6 +4022,14 @@ export class Game {
         this.settleLoose();
       }
       this.sweepKept();
+      // The ways have changed: what was out of reach may not be any more, so nothing waits out a long wait.
+      if (this.putOffV !== w.navVersion) {
+        this.putOffV = w.navVersion;
+        for (const id of w.blueprints) {
+          const b = w.blocks[id]!;
+          if (b.badUntil > this.time + 2) b.badUntil = this.time + 2;
+        }
+      }
       this.unreachable = 0;
       for (const id of w.blueprints) if (w.blocks[id]!.badUntil > this.time) this.unreachable++;
       this.hints();
@@ -3696,31 +4064,31 @@ export class Game {
     // The beginning of a hold, in the order it has to go: a sawhorse, trees to fell, then stockpiles.
     const opening = this.openingHint();
     if (opening === 'sawhorse' && this.time > 25) {
-      this.hint('first', 'A hold begins with a sawhorse: it is in your hand already. Click near the lighthouse to lay it out (key 6 takes it up again): it is knocked together from a single felled log, brought from where its tree fell.');
+      this.hint('first', 'Start with a sawhorse: click near the lighthouse.');
     } else if (opening === 'trees' && this.time > 25) {
-      this.hint('area', 'The sawhorse wants a log, and nobody fells a tree until an area is marked for it. Press J (or key 9, or "Mark a gather area" in the Work panel) and drag over a wood.');
+      this.hint('area', 'The sawhorse wants a log: mark a gather area over trees (J).');
     } else if (opening === 'stockpile' && this.time > 25) {
-      this.hint('piles', 'There is nowhere to keep anything yet. Lay out a few stockpiles near the lighthouse (key 6): each costs two planks, which is what the sawhorse saws from one log, and takes one kind of thing.');
+      this.hint('piles', 'Now stockpiles (6): two planks each, one kind of thing each.');
     } else if (opening !== '') {
       // Under way: the crew is felling or sawing for it. Nothing more to say until the first stockpile stands.
     } else if (gathers === 0 && this.time > 45) {
-      this.hint('area', 'Nobody gathers until an area is marked for it. Press J (or key 9, or "Mark a gather area" in the Work panel) and drag over ground with trees and boulders on it.');
+      this.hint('area', 'Nothing is gathered until you mark a gather area (J).');
     } else if (r.logs >= 1 && !has(BT.Sawhorse) && this.time > 40) {
-      this.hint('sawhorse', 'Logs are no use until they are sawn into planks. Build a sawhorse: it costs a single log.');
+      this.hint('sawhorse', 'Logs need a sawhorse.');
     } else if (r.logs >= 8 && r.wood < 12 && this.jobMax.craft === 0 && has(BT.Sawhorse)) {
-      this.hint('crafter', 'Logs are piling up unsawn: nobody is allowed at the workshops. Raise "Workshops" in the Work panel.');
-    } else if (r.flax >= LOAD && !has(BT.Loom)) this.hint('loom', 'Flax is lying unused. A loom works it into rope, for bows, crossbows and war machines.');
-    else if (r.ore >= LOAD && !has(BT.Furnace)) this.hint('furnace', `Ore is no use raw. A furnace smelts it into iron by itself: ${FURNACE.ore} ore and ${FURNACE.brim} brimglass to the bar. The crew keeps it fed from the stockpiles.`);
+      this.hint('crafter', 'Logs lie unsawn: raise Workshops in Work (K).');
+    } else if (r.flax >= LOAD && !has(BT.Loom)) this.hint('loom', 'Flax needs a loom: it makes rope.');
+    else if (r.ore >= LOAD && !has(BT.Furnace)) this.hint('furnace', 'Ore needs a furnace: it makes iron.');
     else if (r.ore >= FURNACE.ore && r.brim < FURNACE.brim && has(BT.Furnace)) {
-      this.hint('brim', 'The furnace is cold: it needs brimglass. It shows yellow in the bare rock of the mountains, and lies under the vents: mark a gather area over the vents, dig it out, or sink a mine for it.');
+      this.hint('brim', 'The furnace needs brimglass: yellow in the rock, and under the vents.');
     } else if (r.iron >= 2 && has(BT.Furnace) && !this.benchStands() && this.time > 120) {
-      this.hint('bench', 'Iron is waiting on the furnace\'s plate. Arms, lamps and metal parts are made at benches - the armourer\'s, the bowyer\'s, the fitter\'s, the lamp bench - and only when you ask: click a bench and add work with +.');
+      this.hint('bench', 'Iron is ready. Build a bench, click it, and order with +.');
     } else if (this.day >= 2 && r.rope < 2 && r.flax === 0 && fresh('flax')) {
-      this.hint('forager', 'Rope is running low. Mark a gather area over the blue-flowered flax, and build a loom to work it.');
+      this.hint('forager', 'Low on rope: gather flax, build a loom.');
     } else if (this.day >= 2 && r.iron < 4 && r.ore === 0) {
-      this.hint('miner', 'Iron is running low. The rust-red outcrops give ore to a gather area, and mark where the lode lies in the rock beneath: dig there, or drive a mine into the mountain - the deep rock is the rich rock.');
+      this.hint('miner', 'Low on iron: gather ore, or mine the mountain.');
     } else if (this.jobCrew.idle >= 3 && this.time > 90 && gathers > 0) {
-      this.hint('idle', 'Hands are sitting idle by the lighthouse: every place of work has as many as it may have. Raise the number beside a gather area in the Work panel, or mark more work.');
+      this.hint('idle', 'Idle hands: raise a number in Work (K), or mark more work.');
     }
     if (this.hinted.size === before) {
       let tight: ResKind | null = null;
@@ -3733,13 +4101,13 @@ export class Game {
       let spans = false;
       for (const id of w.structs) if (w.blocks[id]!.type === BT.Span) spans = true;
       if (tight) {
-        this.hint('stock', `${RES_NAME[tight][0].toUpperCase()}${RES_NAME[tight].slice(1)} is lying loose with no stockpile to go to, and nothing is built from what lies on the ground. Lay out more stockpiles: each costs two planks, and takes one kind of thing (${PILE_CAPS[tight]} ${RES_NAME[tight]}).`);
+        this.hint('stock', `No stockpile has room for ${RES_NAME[tight]}: lay out more.`);
       } else if (dark) {
-        this.hint('dark', 'A ward stands outside the beacon\'s light and is dark. Carry the light to it with relay lamps: each must stand in the light of the beacon, a lit cairn or another lit relay.');
+        this.hint('dark', 'A ward is dark: relay lamps carry the light to it.');
       } else if (this.day >= 2 && !spans && this.clock > 20 && !this.night) {
-        this.hint('skerries', 'The islands across the water each hold a cold cairn light, and more rock and wood than this one. Find where a channel is narrowest and bridge it: a deck reaches as far as the posts and ropes at its ends can carry it.');
+        this.hint('skerries', 'The other islands hold cairn lights: bridge the narrowest channel.');
       } else if (spans && w.cairns.some((c) => !c.lit) && this.day >= 3 && !w.lamps.size) {
-        this.hint('cairn', 'The old cairn lights on the other islands can be woken, and each one lit brings one more soul to the lamp every morning. Build a lamp bench, ask it for a kindling ward, then set that within 3 cells of a cairn.');
+        this.hint('cairn', 'Wake a cairn: set a kindling ward within 3 cells of it.');
       }
     }
     if (this.hinted.size !== before) this.hintT = this.time;
@@ -3973,7 +4341,7 @@ export class Game {
         const n = colOf(nx, nz);
         if (w.digMark[n]) continue;
         const rise = h[n] - f;
-        if (!nav.standable(nx, h[n], nz) || w.terrain.reach[n] !== 1) continue;
+        if (!nav.standable(nx, h[n], nz) || !w.terrain.reach[n]) continue;
         if (rise >= 2 && rise <= LADDER.most) edge.push({ c, d, n, rise, dist: Math.abs(nx + 0.5 - hx) + Math.abs(nz + 0.5 - hz) });
       }
     }
@@ -4116,12 +4484,38 @@ export class Game {
    * gallery. It is two cells high, three where the floor steps (so that there is room to jump). Where too
    * little ground lies over it for a roof, it becomes an open cutting instead. Returns how many cells were marked.
    */
-  markMine(path: { x: number; z: number; f: number }[], max?: number): number {
+  markMine(path: { x: number; z: number; f: number }[], max?: number, pillars = false): number {
     const w = this.world;
     const t = w.terrain;
     const bc = w.beacon;
     let n = 0;
     let area: WorkArea | null = null;
+    const s = MINE.span;
+    const open = (x: number, y: number, z: number): boolean => {
+      const i = idx(x, y, z);
+      return y >= t.h[colOf(x, z)] || !!t.cave[i] || w.boreSet.has(i);
+    };
+    /**
+     * A gallery leaves pillars: would the roof - here, or over what is open already near - be left with
+     * nothing to hold it if the column (x, z) were mined out up to `top`?
+     */
+    const bares = (x: number, z: number, f: number, top: number): boolean => {
+      const col = colOf(x, z);
+      if (!w.roofHeld(x, top, z)) return true;
+      for (let dz = -s; dz <= s; dz++) {
+        for (let dx = -s; dx <= s; dx++) {
+          if (!dx && !dz) continue;
+          const nx = x + dx, nz = z + dz;
+          if (nx < 1 || nz < 1 || nx >= MAP - 1 || nz >= MAP - 1) continue;
+          for (let y = f; y <= top; y++) {
+            // A hollow next door with its roof at this level: does it hold without this column?
+            if (!open(nx, y, nz) || open(nx, y + 1, nz) || y + 1 >= t.h[colOf(nx, nz)]) continue;
+            if (!w.roofHeld(nx, y, nz, col)) return true;
+          }
+        }
+      }
+      return false;
+    };
     for (let i = 0; i < path.length; i++) {
       const p = path[i];
       if (p.x < 2 || p.z < 2 || p.x >= MAP - 2 || p.z >= MAP - 2) continue;
@@ -4147,6 +4541,7 @@ export class Game {
         }
         continue;
       }
+      if (pillars && bares(p.x, p.z, p.f, top)) continue; // left standing: a pillar of rock
       for (let y = p.f; y <= top; y++) {
         const cell = idx(p.x, y, p.z);
         if (!t.canCarve(p.x, y, p.z) || w.cellBlock[cell] || w.boreSet.has(cell)) continue;
@@ -4262,7 +4657,13 @@ export class Game {
     if (this.state !== 'won') return;
     this.endless = true;
     this.state = 'playing';
-    this.note('The fleet has come, and you stay on. The sea is not done with this rock.', 'info');
+  }
+
+  /** How many of the lights on the water burn for the hold, and how many there are. */
+  get lights(): { lit: number; all: number } {
+    let lit = 0;
+    for (const c of this.world.cairns) if (c.lit) lit++;
+    return { lit, all: this.world.cairns.length };
   }
 
   /** Cost of a set of planned cells, and whether the hold can pay for all of it right now. */

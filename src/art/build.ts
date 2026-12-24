@@ -286,6 +286,92 @@ export function ladder(rise: number): Geo {
   return model(parts, false);
 }
 
+/** A sloping cheek stone down one side of a flight: a finger proud of the noses of the steps. `z` is its middle. */
+function cheekStone(z: number, high = 0.2): Geo {
+  const cheek = Convex.box(0.996, 0.996 + Math.max(0, high - 0.2), 0.085).cut(-1, 1, 0, high / Math.SQRT2);
+  const k = Math.hypot(1, 1, 1.4);
+  cheek.cut(-1, 1, 1.4, (high + 0.042 * 1.4 - 0.02) / k);
+  cheek.cut(-1, 1, -1.4, (high + 0.042 * 1.4 - 0.02) / k);
+  const g = cheek.geo({ c: [P.stoneDark, P.stone], vary: 0.08, rough: 0.97 });
+  topTint(g, P.stoneLight, 0.35, 3);
+  return g.translate(0, Math.max(0, high - 0.2) / 2, z);
+}
+
+/**
+ * A stair stone: a flight and a block cut from one long stone, two cells long. The steps fill the
+ * -x cell and climb towards +x, between two cheeks that run on into the block; the block fills the
+ * +x cell, and the next stair stone stands on it. Origin: the middle of the two cells.
+ * `level` 0 is whole; 1 is hard hit.
+ */
+export function stairStone(level: number): Geo {
+  const steps = stairsBlock(level).translate(-0.5, 0, 0);
+  const block = (level ? stoneBroken(1) : stoneBlock(1)).translate(0.5, 0, 0);
+  const cheeks = model([cheekStone(-0.455), cheekStone(0.455)], false).translate(-0.5, 0, 0);
+  // A landing worn pale where the flight comes up onto the block.
+  const landing = box(0.5, 0.012, 0.8, { c: P.stoneLight, vary: 0.04, rough: 0.95 }).translate(0.27, 0.497, 0);
+  return merge([steps, block, cheeks, level ? null : model([landing], false)]);
+}
+
+/** The plain shape of a stair stone, for plans and the placing cursor: on the floor, about the middle of its two cells. */
+export function planStairStone(): Geo {
+  return merge([planStairs().translate(-0.5, 0, 0), box(0.98, 0.98, 0.98, { c: 0xffffff }, 0.02).translate(0.5, 0, 0)]);
+}
+
+/**
+ * Walled stairs: a flight with a cheek wall down one side (`hand` 1: the +z side, -1: the -z side),
+ * breast high above the steps all the way up, under a sloping coping. Climbs towards +x.
+ */
+export function sideStairs(hand: number, level: number): Geo {
+  const steps = stairsBlock(level);
+  const z = hand * 0.43;
+  const rise = 0.44; // how far the wall stands above the line of the steps
+  const wall = Convex.box(0.996, 1 + rise, 0.13);
+  // Its top follows the flight.
+  wall.cut(-1, 1, 0, (rise - rise / 2) / Math.SQRT2);
+  if (level === 1) wall.cut(0.5, 0.8, hand * 0.2, 0.5);
+  const g = wall.geo({ c: level ? P.stoneDark : [P.stoneDark, P.stone], vary: 0.08, rough: 0.97 }).translate(0, rise / 2, z);
+  // The coping: one sloping stone, a little wider than the wall.
+  const cope = box(Math.SQRT2 * 0.998, 0.07, 0.19, { c: [P.stone, P.stoneLight], vary: 0.06, rough: 0.94 }, 0.018).rotateZ(Math.PI / 4).translate(-0.025, rise + 0.022, z);
+  topTint(cope, P.stoneLight, 0.4, 3);
+  return merge([steps, model(level ? [g] : [g, cope], false)]);
+}
+
+/** The plain shape of walled stairs, for plans and the placing cursor. */
+export function planSideStairs(hand: number): Geo {
+  const wall = Convex.box(0.99, 1.44, 0.13).cut(-1, 1, 0, 0.22 / Math.SQRT2);
+  return merge([planStairs(), wall.geo({ c: 0xffffff }).translate(0, 0.22, hand * 0.43)]);
+}
+
+/**
+ * Wooden stairs: four plank treads on two strings, with a post under the head of each string.
+ * Fills one cell and climbs towards +x, its treads at the heights of a stone flight's.
+ * `level` 0 is whole; 1 has a tread gone and one split.
+ */
+export function woodStairs(level: number): Geo {
+  const r = rnd(613 + level * 23);
+  const parts: Geo[] = [];
+  const run = 1 / STEPS;
+  const DARK: Skin = { c: [P.woodDark, P.wood], vary: 0.09, rough: 0.92 };
+  for (let i = 0; i < STEPS; i++) {
+    if (level === 1 && i === 2) continue; // a tread gone
+    const h = (i + 0.5) / STEPS;
+    const split = level === 1 && i === 1;
+    const tread = box(run + 0.03, 0.05, 0.9, { c: split ? P.woodDark : [P.wood, P.woodLight], vary: 0.09, rough: 0.9 }, 0.01);
+    topTint(tread, P.woodLight, 0.3 + r() * 0.2, 3);
+    parts.push(tread.rotateZ(split ? -0.12 : 0).translate(-0.5 + (i + 0.5) * run, -0.5 + h - 0.025, 0));
+  }
+  for (const z of [-0.4, 0.4]) {
+    // The string: a plank on edge, sloping with the flight, under the treads.
+    parts.push(box(Math.SQRT2 * 0.96, 0.16, 0.05, DARK, 0.012).rotateZ(Math.PI / 4).translate(0.03, -0.14, z));
+    // A post under its head, and a foot block where it lands.
+    parts.push(box(0.075, 0.82, 0.075, DARK, 0.012).translate(0.44, -0.09, z));
+    parts.push(box(0.16, 0.06, 0.1, DARK, 0.012).translate(-0.4, -0.47, z));
+  }
+  // A tie between the two posts.
+  parts.push(box(0.05, 0.07, 0.8, DARK, 0.01).translate(0.44, -0.3, 0));
+  return model(parts, { ground: null, dist: 0.2, strength: 0.7 });
+}
+
 /** The plain shape of a flight of stairs, for plans and the placing cursor. Climbs towards +x. */
 export function planStairs(wide = 1): Geo {
   const parts: Geo[] = [];

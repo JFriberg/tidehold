@@ -22,11 +22,22 @@ export const DIR4X: readonly number[] = [1, 0, -1, 0];
 export const DIR4Z: readonly number[] = [0, 1, 0, -1];
 
 // ---- day cycle -------------------------------------------------------------------------------
-export const DAY_LEN = 200; // seconds of daylight
+export const DAY_LEN = 480; // seconds of daylight: eight minutes
 export const NIGHT_LEN = 115; // seconds of night
 export const DUSK_WARN = 40; // warning before nightfall
-export const FINAL_NIGHT = 7; // surviving this night wins the game
-export const FIRST_DAY_BONUS = 50; // extra daylight on day one
+/**
+ * Survive the tide: a medal for every seventh night held - bronze, silver, gold. The game goes on
+ * past the first two; the third is the last night of the tale.
+ */
+export const MEDALS: readonly number[] = [7, 14, 21];
+export const MEDAL_NAMES: readonly string[] = ['Bronze', 'Silver', 'Gold'];
+export const FINAL_NIGHT = MEDALS[MEDALS.length - 1]; // surviving this night wins the game
+/** Capture the lights: the raids stop growing after this night - the game ends when the lights are lit, not when the sea runs out. */
+export const RAID_CAP = 12;
+/** How much tougher a raider is for every night gone: up to the bronze night, and after it. (Night 7: 1.42 times; night 21: 1.56.) */
+export const RAID_HP = { early: 0.07, late: 0.01 };
+/** What a game is played for: holding out through the nights, or lighting every light on the water. */
+export type Goal = 'tide' | 'lights';
 
 // ---- what the ground is made of ---------------------------------------------------------------
 export const M_SAND = 0;
@@ -192,14 +203,74 @@ export enum BT {
   Door = 47,
   /** A gate all of iron, two cells wide and two high. */
   IronGate = 48,
-  /** Stairs two cells wide. `dir` 0-3 is the way they climb; the second cell lies to the side. */
-  LongStairs = 49,
+  /**
+   * A flight and a block in one stone, two cells long: the steps in the first cell, a whole block
+   * behind them. `dir` 0-3 is the way it climbs. The next one stands on its block, so a staircase of
+   * them carries itself.
+   */
+  StairStone = 49,
+  /** A flight with a cheek wall down one side. `dir` 0-3 is the way it climbs, +4 = the wall is on the other side. */
+  SideStairs = 50,
+  /** A flight of timber. */
+  WoodStairs = 51,
+  // More shaped stone (Tidehold's own kit, as above).
+  /** A parapet round an inner corner. */
+  ParapetV = 52,
+  /** A tooth for a wall top, under a flat cap. */
+  Merlon = 53,
+  /** The same under a pitched cap. */
+  MerlonGable = 54,
+  /** The same under a pointed cap. */
+  MerlonSpire = 55,
+  /** The same with a slit to shoot through. */
+  MerlonSlit = 56,
+  /** A pillar whose head spreads four ways to carry a floor. */
+  CrownPillar = 57,
+  /** A stout pier with a head that steps out four ways. */
+  CrownPier = 58,
+  /** A stone with a channel cut across its top. */
+  Channel = 59,
+  /** The same, the channel turning a corner. */
+  ChannelL = 60,
+  /** Three channels meeting. */
+  ChannelT = 61,
+  /** Four channels meeting. */
+  ChannelX = 62,
+  /** A channel that ends in the stone. */
+  ChannelEnd = 63,
+  // Carpentry: Tidehold's timber kit. Drawn and turned like the shaped stones.
+  /** A slender timber post: carries weight, walked past. The prop for a mine roof. */
+  Post = 64,
+  /** A squared beam on braces: reaches far. */
+  Beam = 65,
+  /** A wall panel: a timber frame filled with daub. */
+  Frame = 66,
+  /** A framed wall with a window in it. */
+  Window = 67,
+  /** A wall of pointed stakes. */
+  Palisade = 68,
+  /** A rail fence. */
+  Fence = 69,
+  /** The same round a corner. */
+  FenceL = 70,
+  /** A roof slope of shingles: `dir` is the side its eave is on. */
+  Roof = 71,
+  /** The ridge where two slopes meet. */
+  Ridge = 72,
+  /** A roof slope round an outer corner. */
+  RoofL = 73,
+  /** The head of a post: a short beam on two braces, for beams to run between. */
+  Brace = 74,
+  /** Four slopes that meet in a point: the peak of a hipped roof, or a turret's cap. */
+  RoofCap = 75,
 }
 
-/** Is this one of the shaped stones (drawn from the masonry kit, turned by `dir`)? */
-export const isShaped = (t: BT): boolean => t >= BT.Loop && t <= BT.Bollard;
-/** The shaped stones that look the same from every side: turning them changes nothing. */
-export const ALL_ROUND: readonly BT[] = [BT.LoopX, BT.Cap, BT.Bollard];
+/** Is this one of the shaped pieces (drawn from the masonry and carpentry kits, turned by `dir`)? */
+export const isShaped = (t: BT): boolean => (t >= BT.Loop && t <= BT.Bollard) || (t >= BT.ParapetV && t <= BT.RoofCap);
+/** Is it made of timber? */
+export const isTimber = (t: BT): boolean => t === BT.Wood || t === BT.WoodStairs || (t >= BT.Post && t <= BT.RoofCap);
+/** The shaped pieces that look the same from every side: turning them changes nothing. */
+export const ALL_ROUND: readonly BT[] = [BT.LoopX, BT.Cap, BT.Bollard, BT.Merlon, BT.MerlonSpire, BT.CrownPillar, BT.CrownPier, BT.ChannelX, BT.Post, BT.RoofCap];
 
 export const F_SOLID_P = 1; // blocks the player's own units
 export const F_SOLID_E = 2; // blocks enemies
@@ -274,187 +345,317 @@ const DEVICE = F_SOLID_P | F_SOLID_E | F_DEVICE;
 export const BLOCKS: Record<number, BlockDef> = {
   [BT.Stone]: {
     type: BT.Stone, key: 'stone', name: 'Stone block',
-    desc: 'Heavy and tough. Reaches 2 cells out from its support.',
+    desc: 'Heavy and tough. Reaches 2 cells out.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Long]: {
     type: BT.Long, key: 'long', name: 'Long stone',
-    desc: 'One stone two cells long, set in one go: it ties a wall together, and laid across two posts it closes the gap between them. As strong as two blocks, and made from one stone like any other. Z turns it.',
+    desc: 'One stone two cells long: it ties a wall together.',
     cost: { stone: 1 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
   },
   [BT.Wood]: {
     type: BT.Wood, key: 'wood', name: 'Timber block',
-    desc: 'Framed in planks. Weaker than stone, but reaches 3 cells out - good for floors and walkways.',
+    desc: 'Lighter than stone, but reaches 3 cells out.',
     cost: { wood: 1 }, hp: 100, flags: STRUCT, span: 3, density: 0.7, breakCost: 6, stack: 1, drag: true, buildTime: 0.25,
   },
   [BT.Corner]: {
     type: BT.Corner, key: 'corner', name: 'Rounded stone',
-    desc: 'A stone block with one corner rounded off, for the corners of towers and the ends of walls. As strong as any other stone. Z turns it.',
+    desc: 'One corner rounded: for towers and wall ends.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Pillar]: {
     type: BT.Pillar, key: 'pillar', name: 'Pillar',
-    desc: 'A slender stone post. It carries what is built on it, but the crew walks past it and arrows fly between: stand a floor or a wall-walk on a row of them. Raiders walk past it too.',
+    desc: 'A slender post. It carries a floor; crew and arrows pass it.',
     cost: { stone: 1 }, hp: 200, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 1, density: 2.4, breakCost: 0, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Winder]: {
     type: BT.Winder, key: 'winder', name: 'Corner stairs',
-    desc: 'A flight that turns a quarter as it climbs, so that stairs can wind up round a tower. Z turns it, Shift+Z swaps the hand it turns to. Like all stairs it needs something under it.',
+    desc: 'A flight that turns a quarter: winds up a tower.',
     cost: { stone: 1 }, hp: 160, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: false, buildTime: 0.3,
   },
   [BT.Stairs]: {
     type: BT.Stairs, key: 'stairs', name: 'Stone stairs',
-    desc: 'The crew walks up and down stairs at full pace. Without them every level is a jump, one block at a time, and slower with a load. Drag from the bottom step to the top: the flight is filled in underneath.',
+    desc: 'Walked at full pace. Drag from bottom to top.',
     cost: { stone: 1 }, hp: 160, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: true, buildTime: 0.3,
   },
-  [BT.LongStairs]: {
-    type: BT.LongStairs, key: 'longstairs', name: 'Long stairs',
-    desc: 'A flight two cells wide, in one piece: two of the crew pass each other on it without getting in each other\'s way. Made from one stone, like any other stairs. Drag from the bottom step to the top; Z turns it.',
-    cost: { stone: 1 }, hp: 320, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: true, buildTime: 0.4, dims: [1, 1, 2],
+  [BT.StairStone]: {
+    type: BT.StairStone, key: 'stairstone', name: 'Stair stone',
+    desc: 'A flight and a block in one. Each stands on the one before.',
+    cost: { stone: 1 }, hp: 320, flags: F_STRUCT | F_STAIR, span: 1, density: 2.3, breakCost: 0, stack: 1, drag: true, buildTime: 0.4, dims: [2, 1, 1],
+  },
+  [BT.SideStairs]: {
+    type: BT.SideStairs, key: 'sidestairs', name: 'Walled stairs',
+    desc: 'A flight with a cheek wall down one side. Shift+Z swaps the side.',
+    cost: { stone: 1 }, hp: 180, flags: F_DEVICE | F_STAIR, span: 0, density: 2.3, breakCost: 0, stack: 1, drag: true, buildTime: 0.35,
+  },
+  [BT.WoodStairs]: {
+    type: BT.WoodStairs, key: 'woodstairs', name: 'Wooden stairs',
+    desc: 'A flight of timber. Light and quick to set.',
+    cost: { wood: 1 }, hp: 80, flags: F_DEVICE | F_STAIR, span: 0, density: 0.7, breakCost: 0, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.ParapetV]: {
+    type: BT.ParapetV, key: 'parapetv', name: 'Inner parapet',
+    desc: 'A parapet round an inner corner.',
+    cost: { stone: 1 }, hp: 200, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.Merlon]: {
+    type: BT.Merlon, key: 'merlon', name: 'Merlon',
+    desc: 'A tooth for a wall top: cover to stand behind.',
+    cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.MerlonGable]: {
+    type: BT.MerlonGable, key: 'merlongable', name: 'Gabled merlon',
+    desc: 'A merlon under a pitched cap. Z turns the ridge.',
+    cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.MerlonSpire]: {
+    type: BT.MerlonSpire, key: 'merlonspire', name: 'Pointed merlon',
+    desc: 'A merlon under a pointed cap.',
+    cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.MerlonSlit]: {
+    type: BT.MerlonSlit, key: 'merlonslit', name: 'Slit merlon',
+    desc: 'A merlon with a slit: shot through, not walked through.',
+    cost: { stone: 1 }, hp: 210, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.35,
+  },
+  [BT.CrownPillar]: {
+    type: BT.CrownPillar, key: 'crownpillar', name: 'Crown pillar',
+    desc: 'A pillar with a spreading head. Walked past; carries 2 cells out.',
+    cost: { stone: 1 }, hp: 200, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 0, stack: 1, drag: true, buildTime: 0.35,
+  },
+  [BT.CrownPier]: {
+    type: BT.CrownPier, key: 'crownpier', name: 'Crown pier',
+    desc: 'A stout pier whose head steps out four ways. Carries 3 cells out.',
+    cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 3, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.35,
+  },
+  [BT.Channel]: {
+    type: BT.Channel, key: 'channel', name: 'Channel stone',
+    desc: 'A stone with a channel across its top. Lay a row for a gutter or a pattern.',
+    cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.ChannelL]: {
+    type: BT.ChannelL, key: 'channell', name: 'Channel corner',
+    desc: 'The channel turns a corner.',
+    cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.ChannelT]: {
+    type: BT.ChannelT, key: 'channelt', name: 'Channel tee',
+    desc: 'Three channels meet.',
+    cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.ChannelX]: {
+    type: BT.ChannelX, key: 'channelx', name: 'Channel cross',
+    desc: 'Four channels meet.',
+    cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.ChannelEnd]: {
+    type: BT.ChannelEnd, key: 'channelend', name: 'Channel end',
+    desc: 'The channel stops in the stone.',
+    cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.Post]: {
+    type: BT.Post, key: 'post', name: 'Post',
+    desc: 'A timber post. Walked past. Props a mine roof.',
+    cost: { wood: 1 }, hp: 90, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 1, density: 0.7, breakCost: 0, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Beam]: {
+    type: BT.Beam, key: 'beam', name: 'Beam',
+    desc: 'A squared beam. Walked under. Reaches 4 cells from a post.',
+    cost: { wood: 1 }, hp: 90, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 4, density: 0.6, breakCost: 0, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Brace]: {
+    type: BT.Brace, key: 'brace', name: 'Braced post',
+    desc: 'A post with a braced head: beams run from it.',
+    cost: { wood: 1 }, hp: 100, flags: F_SUPPORT | F_STRUCT | F_THIN, span: 1, density: 0.7, breakCost: 0, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Frame]: {
+    type: BT.Frame, key: 'frame', name: 'Framed wall',
+    desc: 'A timber frame filled with daub: a house wall.',
+    cost: { wood: 1 }, hp: 110, flags: STRUCT, span: 2, density: 0.8, breakCost: 6, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Window]: {
+    type: BT.Window, key: 'window', name: 'Window',
+    desc: 'A framed wall with a window: shot through, not walked through.',
+    cost: { wood: 1 }, hp: 80, flags: STRUCT | F_THIN, span: 2, density: 0.7, breakCost: 5, stack: 1, drag: true, buildTime: 0.3,
+  },
+  [BT.Palisade]: {
+    type: BT.Palisade, key: 'palisade', name: 'Palisade',
+    desc: 'A wall of pointed stakes. Cheap and quick.',
+    cost: { wood: 1 }, hp: 130, flags: STRUCT, span: 1, density: 0.7, breakCost: 7, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Fence]: {
+    type: BT.Fence, key: 'fence', name: 'Fence',
+    desc: 'A rail fence. Nothing walks through; arrows fly past.',
+    cost: { wood: 1 }, hp: 45, flags: F_SOLID_P | F_SOLID_E | F_STRUCT | F_THIN, span: 1, density: 0.5, breakCost: 2, stack: 1, drag: true, buildTime: 0.2,
+  },
+  [BT.FenceL]: {
+    type: BT.FenceL, key: 'fencel', name: 'Fence corner',
+    desc: 'A fence round a corner.',
+    cost: { wood: 1 }, hp: 45, flags: F_SOLID_P | F_SOLID_E | F_STRUCT | F_THIN, span: 1, density: 0.5, breakCost: 2, stack: 1, drag: true, buildTime: 0.2,
+  },
+  [BT.Roof]: {
+    type: BT.Roof, key: 'roof', name: 'Roof',
+    desc: 'A slope of shingles. Each course rests on the one below, 3 up.',
+    cost: { wood: 1 }, hp: 60, flags: F_SOLID_P | F_SOLID_E | F_STRUCT, span: 3, density: 0.5, breakCost: 4, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.Ridge]: {
+    type: BT.Ridge, key: 'ridge', name: 'Roof ridge',
+    desc: 'The ridge where two slopes meet.',
+    cost: { wood: 1 }, hp: 60, flags: F_SOLID_P | F_SOLID_E | F_STRUCT, span: 3, density: 0.5, breakCost: 4, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.RoofL]: {
+    type: BT.RoofL, key: 'roofl', name: 'Roof corner',
+    desc: 'A roof slope round an outer corner.',
+    cost: { wood: 1 }, hp: 60, flags: F_SOLID_P | F_SOLID_E | F_STRUCT, span: 3, density: 0.5, breakCost: 4, stack: 1, drag: true, buildTime: 0.25,
+  },
+  [BT.RoofCap]: {
+    type: BT.RoofCap, key: 'roofcap', name: 'Roof peak',
+    desc: 'Four slopes to a point: a peak, or a turret cap.',
+    cost: { wood: 1 }, hp: 60, flags: F_SOLID_P | F_SOLID_E | F_STRUCT, span: 3, density: 0.5, breakCost: 4, stack: 1, drag: true, buildTime: 0.25,
   },
   [BT.Door]: {
     type: BT.Door, key: 'door', name: 'Door',
-    desc: 'A plank door, one cell wide and two high. Your crew walks through it; raiders have to break it, and it does not take them long. A wall can run on over the top of it. Z turns it.',
+    desc: 'One wide, two high. The crew walks through; raiders must break it.',
     cost: { wood: 3 }, hp: 130, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 6, stack: 1, drag: false, buildTime: 0.6, dims: [1, 2, 1],
   },
   [BT.Gate]: {
     type: BT.Gate, key: 'gate', name: 'Gate',
-    desc: 'A double gate of timber bound with iron, two cells wide and two high, in one piece. Your crew walks through it; raiders have to break it. A wall can run on over the top of it. Z turns it.',
+    desc: 'Two wide, two high, bound with iron. Raiders must break it.',
     cost: { wood: 8, iron: 2 }, hp: 420, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 12, stack: 1, drag: false, buildTime: 0.9, dims: [2, 2, 1],
   },
   [BT.IronGate]: {
     type: BT.IronGate, key: 'irongate', name: 'Reinforced gate',
-    desc: 'A double gate all of iron, two cells wide and two high: plate on a riveted frame. Your crew walks through it; raiders are a long time breaking it. A wall can run on over the top of it. Z turns it.',
+    desc: 'Two wide, two high, all iron. Very hard to break.',
     cost: { iron: 10 }, hp: 1100, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 3.2, breakCost: 26, stack: 1, drag: false, buildTime: 1.2, dims: [2, 2, 1],
   },
   [BT.Span]: {
     type: BT.Span, key: 'span', name: 'Bridge span',
-    desc: 'A plank deck hung on ropes. On its own it juts one cell from its footing; further out it must hang from a post - a wall or a pillar whose head stands higher than the deck. A post carries deck twice as far as its head stands above it, so raise posts on both banks, and on a pier in between for a long crossing. Drag from the shore across the channel: it is laid level with the ground you start on.',
+    desc: 'A deck hung on ropes from posts. Raise a post on each bank.',
     cost: { wood: 2, rope: 1 }, hp: 90, flags: STRUCT, span: 1, density: 0.6, breakCost: 5, stack: 1, drag: true, buildTime: 0.4,
   },
   [BT.Depot]: {
     type: BT.Depot, key: 'depot', name: 'Stockpile',
-    desc: 'A stack two cells square and two high, for one kind of thing - whatever is set down on it first: 4 logs, 12 planks, 80 gravel, ore, brimglass or flax (four loads: every cube of rock dug is one load, and so is every cut stand of flax), 4 lamps of one kind, or 12 of anything else. A stockpile full of gravel is set into 4 long stones. Everything the crew builds with is taken from a stockpile, and only from there. It takes two planks - what one log gives - and the first ones are made from planks lying by the sawhorse. Drag out a yard; aisles are left between the stacks.',
+    desc: 'Holds one kind of thing. Only what is stored is built with.',
     cost: { wood: 2 }, hp: 80, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: true, buildTime: 0.5, size: 2,
   },
   [BT.Loop]: {
     type: BT.Loop, key: 'loop', name: 'Loop stone',
-    desc: 'A wall stone with a slit through it, wide inside and narrow outside. Archers and wards shoot through it; nothing walks through it. Z turns the slit.',
+    desc: 'A slit to shoot through. Nothing walks through.',
     cost: { stone: 1 }, hp: 200, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.LoopL]: {
     type: BT.LoopL, key: 'loopl', name: 'Corner loop',
-    desc: 'A loop stone for the corner of a wall: slits to two sides, meeting in the middle. Shot through, not walked through. Z turns it.',
+    desc: 'Slits to two sides, for a wall corner.',
     cost: { stone: 1 }, hp: 190, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.LoopT]: {
     type: BT.LoopT, key: 'loopt', name: 'Tee loop',
-    desc: 'A loop stone with slits to three sides, for where one wall meets another. Shot through, not walked through. Z turns it.',
+    desc: 'Slits to three sides, where walls meet.',
     cost: { stone: 1 }, hp: 180, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 12, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.LoopX]: {
     type: BT.LoopX, key: 'loopx', name: 'Cross loop',
-    desc: 'A loop stone with slits to all four sides: a post to shoot from every way. Shot through, not walked through.',
+    desc: 'Slits to all four sides.',
     cost: { stone: 1 }, hp: 170, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 12, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.Niche]: {
     type: BT.Niche, key: 'niche', name: 'Niche stone',
-    desc: 'A stone with a pointed recess in its face. As strong as any other stone, and something for the eye in a long wall. Z turns the recess.',
+    desc: 'A pointed recess in its face. For looks.',
     cost: { stone: 1 }, hp: 230, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.Bay]: {
     type: BT.Bay, key: 'bay', name: 'Bay stone',
-    desc: 'A stone whose face swells out in a curve: a row of them, or one between two rounded stones, makes a tower rounder. Z turns the curve.',
+    desc: 'A curved face: makes a tower rounder.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.LongBay]: {
     type: BT.LongBay, key: 'longbay', name: 'Long bay stone',
-    desc: 'A bay stone two cells long, set in one go: one shallow curve over both cells. As strong as two blocks, from one stone. Z turns it.',
+    desc: 'A bay stone two cells long.',
     cost: { stone: 1 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
   },
   [BT.RoundEnd]: {
     type: BT.RoundEnd, key: 'roundend', name: 'Round end',
-    desc: 'The end of a wall, rounded off in a half circle. As strong as any other stone. Z turns it.',
+    desc: 'The end of a wall, rounded off.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Corbel]: {
     type: BT.Corbel, key: 'corbel', name: 'Corbel',
-    desc: 'Three courses that step out as they rise. It carries what is built out over it: a corbel reaches 3 cells out from its support, where plain stone reaches 2. Z turns it.',
+    desc: 'Steps out as it rises. Reaches 3 cells out.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 3, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.CorbelL]: {
     type: BT.CorbelL, key: 'corbell', name: 'Corner corbel',
-    desc: 'A corbel for an outer corner: it steps out two ways. Reaches 3 cells out from its support. Z turns it.',
+    desc: 'A corbel for an outer corner. Reaches 3 cells out.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 3, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.Ledge]: {
     type: BT.Ledge, key: 'ledge', name: 'Ledge',
-    desc: 'A slab on a curved haunch, to carry a wall-walk or a floor out from a wall. Reaches 3 cells out from its support. Z turns it.',
+    desc: 'A slab on a haunch: carries a wall-walk. Reaches 3 cells out.',
     cost: { stone: 1 }, hp: 220, flags: STRUCT, span: 3, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.35,
   },
   [BT.Coping]: {
     type: BT.Coping, key: 'coping', name: 'Coping',
-    desc: 'A saddle-backed stone to finish the top of a wall: rain runs off it, and nothing sets a ladder on it. Z turns the ridge.',
+    desc: 'A saddle-backed top for a wall.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Cap]: {
     type: BT.Cap, key: 'cap', name: 'Cap stone',
-    desc: 'A four-sided cap: the top of a post or a pier, or the corner where two copings meet.',
+    desc: 'A four-sided cap for a post or pier.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Parapet]: {
     type: BT.Parapet, key: 'parapet', name: 'Parapet',
-    desc: 'A breast wall with a merlon, for the top of a wall: those behind it shoot through the gaps, and what comes up the wall does not get past it. Z turns its face outwards.',
+    desc: 'A breast wall with a merlon: cover on a wall top.',
     cost: { stone: 1 }, hp: 200, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.ParapetL]: {
     type: BT.ParapetL, key: 'parapetl', name: 'Corner parapet',
-    desc: 'A parapet round an outer corner, with its merlon on the corner. Shot past, not climbed past. Z turns it.',
+    desc: 'A parapet round an outer corner.',
     cost: { stone: 1 }, hp: 200, flags: STRUCT | F_THIN, span: 2, density: 2.4, breakCost: 13, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Pier]: {
     type: BT.Pier, key: 'pier', name: 'Parapet pier',
-    desc: 'The solid end of a parapet: a full merlon with a capped head, for where a parapet stops at a stair, a gate or a tower. Z turns it.',
+    desc: 'The solid end of a parapet.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Bollard]: {
     type: BT.Bollard, key: 'bollard', name: 'Bollard',
-    desc: 'A squat round post on a square foot. Nothing walks through it, but arrows fly past - and a rope is made fast to it as to any post.',
+    desc: 'A squat post. Arrows fly past; a rope ties to it.',
     cost: { stone: 1 }, hp: 220, flags: STRUCT | F_THIN, span: 1, density: 2.4, breakCost: 12, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Rack]: {
     type: BT.Rack, key: 'rack', name: 'Weapon rack',
-    desc: 'Holds four of one kind of arms: halberds, swords and shields or crossbows from the armourer\'s bench, or bows from the bowyer\'s. A fighter takes theirs from the nearest rack, and hangs it back when turned to other work. Without arms they do not fight. Two cells long; Z turns it.',
+    desc: 'Holds four of one kind of arms. Fighters fetch theirs here.',
     cost: { wood: 3 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.5, dims: [2, 1, 1],
   },
   [BT.Sawhorse]: {
     type: BT.Sawhorse, key: 'sawhorse', name: 'Sawhorse',
-    desc: 'Two trestles and a saw, two cells long, knocked together from a single log. The first thing a hold needs: the crew brings a felled log straight to it. Logs are sawn into planks here, two planks from every log - from a stockpile, or from where they fell while there is none. Nothing else is built from raw logs. Z turns it.',
+    desc: 'Saws a log into two planks. The first thing a hold needs.',
     cost: { logs: 1 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.5, dims: [2, 1, 1],
   },
   [BT.Loom]: {
     type: BT.Loom, key: 'loom', name: 'Loom',
-    desc: 'A frame two cells long. Flax is worked into rope here, four ropes from every load of flax: bowstrings, bridge ropes, and the springs of war machines. Z turns it.',
+    desc: 'Works flax into rope: four from a load.',
     cost: { wood: 6 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.6, dims: [2, 1, 1],
   },
   [BT.Furnace]: {
     type: BT.Furnace, key: 'furnace', name: 'Furnace',
-    desc: 'A stone furnace two cells square and two high. It smelts by itself: 10 ore and 10 brimglass make one bar of iron, every 30 seconds, set down on the stone plate in front of it. It holds 80 ore and 80 brimglass - the crew keeps it fed from the stockpiles - and 8 bars on the plate; with the plate full it waits. Iron is taken from the plate for whatever needs it.',
+    desc: '10 ore and 10 brimglass make a bar of iron. Smelts by itself.',
     cost: { stone: 8 }, hp: 140, flags: DEVICE, span: 0, density: 2.2, breakCost: 6, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Ballista]: {
     type: BT.Ballista, key: 'ballista', name: 'Ballista',
-    desc: 'A great crossbow on a carriage two cells square and two high. Fires a heavy bolt on its own, then takes a very long time to wind back. Needs a clear line of fire - put it up high. Its lock is one metal part, from the fitter\'s bench.',
+    desc: 'Fires a heavy bolt by itself, then winds back slowly. Put it high.',
     cost: { wood: 8, rope: 2, parts: 1 }, hp: 70, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Catapult]: {
     type: BT.Catapult, key: 'catapult', name: 'Catapult',
-    desc: 'An engine two cells square and two high. Hurls boulders in a high arc over your own walls. Slow, long range, cannot hit close targets. Its windlass and trigger are two metal parts, from the fitter\'s bench.',
+    desc: 'Hurls boulders over your walls. Slow, long range.',
     cost: { wood: 10, stone: 4, rope: 3, parts: 2 }, hp: 80, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Keg]: {
     type: BT.Keg, key: 'keg', name: 'Powder keg',
-    desc: 'Packed with a load of brimglass, ground fine. Goes off when a raider comes close and blasts units, blocks and ground alike - keep it away from your own walls.',
+    desc: 'Blasts raiders, blocks and ground alike. Keep it off your walls.',
     cost: { wood: 3, brim: 20 }, hp: 14, flags: DEVICE, span: 0, density: 0.8, breakCost: 1, stack: 1, drag: false, buildTime: 0.4,
   },
   [BT.Spikes]: {
@@ -469,52 +670,52 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Bench]: {
     type: BT.Bench, key: 'bench', name: 'Lamp bench',
-    desc: 'A bench two cells long, where the lamps of the ward family are made: a bar of iron for the frame, and brimglass for the lens - a little for a relay or a sear ward, a great deal for a kindling ward. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    desc: 'Makes relay lamps and wards, to order.',
     cost: { wood: 4, stone: 2 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
   },
   [BT.Armoury]: {
     type: BT.Armoury, key: 'armoury', name: 'Armourer\'s bench',
-    desc: 'A bench two cells long, with an anvil: arms for those who fight hand to hand, and crossbows. A halberd and a helm, a sword with shield and full helm, or a crossbow, which needs metal parts. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    desc: 'Makes halberds, swords and crossbows, to order.',
     cost: { wood: 4, stone: 2 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
   },
   [BT.Bowyer]: {
     type: BT.Bowyer, key: 'bowyer', name: 'Bowyer\'s bench',
-    desc: 'A shaving bench two cells long: bows, each with its quiver, from two planks and a rope. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    desc: 'Makes bows, to order.',
     cost: { wood: 5 }, hp: 50, flags: DEVICE, span: 0, density: 0.8, breakCost: 3, stack: 1, drag: false, buildTime: 0.6, dims: [2, 1, 1],
   },
   [BT.Fitter]: {
     type: BT.Fitter, key: 'fitter', name: 'Fitter\'s bench',
-    desc: 'A bench two cells long, with a vice: iron is filed into metal parts here - locks, pawls and trunnions. A crossbow takes two, a ballista one, a catapult two. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    desc: 'Files iron into metal parts, to order.',
     cost: { wood: 3, stone: 3 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
   },
   [BT.Relay]: {
     type: BT.Relay, key: 'relay', name: 'Relay lamp',
-    desc: 'Carries the beacon\'s light on. Wards only work in that light: within 14 cells of the beacon, or 8 of a lit relay or cairn. Relays light each other in a chain; a thread of light shows where each takes its light from and what it feeds.',
+    desc: 'Carries the light on. Wards work only in light.',
     cost: { relay: 1 }, hp: 50, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.5,
   },
   [BT.Ward]: {
     type: BT.Ward, key: 'ward', name: 'Sear ward',
-    desc: 'A brimglass lamp the sea-things cannot stand. Every raider its light falls on is seared and slowed. A wall in the way shades them from it. Needs the beacon\'s light.',
+    desc: 'Sears and slows every raider in its light. Needs light.',
     cost: { sear: 1 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.6,
   },
   [BT.Spark]: {
     type: BT.Spark, key: 'spark', name: 'Spark ward',
-    desc: 'Throws sparks that follow their mark. Six in a row and it runs hot, and must cool before it fires again. Needs the beacon\'s light.',
+    desc: 'Throws seeking sparks. Six, then it must cool. Needs light.',
     cost: { spark: 1 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.7,
   },
   [BT.Mend]: {
     type: BT.Mend, key: 'mend', name: 'Mend ward',
-    desc: 'Its warm light closes wounds: every one of the crew within 5 cells slowly heals. Needs the beacon\'s light.',
+    desc: 'Heals the crew within 5 cells. Needs light.',
     cost: { mend: 1 }, hp: 50, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.6,
   },
   [BT.Kindler]: {
     type: BT.Kindler, key: 'kindler', name: 'Kindling ward',
-    desc: 'Set it within 3 cells of a cold cairn light on one of the skerries and it wakes the old lamp, in about a minute. A lit cairn gives light for wards out there, and guides one more islander ashore every dawn.',
+    desc: 'Wakes a cairn light within 3 cells.',
     cost: { kindle: 1 }, hp: 60, flags: DEVICE, span: 0, density: 1.6, breakCost: 3, stack: 1, drag: false, buildTime: 0.8,
   },
   [BT.Earth]: {
     type: BT.Earth, key: 'earth', name: 'Fill',
-    desc: 'Raise the ground one level with spoil from the diggings. It costs nothing but the work.',
+    desc: 'Raises the ground one level. Costs only the work.',
     cost: {}, hp: 10, flags: F_DEVICE, span: 0, density: 1.5, breakCost: 0, stack: 1, drag: true, buildTime: 0.9,
   },
 };
@@ -560,8 +761,19 @@ export const isGate = (t: BT): boolean => t === BT.Door || t === BT.Gate || t ==
 /** The benches: each makes what has been asked of it (its orders), and nothing else. */
 export const BENCHES: readonly BT[] = [BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
 export const isBench = (t: BT): boolean => t === BT.Bench || t === BT.Armoury || t === BT.Bowyer || t === BT.Fitter;
-/** Straight stairs, one cell wide or two. */
-export const isFlight = (t: BT): boolean => t === BT.Stairs || t === BT.LongStairs;
+/** A straight flight in one cell: of stone, of stone with a cheek wall, or of timber. */
+/** Roof pieces rest on the course below them: a step up and to the side, as well as on what is under or beside them. */
+/** How far above their feet the crew set a roof piece: they work from the floor of the house. (Everything else: two.) */
+export const ROOF_REACH = 5;
+export const isRoof = (t: BT): boolean => t === BT.Roof || t === BT.Ridge || t === BT.RoofL || t === BT.RoofCap;
+export const isFlight = (t: BT): boolean => t === BT.Stairs || t === BT.SideStairs || t === BT.WoodStairs;
+/** Every piece with steps in it. */
+export const isStairs = (t: BT): boolean => isFlight(t) || t === BT.StairStone || t === BT.Winder;
+/**
+ * A stair stone's two cells, as steps along the way it climbs from its place (the lowest corner):
+ * [where the flight is, where the block is]. It climbs towards its block.
+ */
+export const stairStoneCells = (dir: number): readonly [number, number] => ((dir & 3) < 2 ? [0, 1] : [1, 0]);
 /** The lamps the crew can take up and set down somewhere else. */
 export const MOVABLE: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
 
@@ -576,15 +788,17 @@ export const WORK_TOOLS: readonly WorkTool[] = ['area', 'dig', 'mine', 'fill', '
  */
 export const BUILD_CATS: readonly { name: string; tip: string; pieces: readonly BT[]; work?: readonly WorkTool[] }[] = [
   { name: 'Stone', tip: 'Stone blocks, one cell or two long', pieces: [BT.Stone, BT.Long] },
-  { name: 'Timber', tip: 'Timber, for floors and walkways', pieces: [BT.Wood] },
+  { name: 'Timber', tip: 'Timber: walls, posts, fences, roofs', pieces: [BT.Wood, BT.Post, BT.Brace, BT.Beam, BT.Frame, BT.Window, BT.Palisade, BT.Fence, BT.FenceL, BT.Roof, BT.RoofL, BT.Ridge, BT.RoofCap] },
   {
     name: 'Masonry', tip: 'Shaped stone: posts, loops, parapets, copings and the stones that carry an overhang',
     pieces: [
-      BT.Pillar, BT.Bollard, BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche, BT.Parapet, BT.ParapetL, BT.Pier, BT.Coping, BT.Cap, BT.Corbel, BT.CorbelL, BT.Ledge,
+      BT.Pillar, BT.CrownPillar, BT.CrownPier, BT.Bollard, BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche,
+      BT.Parapet, BT.ParapetL, BT.ParapetV, BT.Pier, BT.Merlon, BT.MerlonGable, BT.MerlonSpire, BT.MerlonSlit, BT.Coping, BT.Cap,
+      BT.Corbel, BT.CorbelL, BT.Ledge, BT.Channel, BT.ChannelL, BT.ChannelT, BT.ChannelX, BT.ChannelEnd,
       BT.Corner, BT.Bay, BT.LongBay, BT.RoundEnd,
     ],
   },
-  { name: 'Stairs', tip: 'Stairs: straight, two cells wide, or turning a corner', pieces: [BT.Stairs, BT.LongStairs, BT.Winder] },
+  { name: 'Stairs', tip: 'Stairs: straight, with a block, walled, turning, of timber', pieces: [BT.Stairs, BT.StairStone, BT.SideStairs, BT.Winder, BT.WoodStairs] },
   { name: 'Ways', tip: 'Doors, gates and bridges', pieces: [BT.Door, BT.Gate, BT.IronGate, BT.Span] },
   { name: 'Works', tip: 'Stores and workshops: the sawhorse first', pieces: [BT.Depot, BT.Rack, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter] },
   { name: 'War', tip: 'Engines and traps', pieces: [BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier] },
@@ -757,9 +971,10 @@ export const NODE_LOADS: Record<Exclude<NodeKind, 'tree'>, readonly [number, num
 export const TREE = { chops: 3, logs: 3 };
 /**
  * How long until a felled tree's place bears a sapling again, and until a cut stand of flax is back:
- * days, as [least, spread]. A wood is slow to come back; flax is up again the same day.
+ * seconds, as [least, spread] - not days, so that a longer day does not change them. A wood is slow to
+ * come back (three quarters of an hour and more: twice what it was); flax is up again in a minute or two.
  */
-export const REGROW: Record<'tree' | 'flax', readonly [number, number]> = { tree: [4.5, 2.5], flax: [0.2, 0.2] };
+export const REGROW: Record<'tree' | 'flax', readonly [number, number]> = { tree: [2835, 1575], flax: [63, 63] };
 /**
  * A boulder or an outcrop whose ground is dug away falls into the hole, and may break: `split` is the
  * chance after a drop of one cell (every cell more makes it likelier), into `pieces` at most, and
@@ -804,8 +1019,22 @@ export const MAX_WORKERS = 30;
 /** The arms each fighting trade needs in hand. They are taken from a weapon rack, and hung back there. */
 export const WEAPON_OF: Record<Fighter, ResKind> = { halberdier: 'halberd', knight: 'sword', arbalist: 'crossbow', archer: 'bow' };
 
-/** Eight hands to begin with (it was six): every load is carried now, and that takes more of them. */
-export const START_WORKERS = 8;
+/**
+ * What comes out of the sea cannot climb: it steps or jumps up one cube and no more, and it lets itself
+ * drop no farther than `drop` cubes (a drop hurts it as it hurts anyone). Where the ground itself stops
+ * it - a moat, a cut bank - and there is no other way, it fills its way through: a causeway, cube by
+ * cube. Each cube is taken out of bare ground it can walk to and back from (`dig` seconds) and set
+ * down where the next step has to be (`place`); only `hands` of them carry at a time, and no column is
+ * raised more than `rise`. `cube`: what one cube weighs against a step when the way through is worked
+ * out. `pad`: how far round the stuck ones it is looked for, in cells; `expand`: the most places it
+ * looks at; `fetch`: how many places a raider looks at for a cube to take. Where the ground near gives
+ * none at all (down at the tide line, on bedrock) it scrapes one together where it stands, which
+ * takes `scrape` seconds: slow, but nothing holds it for good.
+ */
+export const SIEGE = { drop: 6, rise: 16, dig: 3, place: 1.5, scrape: 9, hands: 3, cube: 40, pad: 36, expand: 90000, fetch: 900 };
+
+/** Three hands to begin with, always: the lamp brings the rest, a soul each morning. */
+export const START_WORKERS = 3;
 
 // The ballista is slow to wind: a bolt every 14.4 s (it was 9.6 s, and 2.4 s before that).
 export const BALLISTA = { range: 15, minRange: 2.2, cd: 14.4, dmg: 46, speed: 30, knock: 9 };
@@ -879,7 +1108,16 @@ export const looseCap = (kind: ResKind): number => (BULK.includes(kind) ? 4 * LO
  * The mine tool: how long one drift may be, how much rock must stay overhead for it to be a drift and not
  * a cutting, the longest side of a gallery, and the most cells one stroke may mark.
  */
-export const MINE = { max: 40, roof: 1, room: 16, cells: 600 };
+export const MINE = { max: 40, roof: 1, room: 16, cells: 600, span: 2, creak: 20, hurt: 30 };
+/**
+ * Roofs. The rock over a mined-out cell holds as long as there is something to hold it within `span`
+ * cells: rock left standing at the level of the hollow's top, or a prop - anything solid built up to
+ * the roof (a post, a pillar, a stone). A drift always holds; so does a room four cells wide. Wider,
+ * and the middle needs pillars of rock or props. A gallery leaves such pillars standing by itself.
+ * A roof with nothing to hold it creaks and sheds dust for `creak` seconds - time to set a prop - and
+ * then comes down: the hollow fills, the ground on top sinks into it, and whoever stood under it is
+ * hurt by `hurt` and thrown clear.
+ */
 
 // ---- bodies ------------------------------------------------------------------------------------------
 /**
@@ -912,8 +1150,14 @@ export const TREE_BODY = { r: 0.39, h: 6 };
  * somebody stands in the way farther on they look for a way round after `look` seconds - one at most
  * `round` cells longer - and with none to be had they wait `wait` seconds in all and then go regardless.
  * They are let be for `spare` seconds after getting back up.
+ *
+ * On a brink - the rim of a pit, a ledge, a wall top: any place with a drop of two cubes or more beside
+ * it - nobody runs anybody down. They walk there at the careful pace, wait `hold` seconds for the way
+ * to clear before squeezing past, and two who do meet pull up and let each other by instead of going
+ * over the edge together. A way along a brink also counts `brink` longer per cell, so that a way with
+ * ground on both sides is taken where there is one.
  */
-export const BUMP = { dist: 0.3, speed: 1.2, lane: 0.26, pace: 1.1, edge: 0.15, look: 0.3, round: 5, wait: 1.0, spare: 2.5 };
+export const BUMP = { dist: 0.3, speed: 1.2, lane: 0.26, pace: 1.1, edge: 0.15, look: 0.3, round: 5, wait: 1.0, spare: 2.5, hold: 4, brink: 0.9 };
 /** A fall hurts everyone but the maw: this much for every cell fallen beyond `free`. */
 export const FALL = { free: 1.5, dmg: 9 };
 
@@ -927,9 +1171,11 @@ export const BEACON_HP = 700;
 /** The lighthouse: this many cells square at the foot, this tall, with its lamp this far up. */
 export const BEACON = { size: 4, half: 2, tall: 11.6, lamp: 9.5 };
 /** Share of a raider's block damage that lands on the beacon per blow. */
-export const BEACON_DMG = 0.35;
+export const BEACON_DMG = 0.25;
 /** The beacon mends itself in daylight, this much a second, once nothing that came out of the sea is left ashore. */
 export const BEACON_MEND = 1.5;
+/** By day, with the shore clear, the crew's wounds mend: a hand that was all but dead is whole again in this many seconds (three quarters of a day's light). */
+export const CREW_MEND = 360;
 /** How far a lobber throws: at the crew, at war machines, at the beacon. */
 export const LOBBER = { crew: 11, machine: 13, beacon: 10.5 };
 /** Rubble that flies and is gone again. */

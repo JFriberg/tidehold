@@ -16,6 +16,7 @@
     "hosttest": "node scripts/hosttest.mjs",
     "typecheck": "tsc --noEmit",
     "simtest": "tsx scripts/simtest.ts",
+    "savetest": "tsx scripts/savetest.ts",
     "balance": "tsx scripts/balance.ts"
   },
   "dependencies": {

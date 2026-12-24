@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, LADDER, extent, idx, cellX, cellY, cellZ, BEACON,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, BUMP, FALL, LADDER, SIEGE, extent, idx, cellX, cellY, cellZ, BEACON,
 } from './config';
 import { World } from './world';
 
@@ -8,7 +8,8 @@ const DIRS8: ReadonlyArray<readonly [number, number]> = [
   [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1],
 ];
 
-class MinHeap {
+/** (Exported for the save file, which has to know every class a game is made of.) */
+export class MinHeap {
   private keys: number[] = [];
   private vals: number[] = [];
   get size(): number {
@@ -109,6 +110,42 @@ export class Nav {
   constructor(private readonly w: World) {}
 
   // ---- standing -----------------------------------------------------------------------------
+
+  private readonly brinkAt = new Int32Array(GRID_N);
+
+  /**
+   * Is this standing cell on a brink: is there, on one of its four sides, a drop of two cubes or more
+   * with nothing to stop a body going over? (The rim of a pit, a ledge, a wall top without a parapet.)
+   */
+  brink(cell: number): boolean {
+    const w = this.w;
+    const stamp = w.navVersion * 2;
+    const seen = this.brinkAt[cell];
+    if (seen >= stamp) return seen > stamp;
+    const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+    const mask = F_SOLID_P | F_SUPPORT;
+    let on = false;
+    for (let d = 0; d < 4 && !on; d++) {
+      const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+      if (nx < 1 || nz < 1 || nx >= MAP - 1 || nz >= MAP - 1) continue;
+      on = !w.solid(nx, y, nz, mask) && !w.solid(nx, y - 1, nz, mask) && (y < 2 || !w.solid(nx, y - 2, nz, mask));
+    }
+    this.brinkAt[cell] = stamp + (on ? 1 : 0);
+    return on;
+  }
+
+  /** On a brink, or one step from one: where a body knocked over could still roll over the edge. */
+  nearBrink(cell: number): boolean {
+    if (this.brink(cell)) return true;
+    const x = cellX(cell), y = cellY(cell), z = cellZ(cell);
+    for (let d = 0; d < 4; d++) {
+      const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+      for (let dy = -1; dy <= 1; dy++) {
+        if (this.standable(nx, y + dy, nz) && this.brink(idx(nx, y + dy, nz))) return true;
+      }
+    }
+    return false;
+  }
 
   standable(x: number, y: number, z: number, enemy = false): boolean {
     if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || y < 1 || y >= MAXY - 2) return false;
@@ -340,15 +377,18 @@ export class Nav {
 
   /**
    * Cells from which a builder can work on a piece whose lowest corner is (bx, by, bz): next to it, feet
-   * within reach. `n` is the edge of the square of cells it stands on (2 for a stockpile).
+   * within reach. `n` is the edge of the square of cells it stands on (2 for a stockpile). `down` is how
+   * far below it the feet may be: two, or more for a roof, which is set from the floor below - from beside
+   * it or from right under it.
    */
-  reachCells(bx: number, by: number, bz: number, n = 1, nz = n): number[] {
+  reachCells(bx: number, by: number, bz: number, n = 1, nz = n, down = 2): number[] {
     const out: number[] = [];
     for (let dz = -1; dz <= nz; dz++) {
       for (let dx = -1; dx <= n; dx++) {
-        if (dx >= 0 && dx < n && dz >= 0 && dz < nz) continue;
-        for (let fy = by + 1; fy >= by - 2; fy--) {
-          if (this.standable(bx + dx, fy, bz + dz)) out.push(idx(bx + dx, fy, bz + dz));
+        const under = dx >= 0 && dx < n && dz >= 0 && dz < nz;
+        if (under && down <= 2) continue;
+        for (let fy = under ? by - 2 : by + 1; fy >= by - down; fy--) {
+          if (fy >= 0 && this.standable(bx + dx, fy, bz + dz)) out.push(idx(bx + dx, fy, bz + dz));
         }
       }
     }
@@ -574,7 +614,8 @@ export class Nav {
           if (cost < 0) continue;
           const n = idx(nx, ny, nz);
           if (closedStamp[n] === gen || n === avoid) continue;
-          const ng = Math.fround(cg + cost);
+          // (A way along a brink counts longer: where there is ground on both sides, that way is taken.)
+          const ng = Math.fround(cg + cost + (this.brink(n) ? BUMP.brink : 0));
           if (openStamp[n] !== gen || ng < g[n]) {
             g[n] = ng;
             parent[n] = cur;
@@ -669,18 +710,193 @@ export class Nav {
     // A flight of stairs is as good a way up for a raider as for anyone.
     if (dy === 1) return w.solid(ax, ay + 2, az, F_SOLID_E) ? -1 : this.stepsUp(ax, ay, az, bx, bz) ? 1.05 : 1.25;
     if (dy === -1) return w.solid(bx, by + 2, bz, F_SOLID_E) ? -1 : this.stepsUp(bx, by, bz, ax, az) ? 1.05 : 1.25;
-    if (dy >= 2) {
-      if (dy > 9) return -1;
-      if (by !== w.terrain.h[bz * MAP + bx]) return -1; // only bare ground can be climbed
-      for (let y = ay + 2; y <= by + 1; y++) if (w.solid(ax, y, az, F_SOLID_E)) return -1;
-      return 1 + 2.4 * dy;
-    }
-    if (dy < -14) return -1;
+    // What comes out of the sea cannot climb: one cube up is all it steps or jumps.
+    if (dy >= 2) return -1;
+    if (dy < -SIEGE.drop) return -1;
     for (let y = by + 2; y <= ay + 1; y++) if (w.solid(bx, y, bz, F_SOLID_E)) return -1; // a roof in the way
-    // Down a face of the island's own rock it climbs, as it climbs up one: slow, and safe.
-    if (this.onBareGround(ax, ay, az)) return 1 + 1.2 * -dy;
-    // Off a wall it can only jump, and the landing hurts: the longer the drop, the more it would rather not.
+    // Down it can only let itself drop, and the landing hurts: the longer the drop, the more it would rather not.
     return 1.6 + Math.max(0, -dy - FALL.free) * 3;
+  }
+
+  // ---- raiders: filling their way through ground they cannot pass ------------------------------
+  //
+  // Where the cost field does not reach - behind a moat, at the foot of a cut bank - there is a second
+  // field, built only when somebody stands there: the way to where the first field does reach, over
+  // ground as it could be made by setting cubes down. A place in it is a cell to stand in; where that
+  // cell lies over the column's ground, the ground has to be brought up to it first (one cube for each
+  // level, taken out of the ground somewhere behind). It is worked out backward from every place the
+  // first field reaches, so one field serves everyone who is stuck. Ground yet to be made is only ever
+  // stepped onto from one cube above or below: so the way through is a causeway that can be walked
+  // both ways, and whoever is working at the head of it can go back for the next cube.
+
+  private readonly fDist = new Map<number, number>();
+  private readonly fNext = new Map<number, number>();
+  fVersion = -1;
+  private fBox = [0, 0, -1, -1];
+
+  /** May this column's ground be brought up to the level `to` by setting cubes on it? Bare ground only: nothing built, planned or growing there. */
+  private canRaise(x: number, z: number, to: number): boolean {
+    const w = this.w;
+    const c = z * MAP + x;
+    const H = w.terrain.h[c];
+    if (to <= H || to > H + SIEGE.rise || to >= MAXY - 4) return false;
+    if (w.colBlocked[c] || w.colTop[c] || (w.terrain.sea[c] && H < SEA - 1)) return false;
+    for (let y = H; y <= to + 1; y++) if (w.cellBlock[idx(x, y, z)]) return false;
+    return true;
+  }
+
+  /**
+   * A step between two standing levels in columns side by side, where one of them is ground yet to be
+   * made. Onto made ground (`onto`): one up or down at most. Off it onto ground as it lies: up one at
+   * most, down no farther than a drop. -1 = cannot.
+   */
+  private madeMove(ay: number, by: number, onto: boolean): number {
+    const dy = by - ay;
+    if (dy > 1 || dy < (onto ? -1 : -SIEGE.drop)) return -1;
+    return dy === 0 ? 1 : dy === 1 || dy === -1 ? 1.25 : 1.6 + Math.max(0, -dy - FALL.free) * 3;
+  }
+
+  /**
+   * Work out the way through for raiders that the cost field does not reach, in the box of columns
+   * given (the stuck ones, with room round them).
+   */
+  buildFillField(x0: number, z0: number, x1: number, z1: number): void {
+    const w = this.w;
+    const h = w.terrain.h;
+    const dist = this.fDist, next = this.fNext, heap = this.heap;
+    dist.clear();
+    next.clear();
+    heap.clear();
+    this.fVersion = w.navVersion;
+    x0 = Math.max(1, x0);
+    z0 = Math.max(1, z0);
+    x1 = Math.min(MAP - 2, x1);
+    z1 = Math.min(MAP - 2, z1);
+    this.fBox = [x0, z0, x1, z1];
+    // From every place in the box that the tide's own field reaches.
+    for (let z = z0; z <= z1; z++) {
+      for (let x = x0; x <= x1; x++) {
+        const ys = this.columnNodes(x, z);
+        for (let n = 0; n < ys.length; n++) {
+          const c = idx(x, ys[n], z);
+          if (this.eDist[c] < Infinity) {
+            dist.set(c, 0);
+            heap.push(0, c);
+          }
+        }
+      }
+    }
+    const relax = (a: number, nd: number, b: number): void => {
+      const old = dist.get(a);
+      if (old !== undefined && old <= nd) return;
+      dist.set(a, nd);
+      next.set(a, b);
+      heap.push(nd, a);
+    };
+    let budget = SIEGE.expand;
+    while (heap.size > 0 && budget-- > 0) {
+      const b = heap.pop();
+      const d = heap.lastKey;
+      if (d > (dist.get(b) ?? Infinity)) continue;
+      const bx = cellX(b), by = cellY(b), bz = cellZ(b);
+      // How many cubes it takes to make the place B, if it is ground yet to be made.
+      const cubes = Math.max(0, by - h[bz * MAP + bx]);
+      const made = cubes > 0 && !this.potential(bx, by, bz);
+      const into = made ? cubes * SIEGE.cube : this.enterCost(bx, by, bz);
+      for (let k = 0; k < 8; k++) {
+        const ax = bx - DIRS8[k][0];
+        const az = bz - DIRS8[k][1];
+        if (ax < x0 || az < z0 || ax > x1 || az > z1) continue;
+        if (k >= 4) {
+          // Aslant: only on the level, and only over ground as it lies.
+          if (made || !this.potential(ax, by, az)) continue;
+          const c = this.eMove(ax, by, az, bx, by, bz);
+          if (c >= 0) relax(idx(ax, by, az), d + c + into, b);
+          continue;
+        }
+        // From where a raider can stand in the column beside it, as the ground lies...
+        const ys = this.columnNodes(ax, az);
+        for (let n = 0; n < ys.length; n++) {
+          const ay = ys[n];
+          const c = made ? this.madeMove(ay, by, true) : this.eMove(ax, ay, az, bx, by, bz);
+          if (c >= 0) relax(idx(ax, ay, az), d + c + into, b);
+        }
+        // ...and from that column brought up with cubes.
+        const H = h[az * MAP + ax];
+        const hi = Math.min(H + SIEGE.rise, by + (made ? 1 : SIEGE.drop));
+        for (let ay = Math.max(H + 1, by - 1); ay <= hi; ay++) {
+          if (!this.canRaise(ax, az, ay)) break;
+          const c = this.madeMove(ay, by, made);
+          if (c >= 0) relax(idx(ax, ay, az), d + c + into, b);
+        }
+      }
+    }
+  }
+
+  /** Does the way through cover this standing cell (true also when it has been asked for and there is none)? */
+  fillCovers(a: number): boolean {
+    const x = cellX(a), z = cellZ(a);
+    const b = this.fBox;
+    return this.fVersion === this.w.navVersion && x >= b[0] + 2 && z >= b[1] + 2 && x <= b[2] - 2 && z <= b[3] - 2;
+  }
+
+  /**
+   * The next thing for a raider to do that the cost field does not reach: the cell to go to, and
+   * whether the ground there has to be brought up first (`raise`: by how many cubes). Null: no way
+   * through is known from here.
+   */
+  fillStep(a: number): { to: number; raise: number; kind: number; enter: number } | null {
+    const b = this.fNext.get(a);
+    if (b === undefined) return null;
+    const bx = cellX(b), by = cellY(b), bz = cellZ(b);
+    const raise = this.potential(bx, by, bz) ? 0 : Math.max(0, by - this.w.terrain.h[bz * MAP + bx]);
+    return { to: b, raise, kind: by - cellY(a) <= -2 ? 2 : 0, enter: raise ? 0 : this.enterCost(bx, by, bz) };
+  }
+
+  /**
+   * For a raider that has to fetch a cube: the nearest standing cell `good` accepts, going only by
+   * steps it can also take back (one up or down, nothing to break), as the way there from `a` - empty
+   * if `a` itself will do. Null: none among the `max` cells nearest.
+   */
+  fetchWay(a: number, good: (cell: number) => boolean, max: number): number[] | null {
+    if (good(a)) return [];
+    const prev = new Map<number, number>([[a, -1]]);
+    const queue = [a];
+    for (let qi = 0; qi < queue.length && qi < max; qi++) {
+      const c = queue[qi];
+      const cx = cellX(c), cy = cellY(c), cz = cellZ(c);
+      for (let k = 0; k < 8; k++) {
+        const bx = cx + DIRS8[k][0], bz = cz + DIRS8[k][1];
+        for (let dy = -1; dy <= 1; dy++) {
+          if (k >= 4 && dy !== 0) continue;
+          const by = cy + dy;
+          if (!this.standable(bx, by, bz, true)) continue;
+          const b = idx(bx, by, bz);
+          if (prev.has(b)) continue;
+          if (this.eMove(cx, cy, cz, bx, by, bz) < 0 || this.eMove(bx, by, bz, cx, cy, cz) < 0) continue;
+          prev.set(b, c);
+          if (good(b)) {
+            const way: number[] = [];
+            for (let n = b; n !== a; n = prev.get(n)!) way.push(n);
+            return way.reverse();
+          }
+          queue.push(b);
+        }
+      }
+    }
+    return null;
+  }
+
+  /** May a raider step from one standing cell to the one beside it, as the ground lies (nothing to break)? Then how: 0 a step, 2 a drop; -1 no. */
+  plainStep(a: number, b: number): number {
+    const c = this.eMove(cellX(a), cellY(a), cellZ(a), cellX(b), cellY(b), cellZ(b));
+    if (c < 0 || !this.standable(cellX(b), cellY(b), cellZ(b), true)) return -1;
+    return cellY(b) - cellY(a) <= -2 ? 2 : 0;
+  }
+
+  /** How far (as the way through counts it) a standing cell is from where the tide's own field reaches; Infinity if it is not on any way through. */
+  fillDist(a: number): number {
+    return this.fDist.get(a) ?? Infinity;
   }
 
   private eNodes: number[] = [];
@@ -789,7 +1005,7 @@ export class Nav {
         if (total < best) {
           best = total;
           const dy = by - ay;
-          out = { to: b, kind: dy >= 2 ? 1 : dy <= -2 ? (this.onBareGround(ax, ay, az) ? 1 : 2) : 0, enter };
+          out = { to: b, kind: dy <= -2 ? 2 : 0, enter };
         }
       }
     }

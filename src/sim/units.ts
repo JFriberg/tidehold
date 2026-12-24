@@ -157,6 +157,16 @@ export interface Unit {
   inside: boolean;
   /** What one of the crew is called ('' for everything else). It is theirs for good: a soul the lamp makes again comes back with it. */
   name: string;
+  /** A raider with a cube of earth in hand: taken out of the ground to fill its way through ground it cannot pass. */
+  cube: boolean;
+  /** A raider gone for a cube: the column it means to take it out of (-1: none). */
+  src: number;
+  /** One of the crew that cannot get on with its work, and why: '' or 'path' (no way there), 'need' (nothing to build or make it from), 'full' (no room in the stores). */
+  stuck: '' | 'path' | 'need' | 'full';
+  /** What it lacks, when `stuck` is 'need' or 'full'. */
+  stuckFor: ResKind | null;
+  /** The game time `stuck` was last found to hold: it shows for a little while after. */
+  stuckT: number;
 }
 
 /** Does this one fight? One of a fighting trade with their arms in hand. Without them they work, and shelter, like the rest. */
@@ -175,7 +185,7 @@ export function makeUnit(id: number, kind: UnitKind, team: number, cell: number,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
     work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0, spare: 0, wait: 0, careful: false, kitHp: 0,
-    job: 0, jobT: 0, garb: 0, seat: -1, sat: false, inside: false, name: '',
+    job: 0, jobT: 0, garb: 0, seat: -1, sat: false, inside: false, name: '', cube: false, src: -1, stuck: '', stuckFor: null, stuckT: -100,
   };
 }
 

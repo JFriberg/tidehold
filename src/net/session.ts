@@ -38,8 +38,10 @@ interface Turn {
 /** What a game's set-up says, taken from what came over the wire: only what is known, and of the right kind. */
 function readOpts(o: unknown): GameOpts {
   if (o === null || typeof o !== 'object') return {};
-  const v = o as { peaceful?: unknown; sandbox?: unknown };
-  return v.sandbox === true ? { sandbox: true } : v.peaceful === true ? { peaceful: true } : {};
+  const v = o as { peaceful?: unknown; sandbox?: unknown; goal?: unknown; choose?: unknown };
+  const opts: GameOpts = v.sandbox === true ? { sandbox: true } : v.peaceful === true ? { peaceful: true } : v.goal === 'lights' ? { goal: 'lights' } : {};
+  if (v.choose === true) opts.choose = true;
+  return opts;
 }
 
 export interface NetHost {

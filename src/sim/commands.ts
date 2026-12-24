@@ -11,12 +11,14 @@ import type { Game } from './game';
 import type { PlanCell } from './world';
 
 export type Command =
+  /** Set the beacon down, the corner of its foot at (x, z): the first order of a game where the keeper chooses the place. */
+  | { k: 'found'; x: number; z: number }
   /** Lay blueprints. (Earth to fill with is a place of work of its own: `max` is the most hands it may have.) */
   | { k: 'plan'; cells: PlanCell[]; max?: number }
   /** Mark columns to be dug `depth` levels down: a place of work, with `max` hands at most. */
   | { k: 'dig'; cols: { x: number; z: number }[]; depth: number; max?: number }
   /** Mark a mine: cells in a row (a drift), or row after row (a gallery), each with the level of its floor. */
-  | { k: 'mine'; path: { x: number; z: number; f: number }[]; max?: number }
+  | { k: 'mine'; path: { x: number; z: number; f: number }[]; max?: number; pillars?: boolean }
   /** Mark out an area to gather in: its box of columns, what is gathered there (bits over GATHERED), and the most hands it may have. */
   | { k: 'area'; x0: number; z0: number; x1: number; z1: number; res: number; max: number }
   /** Change what is gathered in an area, or the most hands a place of work may have. */
@@ -80,6 +82,8 @@ export function saneCommand(c: unknown): c is Command {
   if (c === null || typeof c !== 'object') return false;
   const o = c as Record<string, unknown>;
   switch (o.k) {
+    case 'found':
+      return int(o.x, 0, MAP - 1) && int(o.z, 0, MAP - 1);
     case 'plan': {
       const cells = o.cells;
       if (!Array.isArray(cells) || cells.length === 0 || cells.length > MAX_CELLS) return false;
@@ -109,6 +113,7 @@ export function saneCommand(c: unknown): c is Command {
       const path = o.path;
       if (!hands(o.max)) return false;
       if (!Array.isArray(path) || path.length === 0 || path.length > MINE.cells) return false;
+      if (o.pillars !== undefined && typeof o.pillars !== 'boolean') return false;
       return path.every((p) => p !== null && typeof p === 'object' && int((p as { x: unknown }).x, 0, MAP - 1) && int((p as { z: unknown }).z, 0, MAP - 1) && int((p as { f: unknown }).f, 0, MAXY - 1));
     }
     case 'moveLamp':
@@ -157,7 +162,11 @@ export function saneCommand(c: unknown): c is Command {
 export function applyCommand(g: Game, c: Command): CmdResult {
   if (!saneCommand(c)) return NONE;
   const w = g.world;
+  // Until the beacon stands there is one order only: where to set it.
+  if (g.placing) return c.k === 'found' && g.found(c.x, c.z) ? { n: 1, refused: 0 } : c.k === 'found' ? { n: 0, refused: 1 } : NONE;
   switch (c.k) {
+    case 'found':
+      return NONE;
     case 'plan': {
       const r = g.placeBlueprints(c.cells, c.max);
       return { n: r.placed, refused: r.refused };
@@ -165,7 +174,7 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     case 'dig':
       return { n: g.markDig(c.cols, c.depth, c.max), refused: 0 };
     case 'mine':
-      return { n: g.markMine(c.path, c.max), refused: 0 };
+      return { n: g.markMine(c.path, c.max, c.pillars === true), refused: 0 };
     case 'level':
       return { n: g.markLevel(c.cols, c.y, c.max), refused: 0 };
     case 'area': {
@@ -248,7 +257,7 @@ export function applyCommand(g: Game, c: Command): CmdResult {
       // Heard at once, paused or not: the crew turns on the very next tick.
       g.takeShelter();
       w.ev({ t: 'bell', n: g.bell ? 1 : 0 });
-      g.note(g.bell ? 'The bell rings: all hands drop what they are at and come to the beacon. Those under arms hold their posts.' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
+      g.note(g.bell ? 'Bell: all hands to the lighthouse.' : 'All clear.', g.bell ? 'warn' : 'info');
       return { n: 1, refused: 0 };
     case 'endless':
       if (g.state !== 'won') return NONE;

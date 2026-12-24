@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent, isShaped } from '../sim/config';
+import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent, isShaped, isStairs, isTimber } from '../sim/config';
 
 /** A way through a wall, by what it is made of: a timber door or gate, and the gate that is all iron. */
 const WAY_INK: Partial<Record<BT, string>> = { [BT.Door]: '#d9a864', [BT.Gate]: '#d9a864', [BT.IronGate]: '#7f8a96' };
@@ -154,7 +154,7 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar || isShaped(b.type) ? '#e6e2d6' : (WAY_INK[b.type] ?? (b.type === BT.Span ? '#e8c890' : '#c69a66'));
+      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar || (isShaped(b.type) && !isTimber(b.type)) ? '#e6e2d6' : (WAY_INK[b.type] ?? (b.type === BT.Span ? '#e8c890' : '#c69a66'));
       const [ex, , ez] = extent(b.type, b.dir);
       ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
     }
@@ -166,7 +166,7 @@ export class Minimap {
     for (const id of w.devices) {
       const b = w.blocks[id]!;
       const lamp = b.type === BT.Ward || b.type === BT.Relay || b.type === BT.Spark || b.type === BT.Mend || b.type === BT.Kindler;
-      ctx.fillStyle = b.type === BT.Stairs || b.type === BT.LongStairs || b.type === BT.Winder ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot || b.type === BT.Rack ? '#b98f5c' : '#f2b04a';
+      ctx.fillStyle = isStairs(b.type) ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot || b.type === BT.Rack ? '#b98f5c' : '#f2b04a';
       // (A workshop, a store or an engine stands on more than the one cell.)
       const [ex, , ez] = extent(b.type, b.dir);
       ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
@@ -201,14 +201,16 @@ export class Minimap {
         ctx.stroke();
       }
     }
-    ctx.beginPath();
-    ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 4.2, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(255,196,96,${0.25 + 0.2 * pulse})`;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 2.3, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffd98a';
-    ctx.fill();
+    if (w.founded) {
+      ctx.beginPath();
+      ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,196,96,${0.25 + 0.2 * pulse})`;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc((bc.x + 2) * K, (bc.z + 2) * K, 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffd98a';
+      ctx.fill();
+    }
     // Landing sites.
     for (const col of g.landing) {
       const x = ((col % MAP) + 0.5) * K;

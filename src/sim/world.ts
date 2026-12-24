@@ -1,6 +1,6 @@
 import {
-  MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, STAIR_SHIFT, winderCode, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, NODE_LOADS, sizeOf, extent, isStore, isFlight, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE,
+  MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, F_STAIR, F_SOLID_P, F_SOLID_E, STAIR_SHIFT, winderCode, stairStoneCells, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, NODE_LOADS, sizeOf, extent, isStore, isFlight, isRoof, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE, MINE,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -21,6 +21,9 @@ export interface Block {
   claimed: number;
   /** Game time until which builders should not try this blueprint again (they could not reach it). */
   badUntil: number;
+  /** How many times running it was found out of reach with nothing changed in between, and the world's `navVersion` then. */
+  tries: number;
+  badNav: number;
   /** Game time until which builders leave this blueprint be: it can only be reached from blocks still to be set (a bridge). */
   waitUntil: number;
   demolish: boolean;
@@ -251,6 +254,8 @@ export class World {
   readonly nodes: (ResNode | undefined)[] = [undefined];
   readonly regrow: { x: number; z: number; at: number; kind: NodeKind }[] = [];
   readonly beacon: { x: number; z: number; y: number; hp: number; maxHp: number };
+  /** Has the beacon been set down? */
+  founded = false;
 
   /** Bumped whenever walkability may have changed. */
   navVersion = 1;
@@ -268,22 +273,14 @@ export class World {
   readonly ropes = new Map<number, number[]>();
   ropeVersion = 0;
 
-  constructor(readonly terrain: Terrain, private readonly rng: RNG) {
+  /**
+   * `found`: the beacon stands from the start, on the shelf the island was made with. Without it the
+   * keeper chooses the place, and until then the beacon stands nowhere: nothing is blocked, nothing lit.
+   */
+  constructor(readonly terrain: Terrain, private readonly rng: RNG, found = true) {
     const t = terrain;
     this.beacon = { x: t.startX - BEACON.half, z: t.startZ - BEACON.half, y: t.startY, hp: BEACON_HP, maxHp: BEACON_HP };
-    for (let dz = 0; dz < BEACON.size; dz++) {
-      for (let dx = 0; dx < BEACON.size; dx++) {
-        const c = colOf(this.beacon.x + dx, this.beacon.z + dz);
-        this.colBlocked[c] = 2;
-        // The beacon stands on level ground whatever the noise did.
-        t.h[c] = t.startY;
-        t.h0[c] = t.startY;
-        t.mat[c] = M_GRASS;
-        t.mat0[c] = M_GRASS;
-        t.soil[c] = Math.max(1, t.soil[c]);
-        t.cut[c] = 1;
-      }
-    }
+    if (found) this.found(this.beacon.x, this.beacon.z, t.startY);
     // A cairn light on every other island: cold, or - on the two big islands across the widest water - drowned.
     for (const isle of t.isles) {
       if (isle.cairnX < 0) continue;
@@ -350,6 +347,13 @@ export class World {
     return out;
   }
 
+  /** A stair stone's two cells: [where its steps are, where its block is]. */
+  stairStoneCells(b: { x: number; y: number; z: number; dir: number }): [number, number] {
+    const [f, k] = stairStoneCells(b.dir);
+    const ax = b.dir & 1 ? 0 : 1, az = b.dir & 1 ? 1 : 0;
+    return [idx(b.x + ax * f, b.y, b.z + az * f), idx(b.x + ax * k, b.y, b.z + az * k)];
+  }
+
   /** Could a blueprint go into this one cell at all? */
   private freeCell(type: BT, x: number, y: number, z: number): boolean {
     if (!this.inGrid(x, y, z) || y > MAXY - 4) return false;
@@ -384,7 +388,7 @@ export class World {
     const def = BLOCKS[type];
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
-      claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder ? dir & 7 : dir & 3, work: 0, lit: -100,
+      claimed: 0, badUntil: 0, tries: 0, badNav: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder || type === BT.SideStairs ? dir & 7 : dir & 3, work: 0, lit: -100,
       on: false, store: null, stock: 0, want: null, deep: false, got: null, heat: 0, coolUntil: 0, from: 0, to: 0, area: 0, orders: null,
     };
     this.blocks.push(b);
@@ -407,8 +411,14 @@ export class World {
     b.got = null; // what was brought for it is built into it now
     this.blueprints.delete(b.id);
     // Stairs carry the way they are walked: in at the foot, out at the top (a straight flight goes out the way it came in).
-    const walk = isFlight(b.type) ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
-    for (const i of this.cellsOf(b.type, b.x, b.y, b.z, b.dir)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
+    const way = b.dir & 3;
+    const walk = isFlight(b.type) || b.type === BT.StairStone ? way | (way << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
+    if (b.type === BT.StairStone) {
+      // Steps in its first cell (walked through, like any flight), a whole block in its second.
+      const [flight, block] = this.stairStoneCells(b);
+      this.flags[flight] = F_STAIR | (walk << STAIR_SHIFT);
+      this.flags[block] = F_SOLID_P | F_SOLID_E | F_SUPPORT | F_STRUCT;
+    } else for (const i of this.cellsOf(b.type, b.x, b.y, b.z, b.dir)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
     const [ex, ey, ez] = extent(b.type, b.dir);
     for (let dz = 0; dz < ez; dz++) {
       for (let dx = 0; dx < ex; dx++) {
@@ -438,6 +448,7 @@ export class World {
     this.phys?.addBlock(b);
     this.navVersion++;
     this.structDirty = true;
+    if (b.y < this.terrain.h[colOf(b.x, b.z)]) this.roofTouched.push(colOf(b.x, b.z)); // a prop under a roof
     this.ev({ t: 'blockBuilt', block: b });
   }
 
@@ -446,6 +457,74 @@ export class World {
     const b = this.addBlueprint(type, x, y, z, dir);
     if (b) this.finishBlock(b);
     return b;
+  }
+
+  // ---- roofs --------------------------------------------------------------------------------
+
+  /** Columns where something changed that a mined-out roof near may hang on: the game looks at the roofs around them. */
+  readonly roofTouched: number[] = [];
+
+  /**
+   * Does anything hold the roof over the mined-out cell (x, yT, z)? Rock left standing at that level
+   * within MINE.span cells, or a prop: something solid built there, up under the roof.
+   * `notCol`: a column to count as gone (asked before it is mined out).
+   */
+  roofHeld(x: number, yT: number, z: number, notCol = -1): boolean {
+    const t = this.terrain;
+    const s = MINE.span;
+    if (this.flags[idx(x, yT, z)] & F_SUPPORT) return true; // a prop right under it
+    for (let dz = -s; dz <= s; dz++) {
+      for (let dx = -s; dx <= s; dx++) {
+        if (!dx && !dz) continue;
+        const nx = x + dx, nz = z + dz;
+        if (nx < 0 || nz < 0 || nx >= MAP || nz >= MAP) return true; // the edge of the world is rock
+        const c = nz * MAP + nx;
+        if (c === notCol) continue;
+        const i = idx(nx, yT, nz);
+        if (yT < t.h[c] ? !t.cave[i] && !this.boreSet.has(i) : false) return true;
+        if (this.flags[i] & F_SUPPORT) return true;
+      }
+    }
+    return false;
+  }
+
+  /** The top cells of the roofed hollows in a column (most columns have none). */
+  roofsOf(c: number, out: number[]): void {
+    const t = this.terrain;
+    if (!t.caveN[c]) return;
+    const x = c % MAP, z = (c / MAP) | 0;
+    const H = t.h[c];
+    for (let y = 1; y < H - 1; y++) {
+      const i = idx(x, y, z);
+      if (t.cave[i] && !t.cave[i + LAYER]) out.push(i);
+    }
+  }
+
+  /**
+   * A roof comes down. What was built in the hollow is crushed, the ground on top sinks into it.
+   * Returns how many cells high the hollow was (0: nothing fell).
+   */
+  caveIn(cell: number): number {
+    const x = cellX(cell), yT = cellY(cell), z = cellZ(cell);
+    const c = colOf(x, z);
+    const t = this.terrain;
+    if (this.colBlocked[c] >= 2 || !t.cave[cell] || t.cave[cell + LAYER]) return 0;
+    for (let y = yT; y > 0 && t.cave[idx(x, y, z)]; y--) {
+      const i = idx(x, y, z);
+      if (this.boreSet.has(i)) this.setBore(i, false);
+      const id = this.cellBlock[i];
+      const b = id ? this.blocks[id] : undefined;
+      if (b) this.removeBlock(b, b.built ? 'debris' : 'cancel');
+    }
+    const n = t.caveIn(x, yT, z);
+    if (!n) return 0;
+    this.phys?.setColumn(x, z);
+    this.navVersion++;
+    this.structDirty = true;
+    this.roofTouched.push(c);
+    this.ev({ t: 'terrain', x, z });
+    this.ev({ t: 'caveIn', x: x + 0.5, y: yT - n + 1, z: z + 0.5, n });
+    return n;
   }
 
   /** Tip a load of earth onto a column: the ground comes up one cell. */
@@ -467,6 +546,7 @@ export class World {
     if (b.got) this.onGoodsGone?.(b, how);
     const cells = this.cellsOf(b.type, b.x, b.y, b.z, b.dir);
     for (const i of cells) this.cellBlock[i] = 0;
+    if (b.built && b.y < this.terrain.h[colOf(b.x, b.z)]) this.roofTouched.push(colOf(b.x, b.z)); // a prop gone
     this.blocks[b.id] = undefined;
     this.blueprints.delete(b.id);
     this.demolish.delete(b.id);
@@ -559,6 +639,13 @@ export class World {
           }
           const above = this.blockAt(x, y + 1, z);
           if (held(above)) s = Math.min(s, above.stress + 1);
+          // A roof rests on the course below it: a step down and to the side.
+          if (isRoof(b.type) && y > 0) {
+            for (const [ox, oz] of NEIGH4) {
+              const n = this.blockAt(x + ox, y - 1, z + oz);
+              if (held(n)) s = Math.min(s, n.stress + 1);
+            }
+          }
           if (s < best) best = s;
         }
       }
@@ -730,6 +817,14 @@ export class World {
           if (z > 0 && (j = nodeAt[cell - MAP]) >= 0 && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
           if (z < MAP - 1 && (j = nodeAt[cell + MAP]) >= 0 && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
           if (y > 0 && (j = nodeAt[cell - LAYER]) >= 0 && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
+          // A roof rests on the course below it: a step up and to the side holds a roof piece (and nothing else).
+          if (y + 1 < MAXY) {
+            const up = cell + LAYER;
+            if (x > 0 && (j = nodeAt[up - 1]) >= 0 && isRoof(kinds[j]) && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
+            if (x < MAP - 1 && (j = nodeAt[up + 1]) >= 0 && isRoof(kinds[j]) && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
+            if (z > 0 && (j = nodeAt[up - MAP]) >= 0 && isRoof(kinds[j]) && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
+            if (z < MAP - 1 && (j = nodeAt[up + MAP]) >= 0 && isRoof(kinds[j]) && stress[j] > s1 && s1 <= spans[j]) { stress[j] = s1; next.push(j); }
+          }
         }
       }
     };
@@ -1001,6 +1096,7 @@ export class World {
     this.phys?.setColumn(x, z);
     this.navVersion++;
     this.structDirty = true;
+    this.roofTouched.push(colOf(x, z));
     this.digCount++;
     this.ev({ t: 'terrain', x, z });
     return removed;
@@ -1031,6 +1127,7 @@ export class World {
     const removed = this.terrain.carve(x, y, z);
     this.phys?.setColumn(x, z);
     this.navVersion++;
+    this.roofTouched.push(colOf(x, z));
     this.digCount++;
     this.ev({ t: 'terrain', x, z });
     return removed;
@@ -1210,6 +1307,67 @@ export class World {
     this.navVersion++;
     if (n.kind === 'tree') this.phys?.removeTree(n);
     this.ev({ t: 'nodeRemove', node: n, a: fx, b: fz });
+  }
+
+  /** May one column be part of the beacon's foot, on ground of the height `y`? Level, dry, walkable land - no mountain, no cairn. */
+  siteCol(x: number, z: number, y: number): boolean {
+    if (x < 3 || z < 3 || x >= MAP - 3 || z >= MAP - 3) return false;
+    const t = this.terrain;
+    const c = colOf(x, z);
+    if (t.h[c] !== y || y <= SEA || t.sea[c] || t.massif[c] || !t.reach[c] || t.caveN[c]) return false;
+    return this.colBlocked[c] < 2 && this.colTop[c] === 0 && !this.digMark[c];
+  }
+
+  /** May the beacon be set down with the corner of its foot at (x, z)? It asks for level ground, and not a mountain's. */
+  canFound(x: number, z: number): boolean {
+    if (this.founded || x < 3 || z < 3 || x + BEACON.size > MAP - 3 || z + BEACON.size > MAP - 3) return false;
+    const t = this.terrain;
+    const y = t.h[colOf(x, z)];
+    const isle = t.reach[colOf(x, z)];
+    for (let dz = 0; dz < BEACON.size; dz++) {
+      for (let dx = 0; dx < BEACON.size; dx++) {
+        if (!this.siteCol(x + dx, z + dz, y) || t.reach[colOf(x + dx, z + dz)] !== isle) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Set the beacon down, the corner of its foot at (x, z), on ground of the height `y`: what stood there
+   * makes way, the island under it is home, and the sea knows where to come ashore.
+   */
+  found(x: number, z: number, y = this.terrain.h[colOf(x, z)]): void {
+    const t = this.terrain;
+    const b = this.beacon;
+    b.x = x;
+    b.z = z;
+    b.y = y;
+    for (let dz = 0; dz < BEACON.size; dz++) {
+      for (let dx = 0; dx < BEACON.size; dx++) {
+        const c = colOf(x + dx, z + dz);
+        const n = this.colNode[c] ? this.nodes[this.colNode[c]] : undefined;
+        if (n) this.removeNode(n);
+        this.colBlocked[c] = 2;
+        // The beacon stands on level ground whatever the noise did.
+        const moved = t.h[c] !== y;
+        t.h[c] = y;
+        t.h0[c] = y;
+        t.mat[c] = M_GRASS;
+        t.mat0[c] = M_GRASS;
+        t.soil[c] = Math.max(1, t.soil[c]);
+        t.cut[c] = 1;
+        if (this.founded || moved) {
+          t.markDirty(x + dx, z + dz);
+          this.phys?.setColumn(x + dx, z + dz);
+        }
+      }
+    }
+    const first = !this.founded;
+    this.founded = true;
+    t.setHome(x + BEACON.half, z + BEACON.half);
+    this.lightDirty = true;
+    this.navVersion++;
+    if (first) this.ev({ t: 'founded', x: x + BEACON.half, y, z: z + BEACON.half });
   }
 
   private nodeFree(x: number, z: number): boolean {

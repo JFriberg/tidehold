@@ -1,15 +1,16 @@
-// Headless balance runs: how do different ways of playing fare over the seven nights?
-// Run with: npm run balance [seed ...]
+// Headless balance runs: how do different ways of playing fare over the twenty-one nights, and which medal do they end with?
+// Run with: npm run balance [seed ...] [nothing|fighters|walls|fortress] [nights=N]
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
-import { BEACON, BLOCKS, BT, FIGHTERS, FINAL_NIGHT, GATHERED, LAMP_ITEM, LOAD, MAP, MAX_WORKERS, ORDERS_MOST, ROLES, TICK, cellX, cellY, cellZ, colOf, extent, idx, recipeFor, type ResKind } from '../src/sim/config';
+import { BEACON, BLOCKS, BT, DAY_LEN, FIGHTERS, FINAL_NIGHT, GATHERED, MEDALS, MEDAL_NAMES, NIGHT_LEN, LAMP_ITEM, LOAD, MAP, MAX_WORKERS, ORDERS_MOST, ROLES, TICK, cellX, cellY, cellZ, colOf, extent, idx, recipeFor, type ResKind } from '../src/sim/config';
 import * as CONFIG from '../src/sim/config';
 import type { PlanCell } from '../src/sim/world';
 
 declare const process: { exit(code: number): never; argv: string[] };
 
 /**
- * Four ways of keeping the rock, each played by orders alone from the bare start (a beacon and eight hands):
+ * Four ways of keeping the rock, each played by orders alone from the bare start (a beacon and three hands, and one more
+ * called out of the light every morning):
  *   nothing   no orders at all;
  *   fighters  stockpiles, a gather area, a furnace and the benches that make weapons to order, and nearly half the crew under arms at night;
  *   walls     stockpiles, a gather area, a ring wall with a gate and stairs, and archers on it at night;
@@ -179,6 +180,9 @@ let showCrafts = false;
 /** How far out from the beacon's sides the ring wall runs, and how high it stands. */
 const RING = { r: 5, h: 3 };
 
+/** `nights=N` on the command line: stop after this many nights (the whole game is twenty-one). */
+let lastNight = FINAL_NIGHT;
+
 let dumped = false;
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
@@ -265,6 +269,9 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     if (fort) {
       work(BT.Bench);
       work(BT.Fitter);
+      // (A larger watch in the second and third week: a third rack of bows and a second of halberds.)
+      work(BT.Rack, 'bow');
+      work(BT.Rack, 'halberd');
     }
 
     // 3. A place to gather in: the ground round the hold, for timber, stone and flax (and ore and
@@ -303,6 +310,23 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       stairs.push({ x, y, z: sz, type: BT.Stairs, dir: 2 });
     }
     g.placeBlueprints(stairs);
+    if (fort) {
+      // The machines on the corners cut the wall walk in four: a keeper who means to hold it for three
+      // weeks builds a second flight, up the inside of the east wall, south of the beacon.
+      const ez = b.z + BEACON.size + 1;
+      const eastCol = ring.cols.find((c) => c.x === ring.x1 && c.z === ez)!;
+      const east: PlanCell[] = [];
+      for (let k = 1; k <= 6; k++) {
+        const x = ring.x1 - k;
+        const y = eastCol.top + 1 - k;
+        const ground = g.terrain.h[colOf(x, ez)];
+        if (y < ground) break;
+        for (let yy = ground; yy < y; yy++) east.push({ x, y: yy, z: ez, type: BT.Stone });
+        east.push({ x, y, z: ez, type: BT.Stairs, dir: 0 });
+      }
+      g.placeBlueprints(east);
+      for (const c of east) taken.add(colOf(c.x, c.z));
+    }
     // Machines on the corner platforms; sear wards on the three sides away from the gate and over it;
     // spark wards on either side of the gate. All of it stands well inside the beacon's light.
     machineSpots = ring.platforms;
@@ -312,6 +336,11 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       { ...on(ring.gx, ring.z1), type: BT.Ward }, { ...on(mid, ring.z0), type: BT.Ward }, { ...on(ring.x0, midZ), type: BT.Ward }, { ...on(ring.x1, midZ), type: BT.Ward },
       { ...on(ring.gx - 2, ring.z1), type: BT.Spark }, { ...on(ring.gx + 3, ring.z1), type: BT.Spark },
     );
+    // A keeper who is after silver and gold goes on building: two more sear wards to every side of the wall, as the brimglass comes in.
+    for (const d of [-3, 3]) {
+      lampPlan.push({ ...on(mid + d, ring.z0), type: BT.Ward }, { ...on(ring.x0, midZ + d), type: BT.Ward }, { ...on(ring.x1, midZ + d), type: BT.Ward });
+    }
+    lampPlan.push({ ...on(ring.x0 + 2, ring.z1), type: BT.Ward }, { ...on(ring.x1 - 2, ring.z1), type: BT.Ward });
   }
 
   /** The first bench of a kind that stands. */
@@ -349,6 +378,20 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     if (fort && g.day >= 3 && g.world.digSet.size < 12 && (g.res.brim < 2 * LOAD || g.res.ore < 2 * LOAD)) markLode(g, g.res.brim < 2 * LOAD ? 'brim' : 'ore', lodesDone);
     if (!fort) return;
     const can = (type: BT): boolean => g.canAfford(BLOCKS[type].cost);
+    // What raiders knock down is planned again by itself, but what it is made of has to be asked for again:
+    // a metal part for every ballista waiting to be rebuilt, the lamp itself for every lamp.
+    {
+      let parts = 0;
+      const lamps = new Map<ResKind, number>();
+      for (const id of g.world.blueprints) {
+        const d = g.world.blocks[id]!;
+        if (d.type === BT.Ballista) parts++;
+        const item = LAMP_ITEM[d.type];
+        if (item) lamps.set(item, (lamps.get(item) ?? 0) + 1);
+      }
+      if (parts > 0) ask(BT.Fitter, 'parts', parts);
+      for (const [item, n] of lamps) ask(BT.Bench, item, n);
+    }
     // A ballista on the next free corner platform, when the stores allow (and the platform stands). Each takes
     // a metal part, which the fitter's bench makes of a bar of iron when it is asked to.
     if (machines < machineSpots.length) {
@@ -361,16 +404,17 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     if (wards < lampPlan.length) {
       const next = lampPlan[wards];
       const item = LAMP_ITEM[next.type]!;
-      let waiting = false;
+      // (What raiders knocked down and the crew is setting up again does not hold the next one back for long.)
+      let waiting = 0;
       for (const id of g.world.blueprints) {
         const d = g.world.blocks[id]!;
-        if (LAMP_ITEM[d.type]) waiting = true;
+        if (LAMP_ITEM[d.type]) waiting++;
       }
-      if (g.res[item] > 0) {
-        if (!waiting && g.placeBlueprints([next]).placed) wards++;
+      if (g.res[item] > waiting) {
+        if (waiting < 3 && g.placeBlueprints([next]).placed) wards++;
       } else {
         const cost = recipeFor(item)!.r.in as Partial<Record<string, number>>;
-        if (g.res.iron >= (cost.iron ?? 0) && g.res.brim >= (cost.brim ?? 0)) ask(BT.Bench, item, 1);
+        if (g.res.iron >= (cost.iron ?? 0) && g.res.brim >= (cost.brim ?? 0)) ask(BT.Bench, item, waiting + 1);
       }
     }
     // Kegs out in front of the gate from day 3, when there is brimglass to spare.
@@ -385,7 +429,7 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
   let lastDay = g.day;
   let lastLook = 0;
   let armed = false;
-  const maxT = (FINAL_NIGHT + 1) * 340;
+  const maxT = (lastNight + 1) * (DAY_LEN + NIGHT_LEN + 10);
   while (g.state === 'playing' && g.time < maxT) {
     g.update(TICK);
     // Where and when the crew ran into each other.
@@ -441,6 +485,18 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
     if (trace && g.night && g.day === trace && !dumped && g.clock - g.dayLen > 20) {
       dumped = true;
       const w = g.world;
+      {
+        // The way up: which steps of the stairs stand, and whether each archer has a way to a wall top.
+        let steps = 0, stepsPlanned = 0;
+        for (const bl of w.blocks) {
+          if (!bl || bl.type !== BT.Stairs) continue;
+          if (bl.built) steps++;
+          else stepsPlanned++;
+        }
+        const bats = g.battlements();
+        const ways = g.units.filter((x) => x.alive && x.team === 0 && x.role === 'archer').map((x) => g.nav.findPath(x.cell, bats, 20000)?.length ?? 'none');
+        console.log(`    stairs: ${steps} steps stand, ${stepsPlanned} are planned; wall tops ${bats.length}; each archer's way up: ${ways.join(', ')}`);
+      }
       for (const u of g.units.filter((x) => x.alive && x.team === 0 && x.role === 'archer')) {
         const goals = g.fetchGoals(['bow']);
         const path = g.nav.findPath(u.cell, goals);
@@ -505,15 +561,16 @@ function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[
       if (builds) g.callSouls();
       allocate('day');
     }
-    if (g.day > FINAL_NIGHT) break;
+    if (g.day > lastNight) break;
   }
   if (g.state === 'lost') {
     logs.push({ night: g.day, beacon: 0, crew: g.crew, kills: g.stats.kills, lost: g.stats.lost, fighters: FIGHTERS.reduce((a, r) => a + g.countRole(r), 0), machines: -1, res: '', bp: 0 });
   }
   if (!quiet) {
     const line = logs.map((l) => `n${l.night}: ${l.machines < 0 ? 'LOST' : `hp ${l.beacon}`} crew ${l.crew} k${l.kills} l${l.lost} f${l.fighters}${l.machines > 0 ? ` m${l.machines}` : ''}${l.res ? ` r${l.res}` : ''}${l.bp ? ` bp${l.bp}` : ''}`).join(' | ');
-    const res = g.state === 'lost' ? `lost on night ${g.day}` : g.day > FINAL_NIGHT || g.state === 'won' ? 'WON' : 'ran out of time';
-    console.log(`  ${policy.padEnd(9)} ${res.padEnd(18)} ${line}`);
+    const medal = g.medal > 0 ? MEDAL_NAMES[g.medal - 1].toLowerCase() : 'no medal';
+    const res = g.state === 'lost' ? `lost on night ${g.day} (${medal})` : g.state === 'won' ? 'WON (gold)' : g.day > lastNight ? `held ${lastNight} nights (${medal})` : 'ran out of time';
+    console.log(`  ${policy.padEnd(9)} ${res.padEnd(30)} ${line}`);
     if (policy === 'fortress') console.log(`            ballistas ${machines}, lamps ${wards}, kegs ${kegs}, iron smelted ${g.stats.smelted}; dug ${g.stats.dug}, crafted ${g.stats.crafted}; left: logs ${g.res.logs}, ore ${g.res.ore}, flax ${g.res.flax}, gravel ${g.res.gravel}; stone set ${g.stats.set}, trees felled ${g.stats.felled}, bumps ${g.stats.bumps} (${g.stats.shoves} times someone went on regardless), falls ${g.stats.falls}, salvaged ${g.stats.salvaged}`);
     if (policy === 'fortress' && bumped.day + bumped.night > 0) {
       const who = [...bumped.who].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([k, n]) => `${k || '?'} ${n}`).join(', ');
@@ -534,6 +591,8 @@ async function main(): Promise<void> {
   }
   const only = raw.find((a) => ['nothing', 'fighters', 'walls', 'fortress'].includes(a)) as Policy | undefined;
   showCrafts = raw.includes('crafts');
+  const nightsArg = raw.find((a) => a.startsWith('nights='));
+  if (nightsArg) lastNight = Math.max(1, Math.min(FINAL_NIGHT, Number(nightsArg.slice(7)) || FINAL_NIGHT));
   const douseArg = raw.find((a) => a.startsWith('douse='));
   if (douseArg) douseDay = Number(douseArg.slice(6)) || 0;
   // For trying a number out: npm run balance -- fortress 7 set=BALLISTA.cd:9.6,BUMP.dist:0
@@ -551,7 +610,7 @@ async function main(): Promise<void> {
   const args = raw.map(Number).filter((n) => Number.isFinite(n) && n > 0);
   const seeds = args.length ? args : [7, 11907, 71934];
   for (const seed of seeds) {
-    console.log(`island ${seed} (map ${MAP})${douseDay ? `, drowned lights kindled at dawn of day ${douseDay}` : ''}`);
+    console.log(`island ${seed} (map ${MAP}; medals on nights ${MEDALS.join(', ')})${douseDay ? `, drowned lights kindled at dawn of day ${douseDay}` : ''}`);
     for (const p of ['nothing', 'fighters', 'walls', 'fortress'] as Policy[]) {
       if (only && p !== only) continue;
       play(seed, p);

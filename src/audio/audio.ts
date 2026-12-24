@@ -42,7 +42,7 @@
 
 export type SfxName =
   | 'click' | 'error' | 'blueprint' | 'place' | 'chop' | 'treeFall' | 'mine' | 'dig' | 'deposit'
-  | 'collapse' | 'debrisHit' | 'hitUnit' | 'hitBlock' | 'arrow' | 'quarrel' | 'ballista' | 'catapult' | 'lob' | 'splat'
+  | 'collapse' | 'creak' | 'debrisHit' | 'hitUnit' | 'hitBlock' | 'arrow' | 'quarrel' | 'ballista' | 'catapult' | 'lob' | 'splat'
   | 'explosion' | 'unitDown' | 'enemyDown' | 'horn' | 'bell' | 'arrive' | 'victory' | 'defeat'
   | 'splash' | 'beaconHit' | 'select' | 'order'
   | 'saw' | 'weave' | 'bellows' | 'smelt' | 'anvil' | 'sear' | 'cut' | 'fill'
@@ -754,6 +754,17 @@ const SFX: Record<SfxName, SfxDef> = {
         p.tone({ f: rand(150, 230), f2: 80, at, dur: 0.13, g: 0.5, a: 0.002 });
         p.noise({ f: rand(500, 1100), q: 2, at, dur: 0.045, g: 1.2, a: 0.001 });
       }
+    },
+  },
+
+  /** A roof with nothing to hold it: rock groaning, and grit coming down (about 0.6 s). */
+  creak: {
+    prio: 0, max: 2, gain: 0.45, wet: 0.35,
+    build(p) {
+      const f = rand(70, 110);
+      p.tone({ type: 'sawtooth', f, f2: f * rand(0.7, 0.85), dur: rand(0.3, 0.5), a: 0.06, g: 0.22 });
+      p.tone({ type: 'triangle', f: f * 2.02, f2: f * 1.5, dur: 0.3, a: 0.05, g: 0.18 });
+      p.noise({ src: 'crackle', f: 1400, f2: 700, q: 0.7, at: 0.08, dur: 0.5, a: 0.03, hold: 0.12, g: 0.45, rate: 1.5 });
     },
   },
 

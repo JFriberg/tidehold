@@ -1,7 +1,7 @@
 import {
   BT, BLOCKS, RECIPES, SPEND, ALL_RES, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, NODE_YIELD, FIGHT, GARB_OF, FURNACE, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
   LAMP_ITEM, WEAPON_OF, DIR4X, DIR4Z, GATHERED, GATHER_NODE, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, WORK, SAWHORSE, WEAPONS, carryCap, dugYield, extent, isStore, isFighter, isBench, idx, colOf, cellX, cellY, cellZ,
-  BEACON, loadPace,
+  BEACON, loadPace, isRoof, ROOF_REACH,
   type Cost, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind,
 } from './config';
 import type { Game, WorkArea } from './game';
@@ -227,7 +227,7 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
       if (u.spoil) {
         // What comes out of a digging and has nowhere to go is tipped out where the digger stands, and
         // the digging goes on: gravel, ore and brimglass lie there until a store has room.
-        g.spilled(u.carry, u.carryN);
+        g.spilled(u, u.carry, u.carryN);
         g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
         g.world.ev({ t: 'spill', x: u.x, y: u.y + 0.6, z: u.z });
         u.carry = null;
@@ -236,7 +236,7 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
         u.issued = false;
         return false;
       }
-      g.noRoom(u.carry);
+      g.noRoom(u.carry, u);
       goals = g.nav.beaconCells(2, false);
     }
     if (!goTo(g, u, goals)) {
@@ -259,9 +259,12 @@ function inReach(u: Unit, b: Block): boolean {
   // How far outside the cells it stands on.
   const dx = Math.max(b.x - ux, 0, ux - (b.x + n - 1));
   const dz = Math.max(b.z - uz, 0, uz - (b.z + nz - 1));
-  if (dx > 1 || dz > 1 || (dx === 0 && dz === 0)) return false;
+  if (dx > 1 || dz > 1) return false;
   const dy = b.y - uy;
-  return dy >= -1 && dy <= 2;
+  // A roof is set from the floor below it: from beside it, or from right under it.
+  const down = isRoof(b.type) ? ROOF_REACH : 2;
+  if (dx === 0 && dz === 0) return down > 2 && dy >= 2 && dy <= down;
+  return dy >= -1 && dy <= down;
 }
 
 /** Is the unit standing next to this piece, about level with its foot? */
@@ -299,6 +302,38 @@ function digStands(g: Game, x: number, z: number, H: number): number[] {
   const out = g.nav.besideColumn(x, z, H, true);
   if (H >= 3) for (let d = 0; d < 4; d++) if (g.nav.standable(x + DIR4X[d], H - 2, z + DIR4Z[d])) out.push(idx(x + DIR4X[d], H - 2, z + DIR4Z[d]));
   return out;
+}
+
+/**
+ * Work nobody could get to is left alone for a while. A plan standing on its own is left for longer
+ * each time it is tried again with nothing changed in between (7, 14, 28, 56 s): a hand does not keep
+ * fetching a stone for a place there is no way to. Anything built, dug or taken down ends that wait
+ * (see `Game.update`). Where building is going on close by - a bridge laid span by span, a wall going
+ * up - the wait stays short: what is out of reach there is only waiting its turn, and the hands that
+ * come for it early are the ones that are there with a plank when its turn comes.
+ */
+function putOff(g: Game, b: Block): void {
+  const w = g.world;
+  let busy = b.built;
+  if (!busy) {
+    for (const id of w.blueprints) {
+      const o = w.blocks[id]!;
+      if (o !== b && o.claimed && Math.abs(o.x - b.x) <= 12 && Math.abs(o.z - b.z) <= 12 && Math.abs(o.y - b.y) <= 8) {
+        busy = true;
+        break;
+      }
+    }
+  }
+  if (busy) {
+    b.tries = 0;
+    b.badNav = 0;
+    b.badUntil = g.time + 7;
+    return;
+  }
+  const v = w.navVersion;
+  b.tries = b.badNav === v ? Math.min(b.tries + 1, 3) : 0;
+  b.badNav = v;
+  b.badUntil = g.time + 7 * (1 << b.tries);
 }
 
 /** Is there a blueprint close by that the crew can still get on with? Then this one only has to wait its turn. */
@@ -501,7 +536,7 @@ function pickBuild(g: Game, u: Unit, area = 0): boolean {
     bestScore = score;
   }
   if (!best) {
-    if (short) g.shortage(short);
+    if (short) g.shortage(short, u);
     return false;
   }
   best.claimed = u.id;
@@ -584,11 +619,11 @@ function pickDig(g: Game, u: Unit, area: number): boolean {
 }
 
 /** Is there anywhere to put more of this? Says so, once in a while, when there is not. */
-function hasRoom(g: Game, kind: ResKind, quiet = false): boolean {
+function hasRoom(g: Game, kind: ResKind, by: Unit | null = null): boolean {
   // The player has said how much of it is enough: no more is gathered (what is marked to be dug still is).
   if (g.enough(kind)) return false;
   if (g.roomFor(kind) > 0) return true;
-  if (!quiet) g.noRoom(kind);
+  if (by) g.noRoom(kind, by);
   return false;
 }
 
@@ -798,7 +833,7 @@ function pickGather(g: Game, u: Unit, kinds: readonly NodeKind[], within: WorkAr
   if (kinds.length === 0) return false;
   // A tree needs no room in a store: it is felled all the same, and its logs lie where they fall until
   // there is somewhere to put them (or a sawhorse takes them as they lie).
-  kinds = kinds.filter((k) => (k === 'tree' ? !g.enough('logs') : hasRoom(g, NODE_RES[k], quiet)));
+  kinds = kinds.filter((k) => (k === 'tree' ? !g.enough('logs') : hasRoom(g, NODE_RES[k], quiet ? null : u)));
   if (kinds.length === 0) return false;
   const w = g.world;
   // Who is at each one, or on the way to it. A tree has one hand: nobody goes for a tree another is felling.
@@ -965,7 +1000,7 @@ function tickStoke(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       return quit();
     }
     if (!goTo(g, u, g.nav.besideBlock(b))) {
-      b.badUntil = g.time + 7;
+      putOff(g, b);
       return quit();
     }
   }
@@ -979,7 +1014,7 @@ function pickArm(g: Game, u: Unit): boolean {
   let coming = 0;
   for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.role === u.role && o.task && o.task.t === 'arm') coming++;
   if (g.res[weapon] <= coming) {
-    g.noWeapon(u.role);
+    g.noWeapon(u);
     return false;
   }
   u.task = { t: 'arm' };
@@ -1122,8 +1157,8 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       }
       t.timer = 0;
       if (!goTo(g, u, g.nav.reachCells(old.x, old.y, old.z))) {
-        b.badUntil = g.time + 7;
-        g.cannotReach();
+        putOff(g, b);
+        g.cannotReach(u);
         releaseTask(g, u);
         u.think = 0.3;
         return;
@@ -1139,7 +1174,7 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
     const need = kind ? lack[kind as SpendKind] ?? 0 : 0;
     if (!kind || need <= 0 || (u.carryN > 0 && !u.issued)) {
       releaseTask(g, u);
-      if (!kind) g.shortage(lack);
+      if (!kind) g.shortage(lack, u);
       u.think = kind ? 0 : 1.5;
       return;
     }
@@ -1186,7 +1221,7 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       }
       // Nothing of what it lacks is on a stockpile. What was brought stays here; the rest when there is some.
       releaseTask(g, u);
-      g.shortage(lack);
+      g.shortage(lack, u);
       u.think = 1.5;
       return;
     }
@@ -1256,12 +1291,12 @@ function tickBuild(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         }
         return;
       }
-      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, extent(b.type, b.dir)[0], extent(b.type, b.dir)[2]))) {
+      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, extent(b.type, b.dir)[0], extent(b.type, b.dir)[2], isRoof(b.type) ? ROOF_REACH : 2))) {
         // A bridge is built from its own deck: a span that cannot be reached yet waits for the one before it.
         if (waitsForNeighbour(g, b)) b.waitUntil = g.time + 2.5;
         else {
-          b.badUntil = g.time + 7;
-          g.cannotReach();
+          putOff(g, b);
+          g.cannotReach(u);
         }
         releaseTask(g, u);
         u.think = 0.2;
@@ -1587,8 +1622,8 @@ function tickDemolish(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { 
         t.timer = 0;
         return;
       }
-      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, extent(b.type, b.dir)[0], extent(b.type, b.dir)[2]))) {
-        b.badUntil = g.time + 7;
+      if (!goTo(g, u, g.nav.reachCells(b.x, b.y, b.z, extent(b.type, b.dir)[0], extent(b.type, b.dir)[2], isRoof(b.type) ? ROOF_REACH : 2))) {
+        putOff(g, b);
         releaseTask(g, u);
         u.think = 0.3;
         return;
@@ -1764,7 +1799,7 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
         return;
       }
       if (!goTo(g, u, g.nav.besideColumn(b.x, b.z, b.y))) {
-        b.badUntil = g.time + 7;
+        putOff(g, b);
         releaseTask(g, u);
         u.think = 0.3;
         return;

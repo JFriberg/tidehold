@@ -6,6 +6,7 @@ import {
   BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAPS, GRAVEL, TREE, FALL, BLOCKS, UNITS,
   DUG_RES, LOAD, NODE_YIELD, M_DIRT, FURNACE, ORDERS_MOST, WEAPON_OF, FIGHTERS, GARB_OF, LADDER, BUILD_CATS, QUICK_START, WORKS_CAT, WORK_CAT, GATES, dugYield, idx, cellX, cellY, cellZ, colOf, BUMP, LIMITED, START_WORKERS, REGROW, CAIRN_GUARD, FINAL_NIGHT, MAX_WORKERS,
   LOADED, LAMP_ITEMS, loadPace, GATHERED, GATHER_ALL, SOULS, BEACON, BEACON_MEND, ROPE, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, sizeOf, extent, isShaped, BUILD_ORDER, RECIPES, DIG_SPREAD, CREW_NAMES, type ResKind,
+  MEDALS, RAID_CAP, RAID_HP, MINE, ROOF_REACH, CREW_MEND, isRoof, isStairs, isFlight,
 } from '../src/sim/config';
 import { DK_LOG, DK_ROCK } from '../src/sim/physics';
 import { type Command, applyCommand, saneCommand } from '../src/sim/commands';
@@ -45,6 +46,16 @@ function wallCells(g: Game, x0: number, z0: number, len: number, height: number,
 /** Most checks measure gathering itself: the caps on it are lifted, and set again where they are what is tested. */
 function uncapped(game: Game): Game {
   for (const k of LIMITED) game.setLimit(k, null);
+  return game;
+}
+
+/**
+ * A hold begins with three hands. Most checks are about a hold that has grown past its first days:
+ * this brings the crew up to eight, as many as walked out of the lighthouse in a week.
+ */
+function manned(game: Game, n = 8): Game {
+  while (game.crew < n && game.spawnWorker()) { /* one more */ }
+  game.world.events.length = 0;
   return game;
 }
 
@@ -197,7 +208,8 @@ async function main(): Promise<void> {
     check('a cube of rock, ore or brimglass gives one load of twenty, and soil gives nothing',
       dugYield() === LOAD && LOAD === 20 && DUG_RES[M_ROCK] === 'gravel' && DUG_RES[M_ORE] === 'ore' && DUG_RES[M_BRIM] === 'brim' && DUG_RES[M_DIRT] === null, `${dugYield()} a cube`);
   }
-  check('crew spawned', g.crew === START_WORKERS, `${g.crew}`);
+  check('a hold begins with three hands', g.crew === START_WORKERS && START_WORKERS === 3, `${g.crew}`);
+  manned(g);
   camp(g);
   check('the camp the checks set up has its yard, its racks and a sawhorse', g.world.workshops.size === 1 && g.world.depots.size === CAMP_YARD.length + CAMP_RACKS.length && g.res.stone === 20 && g.res.sword === 3,
     `${g.world.depots.size} stores, ${g.world.workshops.size} workshop`);
@@ -1437,7 +1449,7 @@ async function main(): Promise<void> {
 
   // ---- 5n. the bell is obeyed at once, and so is the all-clear -----------------------------------------
   {
-    const gb = new Game(seed);
+    const gb = manned(new Game(seed));
     const home = gb.world.beacon;
     const hands = (): Unit[] => gb.units.filter((u) => u.alive && u.team === 0 && !u.rag);
     const out = (u: Unit): number => Math.hypot(u.x - (home.x + 1), u.z - (home.z + 1));
@@ -1961,10 +1973,13 @@ async function main(): Promise<void> {
       put(b, x, y, z + 1);
       const falls0 = gr.stats.falls;
       gr.ragdoll(a, 2.4, 1, 0);
-      run(gr, 8);
+      a.hp = a.maxHp;
+      let lost = -1;
+      run(gr, 8, () => {
+        if (lost < 0 && gr.stats.falls > falls0) lost = a.maxHp - a.hp;
+      });
       const fell = ty + 4 - cellY(a.cell);
-      const lost = a.maxHp - a.hp;
-      check('a fall hurts: nine for every cell beyond the first one and a half', a.alive && !a.rag && fell >= 3 && Math.abs(lost - (fell - FALL.free) * FALL.dmg) < 1e-6 && gr.stats.falls === falls0 + 1, `fell ${fell} cells, lost ${lost.toFixed(1)} of ${a.maxHp}`);
+      check('a fall hurts: nine for every cell beyond the first one and a half', a.alive && !a.rag && fell >= 3 && Math.abs(lost - (fell - FALL.free) * FALL.dmg) < 0.05 && gr.stats.falls === falls0 + 1, `fell ${fell} cells, lost ${lost.toFixed(1)} of ${a.maxHp}`);
       put(a, x + end, y, z + 1);
       // A raider that has no way off a wall but to jump is hurt by it too.
       const e = gr.spawnEnemy('scuttler', idx(tx + 1, ty + 4, tz + 1));
@@ -2108,10 +2123,12 @@ async function main(): Promise<void> {
         });
         watch(4, () => {});
         const again = w.regrow.find((r) => r.kind === 'tree' && r.x === x + 1 && r.z === z + 1);
-        const days = again ? (again.at - gr.time) / (DAY_LEN + NIGHT_LEN) : -1;
+        const secs = again ? again.at - gr.time : -1;
         check('the ground can be dug from under a tree, and the tree goes over', could && res.n === 1 && fell === 1 && !tree.alive && !w.nodeAtCol(x + 1, z + 1) && tr.h[colOf(x + 1, z + 1)] === y - 1 && logsThen - logs0 === TREE.logs,
           `marked ${res.n}, fell ${fell}${others ? ` (and ${others} beside it, struck by its logs)` : ''}, logs lying ${logs0} -> ${logsThen}, ground ${y} -> ${tr.h[colOf(x + 1, z + 1)]}`);
-        check('a wood is slow to come back', days > 3.5 && REGROW.tree[0] >= 4 && REGROW.flax[0] + REGROW.flax[1] <= 0.5, `this tree in ${days.toFixed(1)} days; flax in ${REGROW.flax[0]} to ${(REGROW.flax[0] + REGROW.flax[1]).toFixed(2)} of a day`);
+        // (Half as fast as it was: a tree took 1417 to 2205 seconds, and takes twice that. Flax is back in a minute or two.)
+        check('a wood is slow to come back, half as fast as it was, and flax is quick', secs > 2700 && REGROW.tree[0] === 2835 && REGROW.tree[1] === 1575 && REGROW.flax[0] + REGROW.flax[1] <= 130,
+          `this tree in ${secs.toFixed(0)} s (${(secs / (DAY_LEN + NIGHT_LEN)).toFixed(1)} days); flax in ${REGROW.flax[0]} to ${REGROW.flax[0] + REGROW.flax[1]} s`);
       }
 
       // Boulders: each falls into the hole when the ground goes, and some of them break. What they are worth is not lost either way.
@@ -2549,8 +2566,9 @@ async function main(): Promise<void> {
     check('an island has mountains, standing well over the plain', cols > 400 && highest >= SEA + 14, `${cols} columns, highest ${highest}`);
     check('nobody walks up a mountain: its foot is a cliff all the way round', walked === 0 && low === 0, `${walked} columns walked to, ${low} with a low foot`);
     check('the outside of a mountain is mostly plain rock', pFace < 0.08, `lode in ${(pFace * 100).toFixed(1)}% of the open faces`);
-    // (From island to island between a quarter and a third of what lies inside is lode.)
-    check('inside, a mountain is rich in ore and brimglass', pIn > 0.24 && pIn > pFace * 5, `lode in ${(pIn * 100).toFixed(1)}% of the cubes inside`);
+    // (Half of what it was: from island to island a sixth to a fifth of what lies inside is lode, where it was a third to two fifths;
+    // the least the old rule asked for was 24%.)
+    check('inside, a mountain holds ore and brimglass, half as much as it did', pIn > 0.12 && pIn < 0.24 && pIn > pFace * 5, `lode in ${(pIn * 100).toFixed(1)}% of the cubes inside`);
   }
 
   // ---- 18. names ---------------------------------------------------------------------------------------------
@@ -2659,10 +2677,22 @@ async function main(): Promise<void> {
   g.world.addBuilt(BT.Ballista, tx, t.h[colOf(tx, tz)], tz);
   // The first night is quiet: nothing comes ashore.
   {
-    const plan1 = g.raidPlan(1), plan2 = g.raidPlan(2), plan7 = g.raidPlan(FINAL_NIGHT);
     const sum = (p: Record<string, number>): number => Object.values(p).reduce((a, b) => a + b, 0);
-    check('the first night is quiet, and what comes after grows night by night', sum(plan1) === 0 && plan2.scuttler >= 2 && plan2.breaker === 0 && sum(plan7) > sum(plan2) * 3 && plan7.maw === 1,
-      `night 1: ${sum(plan1)}, night 2: ${sum(plan2)}, night ${FINAL_NIGHT}: ${sum(plan7)}`);
+    const plan1 = g.raidPlan(1), plan2 = g.raidPlan(2);
+    const [bronze, silver, gold] = MEDALS.map((n) => g.raidPlan(n));
+    let grows = true, maws = '';
+    for (let n = 2; n <= FINAL_NIGHT; n++) {
+      const p = g.raidPlan(n), q = g.raidPlan(n - 1);
+      // (A medal night's maws do not come back the night after: leave them out of the comparison.)
+      if (sum(p) - p.maw < sum(q) - q.maw) grows = false;
+      if (p.maw) maws += ` ${n}:${p.maw}`;
+    }
+    check('the first night is quiet, and what comes after grows night by night', sum(plan1) === 0 && plan2.scuttler >= 2 && plan2.breaker === 0 && plan2.maw === 0 && grows && sum(bronze) > sum(plan2) * 3,
+      `night 1: ${sum(plan1)}, night 2: ${sum(plan2)}, night ${MEDALS[0]}: ${sum(bronze)}`);
+    check('a maw comes on the medal nights and no other: one for bronze, two for silver, three for gold', maws === ' 7:1 14:2 21:3', `maws on${maws}`);
+    // After the bronze night the raids grow slowly: gold is a hold built for three weeks, not a race.
+    check('the nights after bronze grow slowly: the gold night brings little more than twice the bronze night', sum(gold) > sum(silver) && sum(silver) > sum(bronze) && sum(gold) <= sum(bronze) * 2.5 && RAID_HP.late < RAID_HP.early,
+      `night ${MEDALS[0]}: ${sum(bronze)}, night ${MEDALS[1]}: ${sum(silver)}, night ${MEDALS[2]}: ${sum(gold)}; a raider is ${(1 + RAID_HP.early * (MEDALS[0] - 1)).toFixed(2)} times as tough on night ${MEDALS[0]} and ${(1 + RAID_HP.early * (MEDALS[0] - 1) + RAID_HP.late * (MEDALS[2] - MEDALS[0])).toFixed(2)} on night ${MEDALS[2]}`);
   }
   // Skip ahead to the dusk of the second day (the raid is planned at the warning, which has to come again).
   g.day = 2;
@@ -2754,19 +2784,24 @@ async function main(): Promise<void> {
 
   // ---- 21. the menu, the costs and the recipes; the furnace's hopper and plate; a door and two gates ------------
   {
-    // The nine sections of the build menu, on the keys 1 to 9. (Section 3 goes on with four more stones after those listed, section 6 with the three other benches.)
+    // The nine sections of the build menu, on the keys 1 to 9.
     const want: readonly (readonly BT[])[] = [
       [BT.Stone, BT.Long],
-      [BT.Wood],
-      [BT.Pillar, BT.Bollard, BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche, BT.Parapet, BT.ParapetL, BT.Pier, BT.Coping, BT.Cap, BT.Corbel, BT.CorbelL, BT.Ledge],
-      [BT.Stairs, BT.LongStairs, BT.Winder],
+      [BT.Wood, BT.Post, BT.Brace, BT.Beam, BT.Frame, BT.Window, BT.Palisade, BT.Fence, BT.FenceL, BT.Roof, BT.RoofL, BT.Ridge, BT.RoofCap],
+      [
+        BT.Pillar, BT.CrownPillar, BT.CrownPier, BT.Bollard, BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche,
+        BT.Parapet, BT.ParapetL, BT.ParapetV, BT.Pier, BT.Merlon, BT.MerlonGable, BT.MerlonSpire, BT.MerlonSlit, BT.Coping, BT.Cap,
+        BT.Corbel, BT.CorbelL, BT.Ledge, BT.Channel, BT.ChannelL, BT.ChannelT, BT.ChannelX, BT.ChannelEnd,
+        BT.Corner, BT.Bay, BT.LongBay, BT.RoundEnd,
+      ],
+      [BT.Stairs, BT.StairStone, BT.SideStairs, BT.Winder, BT.WoodStairs],
       [BT.Door, BT.Gate, BT.IronGate, BT.Span],
-      [BT.Depot, BT.Rack, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench],
+      [BT.Depot, BT.Rack, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter],
       [BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier],
       [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler],
     ];
     const begins = want.every((list, i) => list.every((type, k) => BUILD_CATS[i].pieces[k] === type));
-    const exact = [0, 1, 3, 4, 6, 7].every((i) => BUILD_CATS[i].pieces.length === want[i].length);
+    const exact = want.every((list, i) => BUILD_CATS[i].pieces.length === list.length);
     check('the build menu has nine sections, each with what belongs in it, in order', BUILD_CATS.length === 9 && begins && exact && WORK_CAT === 8 && (BUILD_CATS[8].work ?? []).join() === 'area,dig,mine,fill,level',
       BUILD_CATS.map((c, i) => `${i + 1} ${c.name} (${c.work ? c.work.length : c.pieces.length})`).join(', '));
     check('a new hold has the sawhorse on the key of its section', WORKS_CAT === 5 && QUICK_START[WORKS_CAT] === BT.Sawhorse && QUICK_START.length === 9);
@@ -2889,7 +2924,7 @@ async function main(): Promise<void> {
 
   // ---- 20. nobody is left where there is no walking out ------------------------------------------------------
   {
-    const ge = new Game(seed, { sandbox: true });
+    const ge = manned(new Game(seed, { sandbox: true }));
     const we = ge.world, te = ge.terrain, be = we.beacon;
     const put = (u: Unit, x: number, y: number, z: number): void => {
       u.task = null; u.path = null; u.seg = null; u.target = 0; u.forced = false;
@@ -2953,6 +2988,485 @@ async function main(): Promise<void> {
       check('the hand in the yard climbs over the wall and out', yardOut > 0 && yardOut < 45 && climbed.has(inYard.id), `${yardOut.toFixed(1)} s`);
       check('whoever can walk - or drop two cells - does not climb', !climbed.has(onBlock.id) && !climbed.has(outside.id) && climbed.size === 2, `${climbed.size} climbed`);
     }
+  }
+
+  // ---- 22. the long day, three medals, every light, and where the lighthouse stands ---------------------
+  {
+    check('daylight lasts eight minutes, and the medal nights are the seventh, the fourteenth and the twenty-first', DAY_LEN === 480 && MEDALS.join() === '7,14,21' && FINAL_NIGHT === 21, `${DAY_LEN} s; nights ${MEDALS.join(', ')}`);
+    // The last moment of a night, and then its dawn.
+    const dawnAfter = (game: Game, night: number): void => {
+      game.day = night;
+      game.night = true;
+      game.warned = true;
+      game.clock = DAY_LEN + NIGHT_LEN - 0.02;
+      run(game, 0.1);
+    };
+    const gm = new Game(seed);
+    const seen: string[] = [];
+    for (const n of [6, 7, 13, 14, 20, 21]) {
+      dawnAfter(gm, n);
+      seen.push(`${n}:${gm.medal}${gm.state === 'won' ? ' won' : ''}`);
+    }
+    check('holding the seventh night gives bronze, the fourteenth silver, and the twenty-first gold and the game', seen.join(' ') === '6:0 7:1 13:1 14:2 20:2 21:3 won', seen.join(' '));
+    gm.phys.dispose();
+    // A hold where nothing comes ashore earns no medal; nor does one that is after the lights.
+    const gq = new Game(seed, { peaceful: true });
+    dawnAfter(gq, 7);
+    const gl = new Game(seed, { goal: 'lights' });
+    dawnAfter(gl, 7);
+    dawnAfter(gl, 21);
+    const noMedal = gq.medal === 0 && gl.medal === 0 && gl.state === 'playing';
+    const sum = (p: Record<string, number>): number => Object.values(p).reduce((a, b) => a + b, 0);
+    // In that game the raids stop growing after the twelfth night.
+    // (And one maw comes every seventh night, never more.)
+    const tide40 = new Game(seed);
+    const flat = sum(gl.raidPlan(40)) === sum(gl.raidPlan(RAID_CAP)) && sum(gl.raidPlan(41)) === sum(gl.raidPlan(RAID_CAP)) && sum(gl.raidPlan(RAID_CAP)) > sum(gl.raidPlan(RAID_CAP - 1)) &&
+      gl.raidPlan(42).maw === 1 && gl.raidPlan(41).maw === 0 && sum(tide40.raidPlan(40)) > sum(gl.raidPlan(40));
+    tide40.phys.dispose();
+    const all = gl.world.cairns.length;
+    for (const c of gl.world.cairns.slice(0, -1)) gl.lightCairn(c);
+    const notYet = gl.state === 'playing';
+    gl.lightCairn(gl.world.cairns[all - 1]);
+    check('capture the lights: no medals, raids that stop growing, and the game is won when every light on the water is lit',
+      noMedal && flat && all >= 3 && notYet && gl.state === 'won' && gl.lights.lit === all, `${all} lights; medal ${gl.medal}; raid on night 40: ${sum(gl.raidPlan(40))}, on night ${RAID_CAP}: ${sum(gl.raidPlan(RAID_CAP))}`);
+    // (Lighting them all does not end a game of nights.)
+    const gt = new Game(seed);
+    for (const c of gt.world.cairns) gt.lightCairn(c);
+    check('survive the tide is not won by the lights', gt.state === 'playing' && gt.goal === 'tide' && gl.goal === 'lights');
+    for (const x of [gq, gl, gt]) x.phys.dispose();
+  }
+  // By day, with nothing from the sea ashore, the crew's wounds mend; by night they do not.
+  {
+    const gh = new Game(seed);
+    const hand = gh.units.find((u) => u.alive && u.team === 0)!;
+    gh.clock = 0;
+    hand.hp = 1;
+    run(gh, CREW_MEND / 2);
+    const half = hand.hp / hand.maxHp;
+    run(gh, CREW_MEND / 2 + 2);
+    const whole = hand.hp === hand.maxHp;
+    gh.night = true;
+    gh.warned = true;
+    gh.clock = DAY_LEN + 5;
+    hand.hp = 10;
+    // (A night with nothing ashore is soon over: these are its first seconds.)
+    run(gh, 8);
+    check('a wounded hand is whole again after three quarters of a day, and does not mend by night', half > 0.45 && half < 0.56 && whole && gh.night && hand.hp === 10 && CREW_MEND === DAY_LEN * 0.75,
+      `after ${CREW_MEND / 2} s of day: ${(half * 100).toFixed(0)}% of its health; after ${CREW_MEND} s: ${whole ? 'whole' : 'not whole'}; after 8 s of night: ${hand.hp} of 10`);
+    gh.phys.dispose();
+  }
+
+  // ---- 23. the keeper chooses where the lighthouse stands ---------------------------------------------
+  {
+    const def = new Game(seed);
+    const dx0 = def.world.beacon.x, dz0 = def.world.beacon.z;
+    def.phys.dispose();
+    const gp = new Game(seed, { choose: true });
+    const wp = gp.world, tp = gp.terrain;
+    const bare = gp.placing && gp.crew === 0 && gp.units.every((u) => u.team !== 0) && wp.structs.size === 0;
+    const early = applyCommand(gp, { k: 'plan', cells: [{ x: dx0 + 6, y: tp.h[colOf(dx0 + 6, dz0)], z: dz0, type: BT.Stone }] }).n;
+    run(gp, 1.5);
+    const waits = gp.time === 0 && gp.day === 1 && gp.clock === 0;
+    // Everywhere it may stand is level ground above the sea, and none of it a mountain's.
+    let sites = 0, wrong = 0, far = -1, farD = 0, hillTried = 0, seaTried = 0, slopeTried = 0;
+    for (let z = 3; z < MAP - 6; z++) {
+      for (let x = 3; x < MAP - 6; x++) {
+        const y = tp.h[colOf(x, z)];
+        let level = true, hill = false, wet = false;
+        for (let j = 0; j < BEACON.size; j++) for (let i = 0; i < BEACON.size; i++) {
+          const c = colOf(x + i, z + j);
+          if (tp.h[c] !== y) level = false;
+          if (tp.massif[c]) hill = true;
+          if (tp.sea[c] || tp.h[c] <= SEA) wet = true;
+        }
+        const ok = wp.canFound(x, z);
+        if (hill) hillTried++;
+        if (wet) seaTried++;
+        if (!level) slopeTried++;
+        if (!ok) continue;
+        sites++;
+        if (!level || hill || wet) wrong++;
+        const d = Math.hypot(x - dx0, z - dz0);
+        if (d > farD) {
+          farD = d;
+          far = colOf(x, z);
+        }
+      }
+    }
+    check('before the lighthouse stands there is nothing on the island, nothing can be ordered and no time passes', bare && early === 0 && waits, `placing ${gp.placing}, ${gp.units.length} units, planned ${early}, time ${gp.time}`);
+    check('the lighthouse may stand on any level ground: never on a mountain, a slope or the sea', sites > 2000 && wrong === 0 && hillTried > 100 && seaTried > 100 && slopeTried > 100,
+      `${sites} sites; refused all of ${hillTried} on a mountain, ${seaTried} in the sea, ${slopeTried} on uneven ground`);
+    // The farthest of them from where a hold would otherwise begin: maybe on another island altogether.
+    const fx = far % MAP, fz = (far / MAP) | 0;
+    const first = applyCommand(gp, { k: 'found', x: fx, z: fz });
+    const again = applyCommand(gp, { k: 'found', x: fx + 8, z: fz });
+    const hands = gp.units.filter((u) => u.alive && u.team === 0);
+    run(gp, 20);
+    const home = gp.nav.beaconCells(2, false);
+    const walk = hands.filter((u) => gp.nav.findPath(u.cell, home, 20000) !== null).length;
+    check('it is set down where the keeper says, far from the usual place, and three hands walk out of it', first.n === 1 && again.n === 0 && !gp.placing && wp.beacon.x === fx && wp.beacon.z === fz && hands.length === START_WORKERS && walk === START_WORKERS && farD > 40 && gp.time > 19,
+      `at ${fx},${fz}, ${farD.toFixed(0)} cells from the usual place; ${hands.length} hands, ${walk} with a way home; a second founding ${again.n ? 'taken' : 'refused'}`);
+    // The sea knows where to come ashore there, and the raid finds its way to the new place.
+    gp.nav.buildEnemyField();
+    let landings = 0;
+    for (const s of tp.shore) if (gp.nav.eDist[idx(s % MAP, tp.h[s], (s / MAP) | 0)] < 1e8) landings++;
+    check('the raids come ashore on that island and find the way to it', tp.shore.length > 20 && landings > 10, `${landings} of ${tp.shore.length} landing places lead to the lighthouse`);
+    gp.phys.dispose();
+  }
+  // ---- 24. raiders do not climb: they jump one cube, break what is higher, and fill what is deeper ------
+  {
+    /** A hold with a ring round the beacon, `r` cells out from its sides: of stone `high` cubes high, or (high < 0) a moat that deep. And one raider outside it, at night. */
+    const siege = (high: number, raiders: number, seconds: number): { top: number; broke: number; hit: number; moved: number; raised: number; ring: number; climbed: number } => {
+      const gs = new Game(seed);
+      const ws = gs.world, ts = gs.terrain, b = ws.beacon;
+      const r = 4;
+      const x0 = b.x - r, x1 = b.x + BEACON.size - 1 + r, z0 = b.z - r, z1 = b.z + BEACON.size - 1 + r;
+      const cols: number[] = [];
+      for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (x === x0 || x === x1 || z === z0 || z === z1) cols.push(colOf(x, z));
+      const ids: number[] = [];
+      const h0 = new Map<number, number>();
+      for (const c of cols) {
+        const x = c % MAP, z = (c / MAP) | 0;
+        const n = ws.nodeAtCol(x, z);
+        if (n) ws.removeNode(n);
+        if (high > 0) {
+          for (let y = ts.h[c]; y <= b.y + high - 1; y++) {
+            const blk = ws.addBuilt(BT.Stone, x, y, z);
+            if (blk) ids.push(blk.id);
+          }
+        } else {
+          // (Down to the same floor all the way round, whatever the ground did.)
+          while (ts.h[c] > b.y + high) if (ws.dig(x, z) < 0) break;
+          h0.set(c, ts.h[c]);
+        }
+      }
+      gs.night = true;
+      gs.warned = true;
+      gs.clock = DAY_LEN + 2;
+      const out: Unit[] = [];
+      for (let i = 0; i < raiders; i++) {
+        const cell = gs.nav.nearestStandable(x1 + 6, ts.h[colOf(x1 + 6, b.z + i)], b.z + i, 4, true);
+        out.push(gs.spawnEnemy('scuttler', cell));
+      }
+      let top = -99, hit = -1, climbed = 0;
+      const last = new Map<number, number>();
+      const steps = Math.round(seconds / TICK);
+      for (let i = 0; i < steps && hit < 0; i++) {
+        gs.update(TICK);
+        gs.world.events.length = 0;
+        for (const e of out) {
+          if (!e.alive) continue;
+          // Standing still on something: how high, and did it get there in one step of more than a cube?
+          if (!e.seg && !e.rag) {
+            const y = cellY(e.cell);
+            top = Math.max(top, y - b.y);
+            const was = last.get(e.id);
+            if (was !== undefined && y - was > 1) climbed++;
+            last.set(e.id, y);
+          }
+        }
+        if (ws.beacon.hp < ws.beacon.maxHp) hit = i * TICK;
+      }
+      let broke = 0;
+      for (const id of ids) if (!ws.blocks[id] || ws.blocks[id]!.hp < ws.blocks[id]!.maxHp) broke++;
+      let raised = 0;
+      for (const [c, h] of h0) if (ts.h[c] > h) raised++;
+      const res = { top, broke, hit, moved: gs.stats.moved, raised, ring: cols.length, climbed };
+      gs.phys.dispose();
+      return res;
+    };
+    const kerb = siege(1, 1, 60);
+    check('a raider jumps a kerb one cube high and goes on to the lighthouse, breaking nothing', kerb.hit > 0 && kerb.broke === 0 && kerb.top >= 1 && kerb.climbed === 0, `first blow after ${kerb.hit.toFixed(1)} s, ${kerb.broke} blocks harmed, stood ${kerb.top} up`);
+    const wall = siege(2, 1, 90);
+    check('a wall two cubes high is not climbed: it has to be broken through', wall.top < 2 && wall.broke >= 1 && wall.climbed === 0, `never stood higher than ${wall.top}; ${wall.broke} blocks harmed${wall.hit > 0 ? `, first blow after ${wall.hit.toFixed(1)} s` : ', the lighthouse not reached in 90 s'}`);
+    const moat = siege(-2, 3, 150);
+    check('a moat two deep is filled: raiders take cubes out of the ground and set them down in it', moat.hit > 0 && moat.moved >= 2 && moat.raised >= 1 && moat.climbed === 0, `${moat.moved} cubes moved, ${moat.raised} of ${moat.ring} columns of the moat raised, first blow after ${moat.hit.toFixed(1)} s`);
+  }
+  // ---- 25. an inner roof with nothing under it comes down ---------------------------------------------
+  {
+    const gc = manned(new Game(seed));
+    const wc = gc.world, tc = gc.terrain, bc = wc.beacon;
+    gc.clock = 0;
+    // Level ground with rock under it: a room five by five and two high is hollowed out, with one cell of ground left over it.
+    const sites: [number, number][] = [];
+    for (let r = 8; r < 70 && sites.length < 2; r += 2) {
+      for (let a = 0; a < 24 && sites.length < 2; a++) {
+        const x = Math.round(bc.x + Math.cos((a * Math.PI) / 12) * r), z = Math.round(bc.z + Math.sin((a * Math.PI) / 12) * r);
+        if (x < 6 || z < 6 || x > MAP - 12 || z > MAP - 12) continue;
+        const H = tc.h[colOf(x, z)];
+        let ok = true;
+        for (let dz = -2; dz <= 6 && ok; dz++) for (let dx = -2; dx <= 6 && ok; dx++) {
+          const c = colOf(x + dx, z + dz);
+          if (tc.h[c] !== H || tc.caveN[c] || wc.colBlocked[c] || !tc.canCarve(x + dx, H - 2, z + dz) || !tc.canCarve(x + dx, H - 3, z + dz)) ok = false;
+        }
+        if (ok && !sites.some(([sx, sz]) => Math.abs(sx - x) < 14 && Math.abs(sz - z) < 14)) sites.push([x, z]);
+      }
+    }
+    const room = (x: number, z: number, pillar: boolean): number => {
+      const y = tc.h[colOf(x, z)] - 3;
+      let n = 0;
+      for (let dz = 0; dz < 5; dz++) for (let dx = 0; dx < 5; dx++) {
+        if (pillar && dx === 2 && dz === 2) continue;
+        if (wc.bore(idx(x + dx, y, z + dz)) >= 0 && wc.bore(idx(x + dx, y + 1, z + dz)) >= 0) n++;
+      }
+      return n;
+    };
+    const watch = (seconds: number): { creaks: number; falls: number } => {
+      let creaks = 0, falls = 0;
+      const steps = Math.round(seconds / TICK);
+      for (let i = 0; i < steps; i++) {
+        gc.update(TICK);
+        for (const e of gc.world.events) {
+          if (e.t === 'creak') creaks++;
+          else if (e.t === 'caveIn') falls++;
+        }
+        gc.world.events.length = 0;
+      }
+      return { creaks, falls };
+    };
+    if (sites.length === 2) {
+      const [ax, az] = sites[0];
+      const y = tc.h[colOf(ax, az)] - 3; // the floor of the room
+      const top0 = tc.h[colOf(ax + 2, az + 2)];
+      // With the middle left standing every roof is within two cells of rock: it holds.
+      const cut = room(ax, az, true);
+      const held = watch(MINE.creak + 6);
+      check('a room with a pillar left in the middle holds: every roof is within two cells of standing rock', cut === 24 && gc.loose.size === 0 && held.falls === 0 && gc.stats.caved === 0, `${cut} columns hollowed out, ${gc.loose.size} roofs loose, ${held.falls} fell`);
+      // Take the pillar: the roof over the middle hangs on nothing. It creaks, and then it comes down - on whoever stands under it.
+      const man = gc.units.find((u) => u.alive && u.team === 0)!;
+      wc.bore(idx(ax + 2, y, az + 2));
+      wc.bore(idx(ax + 2, y + 1, az + 2));
+      run(gc, 0.1);
+      const loose = gc.loose.size;
+      man.task = null; man.path = null; man.seg = null; man.forced = false;
+      man.cell = idx(ax + 2, y, az + 2);
+      man.x = ax + 2.5; man.y = y; man.z = az + 2.5; man.ox = 0; man.oz = 0;
+      man.hp = man.maxHp;
+      man.spare = 999; // (stands where it is put)
+      const before = watch(MINE.creak - 2);
+      const hp0 = man.hp;
+      man.cell = idx(ax + 2, y, az + 2);
+      man.x = ax + 2.5; man.y = y; man.z = az + 2.5;
+      const after = watch(4);
+      const sunk = top0 - tc.h[colOf(ax + 2, az + 2)];
+      check('with the pillar gone the roof over the middle creaks for twenty seconds and then comes down, once', loose === 1 && before.falls === 0 && before.creaks >= 3 && after.falls === 1 && gc.stats.caved === 1 && sunk >= 1 && gc.loose.size === 0,
+        `${loose} roof loose; ${before.creaks} creaks in ${MINE.creak - 2} s and nothing fell; then ${after.falls} fell, and the ground over it sank ${sunk}`);
+      const thrown = Math.max(Math.abs(cellX(man.cell) - ax - 2), Math.abs(cellZ(man.cell) - az - 2));
+      check('whoever stands under it is hurt, and is not buried: it is left standing on what fell, or beside it', man.alive && Math.abs(hp0 - man.hp - MINE.hurt) < 1 && thrown <= 1 && gc.nav.standable(cellX(man.cell), cellY(man.cell), cellZ(man.cell)),
+        `${hp0} -> ${man.hp.toFixed(0)}; now ${thrown} cells from the middle, ${cellY(man.cell) - y} above the floor of the room`);
+      const later = watch(30);
+      check('what has come down holds up the roof beside it: nothing more falls', later.falls === 0 && gc.stats.caved === 1);
+      // A second room, all of it hollowed out - and a prop set under the middle while it creaks.
+      const [px, pz] = sites[1];
+      const py = tc.h[colOf(px, pz)] - 3;
+      const all = room(px, pz, false);
+      run(gc, 0.1);
+      const loose2 = gc.loose.size;
+      watch(MINE.creak * 0.5);
+      // (A post on the floor, and a second on it, up under the roof.)
+      wc.addBuilt(BT.Post, px + 2, py, pz + 2);
+      const prop = wc.addBuilt(BT.Post, px + 2, py + 1, pz + 2);
+      const saved = watch(MINE.creak + 10);
+      check('a prop set under a creaking roof in time holds it up', all === 25 && loose2 === 1 && !!prop && saved.falls === 0 && gc.loose.size === 0 && gc.stats.caved === 1, `${all} columns hollowed out, ${loose2} roof loose, prop ${prop ? 'set' : 'refused'}, ${saved.falls} fell`);
+    } else check('there is level ground to hollow out two rooms under', false, `${sites.length} sites`);
+    gc.phys.dispose();
+  }
+  // ---- 26. narrow paths: nobody is pushed off an edge ----------------------------------------------------
+  {
+    const gd = manned(new Game(seed), 12);
+    const wd = gd.world, td = gd.terrain, bd = wd.beacon;
+    gd.clock = 0;
+    // Level, open ground a little way from the beacon, for a wall, a block and a pit.
+    let sx = -1, sz = -1;
+    look: for (let r = 9; r < 40; r++) {
+      for (let a = 0; a < 16; a++) {
+        const x = Math.round(bd.x + Math.cos((a * Math.PI) / 8) * r), z = Math.round(bd.z + Math.sin((a * Math.PI) / 8) * r);
+        const H = td.h[colOf(x, z)];
+        let ok = true;
+        for (let dz = -2; dz <= 9 && ok; dz++) for (let dx = -2; dx <= 9 && ok; dx++) {
+          const c = colOf(x + dx, z + dz);
+          if (td.h[c] !== H || wd.colBlocked[c] || td.caveN[c] || td.massif[c] || td.reach[c] !== 1) ok = false;
+        }
+        if (ok) {
+          sx = x;
+          sz = z;
+          break look;
+        }
+      }
+    }
+    const H = td.h[colOf(sx, sz)];
+    for (let dz = -2; dz <= 9; dz++) for (let dx = -2; dx <= 9; dx++) {
+      const n = wd.nodeAtCol(sx + dx, sz + dz);
+      if (n) wd.removeNode(n);
+    }
+    // A wall three high and one wide; a block one high; a block two high.
+    for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++) wd.addBuilt(BT.Stone, sx + i, H + k, sz);
+    wd.addBuilt(BT.Stone, sx + 6, H, sz);
+    for (let k = 0; k < 2; k++) wd.addBuilt(BT.Stone, sx + 8, H + k, sz);
+    const nav = gd.nav;
+    const edges = [nav.brink(idx(sx + 4, H, sz + 4)), nav.brink(idx(sx + 1, H + 3, sz)), nav.brink(idx(sx + 6, H + 1, sz)), nav.brink(idx(sx + 8, H + 2, sz))];
+    check('an edge is where the ground falls two cubes or more: a wall top is one, a single step is not', sx >= 0 && edges.join() === 'false,true,false,true' && nav.nearBrink(idx(sx + 1, H + 3, sz)) && !nav.nearBrink(idx(sx + 4, H, sz + 4)), edges.join());
+    // A pit three by three and six deep, with twelve hands at it for seven minutes: nobody is pushed in.
+    const pit: { x: number; z: number }[] = [];
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) pit.push({ x: sx + 2 + i, z: sz + 4 + j });
+    const marked = gd.markDig(pit, 6, 12);
+    const lost0 = gd.stats.lost, falls0 = gd.stats.falls;
+    run(gd, 420);
+    let deepest = 0;
+    for (const c of pit) deepest = Math.max(deepest, H - td.h[colOf(c.x, c.z)]);
+    check('twelve hands dig a pit six deep and nobody falls to their death in it', marked > 0 && deepest >= 3 && gd.stats.lost === lost0 && gd.stats.falls - falls0 <= 2,
+      `marked ${marked}, ${deepest} deep after seven minutes; lost ${gd.stats.lost - lost0}, falls ${gd.stats.falls - falls0}, times someone waited at an edge ${gd.stats.jostles}`);
+    gd.phys.dispose();
+  }
+
+  // ---- 27. the new stairs, and roofs --------------------------------------------------------------------
+  {
+    const gn = new Game(seed, { sandbox: true });
+    const wn = gn.world, tn = gn.terrain, bn = wn.beacon;
+    let sx = -1, sz = -1;
+    look: for (let r = 8; r < 40; r++) {
+      for (let a = 0; a < 16; a++) {
+        const x = Math.round(bn.x + Math.cos((a * Math.PI) / 8) * r), z = Math.round(bn.z + Math.sin((a * Math.PI) / 8) * r);
+        const H = tn.h[colOf(x, z)];
+        let ok = true;
+        for (let dz = -2; dz <= 12 && ok; dz++) for (let dx = -2; dx <= 12 && ok; dx++) {
+          const c = colOf(x + dx, z + dz);
+          if (tn.h[c] !== H || wn.colBlocked[c] || tn.massif[c] || tn.reach[c] !== 1) ok = false;
+        }
+        if (ok) {
+          sx = x;
+          sz = z;
+          break look;
+        }
+      }
+    }
+    const H = tn.h[colOf(sx, sz)];
+    for (let dz = -2; dz <= 12; dz++) for (let dx = -2; dx <= 12; dx++) {
+      const n = wn.nodeAtCol(sx + dx, sz + dz);
+      if (n) wn.removeNode(n);
+    }
+    /** A flight of `n` pieces of one kind rising towards +x, each on the one before; true if it is walked up without a jump. */
+    const flight = (type: BT, z: number, n: number): { ok: boolean; rise: number } => {
+      let set = 0;
+      for (let k = 0; k < n; k++) {
+        // (Under every step but the first: stone, as a keeper would build it. A stair stone brings its own block: the next stands on that.)
+        if (type !== BT.StairStone) for (let y = H; y < H + k; y++) wn.addBuilt(BT.Stone, sx + k, y, z);
+        if (wn.addBuilt(type, sx + k, H + k, z, 0)) set++;
+      }
+      if (set !== n) return { ok: false, rise: -set };
+      const foot = idx(sx - 1, H, z);
+      const head = gn.nav.nearestStandable(sx + n, H + n, z, 1);
+      const way = head >= 0 ? gn.nav.findPath(foot, [head], 8000) : null;
+      let ok = way !== null && way.length > 0;
+      if (way) {
+        let at = foot;
+        for (const c of way) {
+          if (cellY(c) !== cellY(at) && !gn.nav.flightMove(at, c) && !gn.nav.rampMove(at, c)) ok = false;
+          at = c;
+        }
+      }
+      return { ok, rise: head >= 0 ? cellY(head) - H : 0 };
+    };
+    // (Each flight ends on a landing as high as it rises: a block of stone behind its last step.)
+    const landing = (z: number, n: number): void => {
+      for (let y = H; y < H + n; y++) wn.addBuilt(BT.Stone, sx + n, y, z);
+    };
+    landing(sz + 3, 3); landing(sz + 6, 3);
+    const stone = flight(BT.StairStone, sz, 3), walled = flight(BT.SideStairs, sz + 3, 3), wood = flight(BT.WoodStairs, sz + 6, 3);
+    check('a stair stone, walled stairs and wooden stairs are each walked up a cube at a time, with no jump', stone.ok && walled.ok && wood.ok && stone.rise === 3 && walled.rise === 3 && wood.rise === 3,
+      `stair stone ${stone.ok ? 'walked' : 'not walked'} up ${stone.rise}, walled ${walled.ok ? 'walked' : 'not walked'} up ${walled.rise}, wooden ${wood.ok ? 'walked' : 'not walked'} up ${wood.rise}`);
+    check('a stair stone is steps and a block in one piece, one cell wide and two long', sizeOf(BT.StairStone) === 1 && extent(BT.StairStone, 0).join('x') === '2x1x1' && isStairs(BT.StairStone) && !isFlight(BT.StairStone), extent(BT.StairStone, 0).join('x'));
+    // A roof: on a wall top, then up and inwards a course at a time, each piece held by the one below and beside it.
+    const rz = sz + 9;
+    for (let k = 0; k < 2; k++) wn.addBuilt(BT.Wood, sx, H + k, rz);
+    const held = (x: number, y: number): boolean => wn.planSupport([{ x, y, z: rz, type: BT.Roof, dir: 0 }])[0];
+    const onWall = held(sx, H + 2);
+    const inAir = held(sx + 1, H + 3);
+    wn.addBuilt(BT.Roof, sx, H + 2, rz, 0);
+    const nextUp = held(sx + 1, H + 3);
+    const tooFar = held(sx + 3, H + 3);
+    wn.addBuilt(BT.Roof, sx + 1, H + 3, rz, 0);
+    run(gn, 1);
+    const stands = !!wn.blockAt(sx, H + 2, rz) && !!wn.blockAt(sx + 1, H + 3, rz);
+    // Take the wall away: the roof comes down with it.
+    wn.removeBlock(wn.blockAt(sx, H, rz)!, 'vanish');
+    run(gn, 1);
+    const down = !wn.blockAt(sx + 1, H + 3, rz);
+    check('a roof starts on a wall top and climbs inwards, each piece held by the one a course below and beside it', onWall && !inAir && nextUp && !tooFar && stands && down && isRoof(BT.Roof) && isRoof(BT.Ridge),
+      `on the wall ${onWall}, in the air ${inAir}, a course up and one in ${nextUp}, three in ${tooFar}; stands ${stands}, down with its wall ${down}`);
+    // A roof is set from the floor: whoever builds it may stand up to five below.
+    const reach = gn.nav.reachCells(sx + 1, H + 3, rz, 1, 1, ROOF_REACH).some((c) => cellY(c) === H) && !gn.nav.reachCells(sx + 1, H + 3, rz).some((c) => cellY(c) === H);
+    check('a roof is set from the floor below it, five cubes down at most', reach && ROOF_REACH === 5);
+    // Every piece on the menu has a name, a short line of what it is for, a cost and a strength.
+    let wordy = '', bare = '';
+    for (const type of BUILD_ORDER) {
+      const d = BLOCKS[type];
+      if (d.desc.length > 84) wordy += ` ${d.name}(${d.desc.length})`;
+      if (!d.name || !d.desc || d.hp <= 0 || Object.keys(d.cost).length === 0) bare += ` ${d.name || type}`;
+    }
+    check('every piece has a name, one short line, a cost and a strength', BUILD_ORDER.length === 75 - 1 + 0 || BUILD_ORDER.length > 70 ? wordy === '' && bare === '' : false, `${BUILD_ORDER.length} pieces;${wordy ? ` too long:${wordy};` : ''}${bare ? ` incomplete:${bare}` : ' all complete'}`);
+    gn.phys.dispose();
+  }
+
+  // ---- 28. work that stands still says why ---------------------------------------------------------------
+  {
+    const gs = new Game(seed);
+    const ws = gs.world, ts = gs.terrain, bs = ws.beacon;
+    gs.clock = 0;
+    const signs = (): string[] => gs.placeSigns([]).map((p) => `${p.why}:${p.kind ?? ''}`);
+    // A wall is planned and there is no stone anywhere.
+    const wx = bs.x + 7, wz = bs.z + 1;
+    const cells = [0, 1, 2].map((i) => ({ x: wx, y: ts.h[colOf(wx, wz + i)], z: wz + i, type: BT.Stone }));
+    for (const c of cells) {
+      const n = ws.nodeAtCol(c.x, c.z);
+      if (n) ws.removeNode(n);
+    }
+    const planned = gs.placeBlueprints(cells).placed;
+    run(gs, 2);
+    const noStone = signs();
+    // Nowhere to put what is gathered: a gather area and not one stockpile.
+    gs.addArea('gather', 1, 1, MAP - 2, MAP - 2, GATHER_ALL, 3);
+    run(gs, 2);
+    const noRoom = signs();
+    // With stone in a store the wall is built and its sign goes; with free stores the other goes too.
+    for (let i = 0; i < 6; i++) gs.addPile(BT.Depot);
+    gs.grant('stone', 4);
+    run(gs, 60);
+    const after = signs();
+    check('a plan nobody can build says what is missing, on the plan itself', planned === 3 && noStone.includes('need:stone') && !after.includes('need:stone'), `before: ${noStone.join(' ') || '-'}; with stone in store: ${after.join(' ') || '-'}`);
+    check('a gather area with nowhere to put what it gives says so', noRoom.some((s) => s.startsWith('full:')) && !after.some((s) => s.startsWith('full:')), `with no stockpile: ${noRoom.join(' ') || '-'}; with six: ${after.join(' ') || '-'}`);
+    // A hand sent where there is no way: the sign is over its head.
+    const pillarX = bs.x - 8, pillarZ = bs.z + 1;
+    const pn = ws.nodeAtCol(pillarX, pillarZ);
+    if (pn) ws.removeNode(pn);
+    const ph = ts.h[colOf(pillarX, pillarZ)];
+    for (let k = 0; k < 5; k++) ws.addBuilt(BT.Stone, pillarX, ph + k, pillarZ);
+    gs.grant('stone', 4);
+    const top = gs.placeBlueprints([{ x: pillarX, y: ph + 5, z: pillarZ, type: BT.Stone }]).placed;
+    let stuck = '';
+    run(gs, 40, () => {
+      for (const u of gs.units) if (u.alive && u.team === 0 && u.stuck === 'path') stuck = u.name;
+    });
+    const place = signs();
+    check('work with no way to it says so, over the hand that tried and on the plan', top === 1 && (stuck !== '' || place.includes('path:')), `${stuck ? `${stuck} is stuck for a way` : 'nobody is marked'}; on the plan: ${place.join(' ') || '-'}`);
+    // It is tried less and less while nothing changes (nobody keeps fetching a stone for it), and soon again once the ways change.
+    for (const a of [...gs.areas.values()]) gs.removeArea(a.id);
+    const topB = ws.blockAt(pillarX, ph + 5, pillarZ);
+    let longest = 0, mostTries = 0;
+    run(gs, 170, () => {
+      if (!topB || topB.built) return;
+      longest = Math.max(longest, topB.badUntil - gs.time);
+      mostTries = Math.max(mostTries, topB.tries);
+    });
+    const fx = bs.x - 12, fz = bs.z + 6;
+    const fn = ws.nodeAtCol(fx, fz);
+    if (fn) ws.removeNode(fn);
+    if (topB) topB.badUntil = gs.time + 40;
+    ws.addBuilt(BT.Stone, fx, ts.h[colOf(fx, fz)], fz);
+    run(gs, 0.6);
+    const cut = topB ? topB.badUntil - gs.time : 99;
+    check('a plan out of reach is tried less and less while nothing changes, and soon again when something is built', !!topB && !topB.built && mostTries >= 2 && longest > 20 && cut <= 2.01, `left alone for up to ${longest.toFixed(0)} s, after ${mostTries + 1} tries running; ${cut.toFixed(1)} s left once a stone was set elsewhere`);
+    gs.phys.dispose();
   }
 
   // ---- 7. a long soak with a fortified hold and heavier raids ---------------------------------

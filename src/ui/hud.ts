@@ -1,4 +1,4 @@
-import { ALL_RES, BLOCKS, BT, BUILD_CATS, catOf, DIG_DEPTH, FIGHTERS, FINAL_NIGHT, FURNACE, LAMP_ITEMS, LIMITED, LIMIT_MAX, LOAD, NIGHT_LEN, ORDERS_MOST, PILE_CAPS, RECIPES, RES_NAME, ROLES, WEAPONS, WEAPON_OF, GATHERED, MAX_WORKERS, JOB_BUILD, JOB_CRAFT, JOB_IDLE, costText, isBench, isFighter, recipeFor, resText, type Fighter, type ResKind, type Role, type WorkTool } from '../sim/config';
+import { ALL_RES, BLOCKS, BT, BUILD_CATS, catOf, DIG_DEPTH, FIGHTERS, MEDALS, MEDAL_NAMES, FURNACE, LAMP_ITEMS, LIMITED, LIMIT_MAX, LOAD, NIGHT_LEN, ORDERS_MOST, PILE_CAPS, RECIPES, RES_NAME, ROLES, WEAPONS, WEAPON_OF, GATHERED, MAX_WORKERS, JOB_BUILD, JOB_CRAFT, JOB_IDLE, costText, isBench, isFighter, recipeFor, resText, type Fighter, type ResKind, type Role, type WorkTool } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { Ev } from '../sim/world';
 import { type Unit, fights } from '../sim/units';
@@ -29,6 +29,9 @@ export interface HudPlayer {
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+/** Bronze, silver, gold. */
+const MEDAL_COLORS = ['#c9814a', '#cfd8de', '#f2c04a'];
 
 const ROLE_LABEL: Record<Role, string> = {
   builder: 'Builders', woodcutter: 'Woodcutters', forager: 'Foragers', quarrier: 'Quarriers', miner: 'Miners', crafter: 'Crafters', halberdier: 'Halberdiers', knight: 'Knights', arbalist: 'Arbalists', archer: 'Archers',
@@ -37,38 +40,38 @@ const ROLE_ONE: Record<Role, string> = {
   builder: 'Builder', woodcutter: 'Woodcutter', forager: 'Forager', quarrier: 'Quarrier', miner: 'Miner', crafter: 'Crafter', halberdier: 'Halberdier', knight: 'Knight', arbalist: 'Arbalist', archer: 'Archer',
 };
 const ROLE_TIP: Record<Role, string> = {
-  builder: 'Build and carry: set blocks, take things down, fetch what lies loose and what you point at, and carry it all to the stores.',
+  builder: 'Build, take down, and carry to the stores.',
   woodcutter: 'Felling trees in a gather area.',
   forager: 'Cutting flax in a gather area.',
-  quarrier: 'Digging marked ground, or breaking boulders in a gather area.',
-  miner: 'Working a mine, or the outcrops and vents in a gather area.',
-  crafter: 'Work the sawhorse, the loom and the benches, and keep the furnace fed: logs into planks, flax into rope, and whatever you have asked a bench to make. The furnace smelts by itself.',
-  halberdier: `Fight hand to hand with a long reach, and hold a post. Each fetches a halberd and a helm from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('halberd')!.r.in)}.`,
-  knight: `Shield, sword and full helm: slow to bring down, and the shield turns part of every blow. Each fetches theirs from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('sword')!.r.in)}.`,
-  arbalist: `Shoot a crossbow: slower than a bow, but it hits harder and carries farther. Each fetches one from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('crossbow')!.r.in)}.`,
-  archer: `Shoot from a distance, farther from up high. Each fetches a bow and quiver from a weapon rack; until a rack has one they build and carry. Made at the bowyer's bench: ${costText(recipeFor('bow')!.r.in)}.`,
+  quarrier: 'Digging, or breaking boulders.',
+  miner: 'Mining, or working ore and vents.',
+  crafter: 'Work the sawhorse, loom and benches, and feed the furnace.',
+  halberdier: `Long reach, holds a post. Needs a halberd from a rack (${costText(recipeFor('halberd')!.r.in)}).`,
+  knight: `Shield and sword: hard to bring down. Needs a sword from a rack (${costText(recipeFor('sword')!.r.in)}).`,
+  arbalist: `Crossbow: slow, hits hard, shoots far. Needs one from a rack (${costText(recipeFor('crossbow')!.r.in)}).`,
+  archer: `Bow: shoots farther from up high. Needs one from a rack (${costText(recipeFor('bow')!.r.in)}).`,
 };
 /** The standing work in the Work panel, top to bottom: the two jobs every hold has, and the watch. */
 const WORK_ROWS: readonly { key: 'build' | 'craft' | Fighter; icon: Role; label: string; tip: string }[] = [
-  { key: 'build', icon: 'builder', label: 'Build & carry', tip: `Build & carry|${ROLE_TIP.builder} The number on the right is the most hands this may have; the one before it, how many it has now.` },
-  { key: 'craft', icon: 'crafter', label: 'Workshops', tip: `Workshops|${ROLE_TIP.crafter} The number on the right is the most hands the workshops may have.` },
+  { key: 'build', icon: 'builder', label: 'Build & carry', tip: `Build & carry|${ROLE_TIP.builder} Right: the most hands. Left: how many now.` },
+  { key: 'craft', icon: 'crafter', label: 'Workshops', tip: `Workshops|${ROLE_TIP.crafter} Right: the most hands.` },
   ...FIGHTERS.map((f) => ({ key: f, icon: f as Role, label: ROLE_LABEL[f], tip: `${ROLE_LABEL[f]}|${ROLE_TIP[f]}` })),
 ];
 /** The tools that mark out work: the ninth section of the menu. */
 const WORK_TOOL: Record<WorkTool, { icon: string; label: string; key: string; tip: string }> = {
-  area: { icon: 'i-area', label: 'Gather', key: 'J', tip: 'Gather area|Drag out an area on the ground, choose what is gathered there - logs, flax, gravel, ore, brimglass, in any mix - and the most hands it may have. Nothing is gathered anywhere else.' },
-  dig: { icon: 'i-dig', label: 'Dig', key: 'G', tip: `Dig|Lower the ground: quarries, ditches, pits. The depth counts from the highest ground you drag over and nothing is dug below that level, so the floor comes out even; a pit with no way to walk out gets a ladder at its edge. Soil gives nothing; every cube of rock is one load of ${LOAD} gravel, ore or brimglass, and the digger carries it to a stockpile and comes back. A tree on dug ground goes over, a boulder falls in and may break. Each drag is a place of work of its own, with as many hands as you give it.` },
-  mine: { icon: 'i-tunnel', label: 'Mine', key: 'U', tip: `Mine|Go into the ground for what is in it. Point at a bank or a pit wall and drag into it for a drift, or drag across open ground to cut a way down; R / F slope it. Shift-drag from a wall opens a gallery, a level room. Every cube of rock is a load of ${LOAD}; the lodes of ore and brimglass lie in clusters, thicker the deeper it goes. Away from the shore a mine may go below the tide line. C cuts the view open so you can see inside.` },
-  fill: { icon: 'i-fill', label: 'Fill', key: 'T', tip: `Fill|${BLOCKS[BT.Earth].desc} Drag over the ground; drag again to go higher.|Costs nothing` },
-  level: { icon: 'i-level', label: 'Level', key: 'L', tip: 'Level|Flatten ground. Drag over it: all of it is brought to the height of the cell the drag starts on - dug down where it stands higher, filled up with spoil where it lies lower. A tree or a boulder on ground that is dug comes down.' },
+  area: { icon: 'i-area', label: 'Gather', key: 'J', tip: 'Gather area|Drag over trees, flax, boulders, ore or vents, and choose what to gather. Nothing is gathered anywhere else.' },
+  dig: { icon: 'i-dig', label: 'Dig', key: 'G', tip: `Dig|Lower the ground. Depth counts from the highest ground in the drag. Rock gives ${LOAD} gravel, ore or brimglass a cube; soil gives nothing.` },
+  mine: { icon: 'i-tunnel', label: 'Mine', key: 'U', tip: 'Mine|Drag into a bank or pit wall, or across ground to cut down. Shift-drag: a gallery. A wide roof needs props, or it caves in.' },
+  fill: { icon: 'i-fill', label: 'Fill', key: 'T', tip: `Fill|${BLOCKS[BT.Earth].desc}|Costs nothing` },
+  level: { icon: 'i-level', label: 'Level', key: 'L', tip: 'Level|Flatten ground to the height where the drag starts.' },
 };
 const AREA_ICON: Record<string, string> = { gather: 'i-area', dig: 'i-dig', mine: 'i-tunnel', fill: 'i-fill', level: 'i-level' };
 const AREA_TIP: Record<string, string> = {
-  gather: 'A gather area. The switches under it say what is gathered here: logs, flax, gravel, ore, brimglass. Click its name to look at it.',
-  dig: 'Ground marked to be dug. It closes by itself when the digging is done.',
-  mine: 'A mine. It closes by itself when all of it is dug out.',
-  fill: 'Ground to be filled with earth. It closes by itself when it is filled.',
-  level: 'Ground to be levelled. It closes by itself when it is level.',
+  gather: 'The switches say what is gathered. Click the name to look.',
+  dig: 'Closes when the digging is done.',
+  mine: 'Closes when it is dug out.',
+  fill: 'Closes when it is filled.',
+  level: 'Closes when it is level.',
 };
 /** The stores panel, top to bottom: each raw thing above what is made of it, then the weapons, then the lamps. */
 const STORE_ROWS: readonly ResKind[] = ['logs', 'wood', 'gravel', 'stone', 'ore', 'brim', 'iron', 'parts', 'flax', 'rope', 'halberd', 'sword', 'crossbow', 'bow', 'relay', 'sear', 'spark', 'mend', 'kindle'];
@@ -80,7 +83,8 @@ const TOOL_ICON: Record<number, string> = {
   [BT.Sawhorse]: 'i-b-sawhorse', [BT.Loom]: 'i-b-loom', [BT.Furnace]: 'i-b-furnace', [BT.Ballista]: 'i-b-ballista',
   [BT.Catapult]: 'i-b-catapult', [BT.Keg]: 'i-b-keg', [BT.Spikes]: 'i-b-spikes', [BT.Brazier]: 'i-b-brazier', [BT.Ward]: 'i-b-ward',
   [BT.Span]: 'i-b-span', [BT.Bench]: 'i-b-bench', [BT.Relay]: 'i-b-relay', [BT.Spark]: 'i-b-spark', [BT.Mend]: 'i-b-mend', [BT.Kindler]: 'i-b-kindler',
-  [BT.Armoury]: 'i-b-bench', [BT.Bowyer]: 'i-b-bench', [BT.Fitter]: 'i-b-bench', [BT.Door]: 'i-b-gate', [BT.IronGate]: 'i-b-gate', [BT.LongStairs]: 'i-b-stairs',
+  [BT.Armoury]: 'i-b-bench', [BT.Bowyer]: 'i-b-bench', [BT.Fitter]: 'i-b-bench', [BT.Door]: 'i-b-gate', [BT.IronGate]: 'i-b-gate', [BT.StairStone]: 'i-b-stairs',
+  [BT.SideStairs]: 'i-b-stairs', [BT.WoodStairs]: 'i-b-stairs', [BT.Post]: 'i-b-pillar', [BT.CrownPillar]: 'i-b-pillar',
 };
 /** One choice on a ring. `off` says why it cannot be chosen now; it is then shown but does nothing. */
 export interface RingItem {
@@ -109,7 +113,13 @@ const TOOL_LABEL: Record<number, string> = {
   [BT.Bay]: 'Bay', [BT.LongBay]: 'Long bay', [BT.RoundEnd]: 'Round end', [BT.Corbel]: 'Corbel', [BT.CorbelL]: 'Corner corbel',
   [BT.Ledge]: 'Ledge', [BT.Coping]: 'Coping', [BT.Cap]: 'Cap', [BT.Parapet]: 'Parapet', [BT.ParapetL]: 'Corner parapet',
   [BT.Pier]: 'Pier', [BT.Bollard]: 'Bollard',
-  [BT.Armoury]: 'Armourer', [BT.Bowyer]: 'Bowyer', [BT.Fitter]: 'Fitter', [BT.Door]: 'Door', [BT.IronGate]: 'Iron gate', [BT.LongStairs]: 'Long stairs',
+  [BT.Armoury]: 'Armourer', [BT.Bowyer]: 'Bowyer', [BT.Fitter]: 'Fitter', [BT.Door]: 'Door', [BT.IronGate]: 'Iron gate', [BT.StairStone]: 'Stair stone',
+  [BT.SideStairs]: 'Walled stairs', [BT.WoodStairs]: 'Wooden stairs', [BT.ParapetV]: 'Inner parapet',
+  [BT.Merlon]: 'Merlon', [BT.MerlonGable]: 'Gabled merlon', [BT.MerlonSpire]: 'Pointed merlon', [BT.MerlonSlit]: 'Slit merlon',
+  [BT.CrownPillar]: 'Crown pillar', [BT.CrownPier]: 'Crown pier',
+  [BT.Channel]: 'Channel', [BT.ChannelL]: 'Channel corner', [BT.ChannelT]: 'Channel tee', [BT.ChannelX]: 'Channel cross', [BT.ChannelEnd]: 'Channel end',
+  [BT.Post]: 'Post', [BT.Beam]: 'Beam', [BT.Frame]: 'Framed wall', [BT.Window]: 'Window', [BT.Palisade]: 'Palisade',
+  [BT.Fence]: 'Fence', [BT.FenceL]: 'Fence corner', [BT.Roof]: 'Roof', [BT.Ridge]: 'Ridge', [BT.RoofL]: 'Roof corner', [BT.Brace]: 'Braced post', [BT.RoofCap]: 'Roof peak',
 };
 /** The line icon that stands for a piece until its picture is drawn (and if it cannot be). */
 const iconOf = (type: BT): string => TOOL_ICON[type] ?? 'i-b-stone';
@@ -227,8 +237,8 @@ export class Hud {
   // ---- building the static parts ------------------------------------------------------------
 
   private buildRoles(): void {
-    const box = $('roles');
-    box.textContent = '';
+    $('roles').textContent = '';
+    $('guards').textContent = '';
     const sfx = (r: CmdResult): void => this.host.sfx(r.n ? 'click' : 'error');
     for (const def of WORK_ROWS) {
       const row = document.createElement('div');
@@ -240,7 +250,7 @@ export class Hud {
         `<svg style="color:${color}"><use href="#i-${def.icon}" /></svg><span class="name">${def.label}</span>` +
         `<span class="has">${job ? '0' : ''}</span>` +
         '<button class="minus" aria-label="One fewer">&minus;</button><span class="count">0</span><button class="plus" aria-label="One more">+</button>';
-      box.appendChild(row);
+      $(job ? 'roles' : 'guards').appendChild(row);
       const step = (dir: number, shift: boolean): void => {
         const by = (shift ? 5 : 1) * dir;
         if (def.key !== 'build' && def.key !== 'craft') this.host.issue({ k: 'role', role: def.key, delta: by }, sfx);
@@ -273,7 +283,7 @@ export class Hud {
       for (const a of g.areas.values()) {
         const row = document.createElement('div');
         row.className = 'area';
-        row.dataset.tip = `${g.areaName(a)}|${AREA_TIP[a.kind]} The number on the right is the most hands it may have; the one before it, how many work there now.`;
+        row.dataset.tip = `${g.areaName(a)}|${AREA_TIP[a.kind]} Right: the most hands. Left: how many now.`;
         row.innerHTML =
           `<svg><use href="#${AREA_ICON[a.kind]}" /></svg><span class="name">${esc(g.areaName(a))}<small></small></span>` +
           '<span class="has">0</span><button class="minus" aria-label="One fewer">&minus;</button><span class="max">0</span><button class="plus" aria-label="One more">+</button>' +
@@ -361,7 +371,7 @@ export class Hud {
       s.className = 'tsep';
       row.appendChild(s);
     };
-    row.appendChild(make('select', 'i-select', 'Select', 'Esc', 'Select|Click or drag a box around your crew, then right-click to send them somewhere, or at a raider. Click a tree, the ground, a block, a stockpile, a bench or the beacon for what can be done with it.', () => this.controls.setTool({ kind: 'select' })));
+    row.appendChild(make('select', 'i-select', 'Select', 'Esc', 'Select|Click or box the crew; right-click sends them. Click a thing for what can be done with it.', () => this.controls.setTool({ kind: 'select' })));
     sep();
     // The nine sections, on the keys 1-9: each shows the piece of it that was taken up last.
     this.quickEl.length = 0;
@@ -428,11 +438,11 @@ export class Hud {
       if (t && (this.section.contains(t) || this.quickEl.some((q) => q.contains(t)))) return;
       this.closeSection();
     });
-    row.appendChild(make('build', 'i-palette', 'All', 'Tab', 'Everything that can be built|Opens all nine sections at once: stone, timber, masonry, stairs, ways, works, war, lamps and the tools that mark out work, each piece with its picture and what it costs. The piece you take is the one its section keeps on its key.|Tab opens it and goes on to the next section \u00b7 P takes up the piece under the cursor', () => this.controls.togglePalette()));
+    row.appendChild(make('build', 'i-palette', 'All', 'Tab', 'All pieces|Every section at once, with pictures and costs.|Tab: next section \u00b7 P: the piece under the cursor', () => this.controls.togglePalette()));
     row = group();
-    row.appendChild(make('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and mine marks, or mark built blocks to be salvaged by builders (you get the material back).', () => this.controls.setTool({ kind: 'erase' })));
+    row.appendChild(make('erase', 'i-erase', 'Take down', 'X', 'Take down|Cancel plans, or have built blocks taken down. You get the material back.', () => this.controls.setTool({ kind: 'erase' })));
     sep();
-    row.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Cut the view open at a level, leaving out everything above it, to see into mines and pits. The , and . keys move the cut down and up.', () => this.controls.toggleCut()));
+    row.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Hide everything above a level, to see into mines. , and . move it.', () => this.controls.toggleCut()));
 
     // The palette: the kinds along the top, the pieces of the open kind under them.
     const pal = this.palette;
@@ -625,7 +635,7 @@ export class Hud {
         const b = this.quickEl[i];
         b.className = `tool quick work${this.sectionAt === i ? ' open' : ''}`;
         delete b.dataset.piece;
-        b.dataset.tip = `${def.tip.split('|').slice(0, 2).join('|')}|${cat.name}: hold, right-click or press ${BUILD_KEYS[i]} again for the other ${cat.work.length - 1} \u00b7 key ${def.key}`;
+        b.dataset.tip = `${def.tip.split('|').slice(0, 2).join('|')}|Hold or right-click for the other ${cat.work.length - 1} \u00b7 key ${def.key}`;
         b.innerHTML = `<svg><use href="#${def.icon}" /></svg><span class="key">${BUILD_KEYS[i]}</span><span class="more"></span><span class="lbl">${def.label}</span>`;
         continue;
       }
@@ -636,7 +646,7 @@ export class Hud {
       const def = BLOCKS[type];
       b.className = `tool quick${this.sectionAt === i ? ' open' : ''}`;
       b.dataset.piece = String(type);
-      b.dataset.tip = `${def.name}|${def.desc}|${costText(this.game.costFor(type)) || 'Costs nothing'} \u00b7 ${cat.name}: hold, right-click or press ${BUILD_KEYS[i]} again for the other ${cat.pieces.length - 1}`;
+      b.dataset.tip = `${def.name}|${def.desc}|${costText(this.game.costFor(type)) || 'Costs nothing'} \u00b7 hold or right-click for the other ${cat.pieces.length - 1}`;
       b.innerHTML = `${this.picture(type)}<span class="key">${BUILD_KEYS[i]}</span><span class="more"></span><span class="lbl">${TOOL_LABEL[type] ?? def.name}</span>`;
       this.loadPicture(b, type);
     }
@@ -731,6 +741,7 @@ export class Hud {
         const g = group('Turn', 'Z turns it a quarter, Shift+Z the other way');
         button(g, '<svg><use href="#i-turn" /></svg>', () => c.turn(1), 'oturn');
         if (piece === BT.Winder) button(g, 'other hand', () => c.turn(1, true), 'ochip');
+        if (piece === BT.SideStairs) button(g, 'other side', () => c.turn(1, true), 'ochip');
       }
       if (pile) {
         const g = group('Kept for', 'R / F step through them. A stockpile holds one kind of thing.');
@@ -746,7 +757,7 @@ export class Hud {
         const chips = GATHERED.map((k, i) => button(g, `<svg><use href="#${RES_ICON[k]}" /></svg>${RES_NAME[k]}`, () => c.toggleAreaRes(i), 'ochip'));
         this.optsSync.push(() => chips.forEach((b, i) => b.classList.toggle('on', (c.areaRes & (1 << i)) !== 0)));
       }
-      if (c.worksTool()) stepper('Hands', '[ and ]: the most hands this place of work may have. The crew is shared out evenly over all of them.', () => (c.hands >= MAX_WORKERS ? 'all' : String(c.hands)), (d) => c.stepHands(d));
+      if (c.worksTool()) stepper('Hands', '[ and ]: the most hands here.', () => (c.hands >= MAX_WORKERS ? 'all' : String(c.hands)), (d) => c.stepHands(d));
       box.classList.toggle('hidden', !box.childElementCount);
     }
     for (const sync of this.optsSync) sync();
@@ -767,8 +778,12 @@ export class Hud {
         this.host.sfx('click');
       });
     }
-    // In a narrow window the crew panel folds away under its title.
-    document.querySelector('#crewpanel .ptitle')!.addEventListener('click', () => $('crewpanel').classList.toggle('open'));
+    for (const [id, which] of [['btn-work', 'work'], ['res-crew', 'work'], ['btn-defence', 'defence']] as const) {
+      $(id).addEventListener('click', () => {
+        this.togglePanel(which);
+        this.host.sfx('click');
+      });
+    }
     $('btn-sound').addEventListener('click', () => this.host.toggleMute());
     $('btn-menu').addEventListener('click', () => this.host.openMenu());
     $('btn-bell').addEventListener('click', () => this.host.toggleBell());
@@ -943,7 +958,7 @@ export class Hud {
     rows.textContent = '';
     const head = document.createElement('div');
     head.className = 'srow shead';
-    head.innerHTML = '<span></span><span></span><span data-tip="On stockpiles and weapon racks">Kept</span><span data-tip="Lying on the ground or in hands, on its way in">About</span><span data-tip="The most to gather: the crew gathers or makes no more of it once there is this much (kept and about together)">Max</span>';
+    head.innerHTML = '<span></span><span></span><span data-tip="On stockpiles and weapon racks">Kept</span><span data-tip="On the ground or in hands">About</span><span data-tip="Gathering stops at this much">Max</span>';
     rows.appendChild(head);
     for (const k of STORE_ROWS) {
       const row = document.createElement('div');
@@ -991,7 +1006,28 @@ export class Hud {
     this.storesOpen = open;
     $('storespanel').classList.toggle('hidden', !open);
     $('btn-stores').classList.toggle('on', open);
-    if (open) this.updateStores();
+    if (open) {
+      this.oneAtATime('stores');
+      this.updateStores();
+    }
+  }
+
+  private readonly panelOpen = { work: false, defence: false };
+
+  /** A narrow window has room for one of the three panels at a time: opening one closes the others. */
+  private oneAtATime(keep: 'stores' | 'work' | 'defence'): void {
+    if (window.innerWidth > 900) return;
+    if (keep !== 'stores' && this.storesOpen) this.toggleStores(false);
+    for (const which of ['work', 'defence'] as const) if (which !== keep && this.panelOpen[which]) this.togglePanel(which, false);
+  }
+
+  /** Open or close the Work panel (who builds, who works the shops, the areas) or the Defence panel (who stands guard). */
+  togglePanel(which: 'work' | 'defence', open = !this.panelOpen[which]): void {
+    this.panelOpen[which] = open;
+    $(which === 'work' ? 'workpanel' : 'defpanel').classList.toggle('hidden', !open);
+    $(which === 'work' ? 'btn-work' : 'btn-defence').classList.toggle('on', open);
+    if (open) this.oneAtATime(which);
+    $('hud').classList.toggle('left-open', this.panelOpen.work || this.panelOpen.defence);
   }
 
   private updateStores(): void {
@@ -1017,7 +1053,7 @@ export class Hud {
       const quiet = (LAMP_ITEMS.includes(k) || WEAPONS.includes(k) || k === 'parts') && kept + about + borne === 0;
       el.row.classList.toggle('hidden', quiet);
       el.row.classList.toggle('full', kept > 0 && room <= 0);
-      if (kept > 0 && room <= 0) el.row.dataset.tip = `No stockpile has room for more ${RES_NAME[k]}: build another, or set one aside for it.`;
+      if (kept > 0 && room <= 0) el.row.dataset.tip = `No room for more ${RES_NAME[k]}: build a stockpile.`;
       else delete el.row.dataset.tip;
     }
   }
@@ -1199,22 +1235,20 @@ export class Hud {
       const rows: string[] = [];
       const call = (which: 'new' | 'fallen', n: number, label: string): string =>
         `<button class="tbtn${n > 0 && !full ? '' : ' off'}" data-act="call" data-arg="${which}">${label}</button>`;
-      rows.push(`<div class="trow"><svg><use href="#i-spirit" /></svg><span class="nm">New souls by the lamp</span><b>${ready.fresh}</b>${call('new', ready.fresh, 'Call out')}</div>`);
-      rows.push(`<div class="trow"><svg><use href="#i-revive" /></svg><span class="nm">Fallen, made again</span><b>${ready.fallen}</b>${call('fallen', ready.fallen, 'Call back')}</div>`);
+      rows.push(`<div class="trow"><svg><use href="#i-spirit" /></svg><span class="nm">New souls</span><b>${ready.fresh}</b>${call('new', ready.fresh, 'Call out')}</div>`);
+      rows.push(`<div class="trow"><svg><use href="#i-revive" /></svg><span class="nm">Fallen, back again</span><b>${ready.fallen}</b>${call('fallen', ready.fallen, 'Call back')}</div>`);
       if (ready.fallen > 0) rows.push(`<div class="tsub dim">${esc(g.soulNames.filter((n) => n).join(', '))}</div>`);
       // Each of the fallen is made again by itself: how far each has come.
       for (const m of g.making) {
         const share = (g.time - m.born) / Math.max(1, m.due - m.born);
-        rows.push(`<div class="trow making"><span class="nm">${esc(m.name || 'One of the crew')}</span>${bar(share)}<span class="when">dawn of day ${m.day}</span></div>`);
+        rows.push(`<div class="trow making"><span class="nm">${esc(m.name || 'One of the crew')}</span>${bar(share)}<span class="when">day ${m.day}</span></div>`);
       }
       const next = g.nextSoul();
       const room = g.crew + g.souls + g.making.length < MAX_WORKERS;
       rows.push(`<div class="trow making"><span class="nm">Next new soul</span>${bar(room ? next : 0, 'new')}<span class="when">${room ? 'at dawn' : 'no room'}</span></div>`);
       const cairns = g.world.cairns.filter((c) => c.lit).length;
-      const sub = full
-        ? `The rock feeds no more than ${MAX_WORKERS} hands.`
-        : `The lamp makes a new soul every morning${cairns ? `, and ${cairns === 1 ? 'one more for the cairn light' : `${cairns} more for the cairn lights`} that ${cairns === 1 ? 'burns' : 'burn'} for the hold` : ''}. One of the crew who falls is made again in two full days.`;
-      html = head('The beacon', sub) + rows.join('');
+      const sub = full ? `At most ${MAX_WORKERS} hands.` : `A new soul every morning${cairns ? `, and ${cairns} more for your cairn light${cairns === 1 ? '' : 's'}` : ''}. The fallen return in two days.`;
+      html = head('The lighthouse', sub) + rows.join('');
     } else {
       const b = g.world.blocks[t.block];
       if (!b || !b.built) {
@@ -1226,11 +1260,11 @@ export class Hud {
       if (t.kind === 'furnace') {
         const ore = b.got?.ore ?? 0, brim = b.got?.brim ?? 0;
         const going = b.stock < FURNACE.plate && ore >= FURNACE.ore && brim >= FURNACE.brim;
-        const state = b.stock >= FURNACE.plate ? 'The plate is full: the bars must be taken away before it smelts more.' : going ? 'Smelting.' : `Cold: it wants ${FURNACE.ore} ore and ${FURNACE.brim} brimglass for a bar.`;
-        html = head(name, `It smelts by itself: ${FURNACE.ore} ore and ${FURNACE.brim} brimglass make one bar of iron, every ${FURNACE.time} seconds. The crew at the workshops keeps it fed from the stockpiles.`)
+        const state = b.stock >= FURNACE.plate ? 'Plate full: needs a stockpile for iron.' : going ? 'Smelting.' : 'Cold: needs ore and brimglass.';
+        html = head(name, `${FURNACE.ore} ore + ${FURNACE.brim} brimglass: a bar every ${FURNACE.time} s.`)
           + `<div class="trow"><svg><use href="#${RES_ICON.ore}" /></svg><span class="nm">Ore</span>${bar(ore / FURNACE.holds)}<b>${ore}</b><span class="of">/ ${FURNACE.holds}</span></div>`
           + `<div class="trow"><svg><use href="#${RES_ICON.brim}" /></svg><span class="nm">Brimglass</span>${bar(brim / FURNACE.holds)}<b>${brim}</b><span class="of">/ ${FURNACE.holds}</span></div>`
-          + `<div class="trow"><svg><use href="#${RES_ICON.iron}" /></svg><span class="nm">Bars on the plate</span>${bar(b.stock / FURNACE.plate, 'new')}<b>${b.stock}</b><span class="of">/ ${FURNACE.plate}</span></div>`
+          + `<div class="trow"><svg><use href="#${RES_ICON.iron}" /></svg><span class="nm">Iron</span>${bar(b.stock / FURNACE.plate, 'new')}<b>${b.stock}</b><span class="of">/ ${FURNACE.plate}</span></div>`
           + `<div class="trow making"><span class="nm">This bar</span>${bar(going ? b.work : 0)}<span class="when">${going ? `${Math.max(0, Math.ceil(FURNACE.time * (1 - b.work)))} s` : ''}</span></div>`
           + `<div class="tsub">${state}</div>` + foot;
       } else {
@@ -1249,13 +1283,13 @@ export class Hud {
           : '';
         const first = queue.length ? RECIPES[b.type]?.find((r) => r.out === queue[0]) : undefined;
         const why = !queue.length
-          ? 'Nothing asked for: add work with +.'
+          ? 'Order with +.'
           : g.jobMax.craft === 0
-            ? 'The workshops have no hands: give them some in the Work panel.'
+            ? 'Workshops have no hands: see Work (K).'
             : first && !ALL_RES.every((k) => g.res[k] >= (first.in[k] ?? 0))
-              ? `Waiting for material: ${costText(first.in)}.`
+              ? `Waiting for ${costText(first.in)}.`
               : '';
-        html = head(name, `Nothing is made here unasked. ${queue.length} of ${ORDERS_MOST} asked for.`) + rows.join('') + line + (why ? `<div class="tsub">${why}</div>` : '') + foot;
+        html = head(name, `${queue.length} of ${ORDERS_MOST} ordered.`) + rows.join('') + line + (why ? `<div class="tsub">${why}</div>` : '') + foot;
       }
     }
     if (html === this.thingSig) return;
@@ -1317,7 +1351,7 @@ export class Hud {
     const t = u.task;
     if (fights(u)) {
       if (u.target) return u.role === 'archer' || u.role === 'arbalist' ? 'Shooting' : 'Fighting';
-      return u.station >= 0 ? 'Holding a post' : 'Standing watch by the beacon';
+      return u.station >= 0 ? 'Holding a post' : 'Standing watch';
     }
     if (t?.t === 'arm') return isFighter(u.role) ? `Fetching ${RES_ONE_A[WEAPON_OF[u.role]]} from a rack` : 'Fetching arms from a rack';
     if (!t) return g.sheltering ? 'Sheltering' : 'Looking for work';
@@ -1417,16 +1451,56 @@ export class Hud {
     ctx.beginPath();
     ctx.arc(cx, cy, r, Math.PI, 0);
     ctx.stroke();
-    // The seven nights.
-    const n = FINAL_NIGHT;
-    const done = g.stats.nights;
-    for (let i = 0; i < n; i++) {
-      const x = cx - (n - 1) * 5.5 + i * 11;
-      ctx.beginPath();
-      ctx.arc(x, H - 4, 2.6, 0, Math.PI * 2);
-      ctx.fillStyle = i < done ? '#f2b04a' : i === done && g.night ? '#e2604a' : 'rgba(233,228,214,0.22)';
-      ctx.fill();
+    if (g.peaceful) return;
+    if (g.goal === 'lights') {
+      // Capture the lights: one dot for every light on the water - lit, drowned or cold.
+      const cs = g.world.cairns;
+      const gap = Math.min(11, (W - 20) / Math.max(1, cs.length));
+      for (let i = 0; i < cs.length; i++) {
+        const x = cx - (cs.length - 1) * gap * 0.5 + i * gap;
+        ctx.beginPath();
+        ctx.arc(x, H - 5, 3, 0, Math.PI * 2);
+        ctx.fillStyle = cs[i].lit ? '#f2c04a' : cs[i].foe ? '#e2604a' : 'rgba(233,228,214,0.22)';
+        ctx.fill();
+      }
+      return;
     }
+    // Survive the tide: the three medals. One that is won is whole; the next fills night by night.
+    const done = g.stats.nights;
+    for (let i = 0; i < MEDALS.length; i++) {
+      const x = cx - (MEDALS.length - 1) * 13 + i * 26;
+      const from = i === 0 ? 0 : MEDALS[i - 1];
+      const part = clamp((done - from) / (MEDALS[i] - from), 0, 1);
+      ctx.beginPath();
+      ctx.arc(x, H - 6, 5, 0, Math.PI * 2);
+      ctx.fillStyle = part >= 1 ? MEDAL_COLORS[i] : 'rgba(233,228,214,0.16)';
+      ctx.fill();
+      if (part > 0 && part < 1) {
+        ctx.beginPath();
+        ctx.moveTo(x, H - 6);
+        ctx.arc(x, H - 6, 5, -Math.PI / 2, -Math.PI / 2 + part * Math.PI * 2);
+        ctx.closePath();
+        ctx.fillStyle = MEDAL_COLORS[i];
+        ctx.globalAlpha = 0.75;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  /** The keeper is choosing where the lighthouse stands: until it does, only the island and the hint line show. */
+  placing(on: boolean): void {
+    $('hud').classList.toggle('placing', on);
+  }
+
+  /** A seventh night held: show the medal for a few seconds. */
+  medal(n: number): void {
+    const el = $('medalbanner');
+    el.className = '';
+    el.innerHTML = `<div class="medal m${n}"></div><div><b>${MEDAL_NAMES[n - 1]} medal</b><span>${MEDALS[n - 1]} nights held</span></div>`;
+    // (Reading the width starts the animation afresh if a banner was already up.)
+    void el.offsetWidth;
+    el.className = 'show';
   }
 
   update(dt: number, fpsText: string | null): void {
@@ -1474,6 +1548,19 @@ export class Hud {
     const sum = `${g.crew} hands${g.housed > 0 ? ` · ${g.housed} in the tower` : g.jobCrew.idle > 0 ? ` · ${g.jobCrew.idle} idle` : ''}`;
     const sumEl = $('work-sum');
     if (sumEl.textContent !== sum) sumEl.textContent = sum;
+    // Under arms, and of those how many still wait for theirs: on the Defence button and in its panel.
+    let guards = 0, bare = 0;
+    for (const f of FIGHTERS) {
+      guards += g.countRole(f);
+      bare += g.unarmed(f);
+    }
+    const defSum = guards === 0 ? 'nobody' : bare > 0 ? `${guards - bare} armed · ${bare} waiting` : `${guards} armed`;
+    const defEl = $('def-sum');
+    if (defEl.textContent !== defSum) defEl.textContent = defSum;
+    const badge = $('btn-defence').querySelector('b')!;
+    const n = guards > 0 ? String(guards) : '';
+    if (badge.textContent !== n) badge.textContent = n;
+    $('btn-defence').classList.toggle('bare', bare > 0);
     this.quickEl.forEach((el, i) => el.classList.toggle('cant', !BUILD_CATS[i].work && !g.canAfford(g.costFor(this.controls.quick[i]))));
     if (this.controls.paletteOpen) for (const [type, el] of this.cardEl) el.classList.toggle('cant', !g.canAfford(g.costFor(type)));
     $('btn-bell').classList.toggle('on', g.bell);

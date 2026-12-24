@@ -176,3 +176,23 @@ export function mawJaw(): Geo {
   parts.push(up(barnacle(0.5, 0.46, -0.2, 2).rotateZ(-0.5)), up(barnacle(-0.3, 0.66, -0.3, 1.6)));
   return model(parts, { ground: null, dist: 0.6, strength: 0.75 });
 }
+
+/**
+ * A clod of earth, torn out of the ground: what a raider carries to fill its way through a moat.
+ * Pale dry soil with stones in it, darker and damp below, and a torn fringe of turf down one side.
+ * It is carried high over the raider's back, so it is read from above - pale against the dark of
+ * the shell and of the night, and not green against the grass.
+ */
+export function earthCube(): Geo {
+  const DRY: Skin = { c: [0xc9ac7c, 0xb39266], rough: 1, vary: 0.12 };
+  const DAMP: Skin = { c: [P.dirt, P.dirtDark], rough: 1, vary: 0.14 };
+  const TURF: Skin = { c: [P.grassDark, P.grass], rough: 1, vary: 0.12 };
+  const PEBBLE: Skin = { c: [P.stoneLight, P.stone], rough: 0.9, vary: 0.08 };
+  return model([
+    boulder(0.56, 0.3, 0.56, 5, 41, DAMP).translate(0, 0.15, 0),
+    boulder(0.5, 0.26, 0.5, 5, 47, DRY).translate(0, 0.37, 0),
+    boulder(0.13, 0.34, 0.5, 3, 43, TURF).translate(-0.27, 0.27, 0),
+    boulder(0.15, 0.1, 0.13, 3, 51, PEBBLE).translate(0.1, 0.5, 0.09),
+    boulder(0.1, 0.08, 0.11, 3, 53, PEBBLE).translate(-0.06, 0.5, -0.13),
+  ]);
+}

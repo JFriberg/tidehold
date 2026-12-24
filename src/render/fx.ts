@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { UNITS, MAP } from '../sim/config';
+import { UNITS, MAP, RES_NAME } from '../sim/config';
+import type { ResKind } from '../sim/config';
 import { groundLift } from '../sim/units';
-import type { Game } from '../sim/game';
+import type { Game, PlaceSign } from '../sim/game';
 
 const P_VERT = /* glsl */ `
 attribute vec4 color;
@@ -189,6 +190,8 @@ interface FloatText {
   s: string;
   color: string;
   t: number;
+  /** Which line it is drawn on: texts that start at the same place stack, they do not land on each other. */
+  row: number;
 }
 
 /** 2D drawing on top of the 3D view: health bars, floating numbers, the selection box, raid pointers. */
@@ -198,6 +201,22 @@ const NAME_FONT = '600 10px system-ui, -apple-system, sans-serif';
 const BUBBLE_FONT = '600 11px system-ui, -apple-system, sans-serif';
 /** How wide a line in a chat bubble may be, in pixels. */
 const BUBBLE_W = 132;
+const SIGN_FONT = '700 10.5px system-ui, -apple-system, sans-serif';
+/** From how far a sign over a stuck hand is shown, and for how long after the hand last said so. */
+const SIGN_FAR = 190;
+const SIGN_LIFE = { path: 7.5, need: 5, full: 5 } as const;
+/** The picture on a sign, by what it is about (ids of the icons in the page). */
+const SIGN_ICON: Record<string, string> = {
+  wood: 'i-wood', logs: 'i-logs', stone: 'i-stone', gravel: 'i-gravel', ore: 'i-ore', iron: 'i-iron', flax: 'i-flax', rope: 'i-rope', brim: 'i-brim', parts: 'i-parts',
+  halberd: 'i-halberd', sword: 'i-blade', crossbow: 'i-crossbow', bow: 'i-bow', relay: 'i-b-relay', sear: 'i-b-ward', spark: 'i-b-spark', mend: 'i-b-mend', kindle: 'i-b-kindler',
+};
+/** What a sign says, in two or three words. */
+export function signText(why: string, kind: string | null): string {
+  const what = kind ? RES_NAME[kind as ResKind] ?? kind : '';
+  if (why === 'path') return 'No way';
+  if (why === 'full') return what ? `No room: ${what}` : 'No room';
+  return what ? `No ${what}` : 'Nothing to build with';
+}
 
 /** A box with rounded ends, as a path. */
 function pill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -234,6 +253,10 @@ export class Overlay {
   private readonly notes: { x: number; y: number; z: number; t: number; sway: number; glyph: string }[] = [];
   /** Where this frame's name tags have been put, so that two do not lie on top of each other. */
   private readonly placed: number[] = [];
+  /** Signs over places where work stands still (a plan with nothing to build it from, a workshop with nowhere to put what it makes). */
+  places: PlaceSign[] = [];
+  /** The page's icons, drawn once each in the sign's colour. */
+  private readonly icons = new Map<string, HTMLImageElement | null>();
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
@@ -249,7 +272,12 @@ export class Overlay {
 
   text(x: number, y: number, z: number, s: string, color: string): void {
     if (this.texts.length > 40) this.texts.shift();
-    this.texts.push({ x, y, z, s, color, t: 0 });
+    // The lowest line no text still young at this place is on.
+    let taken = 0;
+    for (const t of this.texts) if (t.t < 0.9 && Math.abs(t.x - x) < 1.6 && Math.abs(t.z - z) < 1.6 && Math.abs(t.y - y) < 2.5) taken |= 1 << t.row;
+    let row = 0;
+    while (row < 5 && taken & (1 << row)) row++;
+    this.texts.push({ x, y, z, s, color, t: 0, row });
   }
 
   /** One of the crew says something: a small bubble over their head for a few seconds. */
@@ -272,6 +300,48 @@ export class Overlay {
     this.bubbles.set(id, { lines, w, t: 0, life });
   }
 
+  /** One of the page's icons as a picture in the sign's colour (null until it has loaded, or if there is none). */
+  private icon(id: string): HTMLImageElement | null {
+    let img = this.icons.get(id);
+    if (img === undefined) {
+      const sym = typeof document !== 'undefined' ? document.getElementById(id) : null;
+      if (!sym) img = null;
+      else {
+        const box = sym.getAttribute('viewBox') ?? '0 0 24 24';
+        img = new Image();
+        img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box}" width="36" height="36" style="color:#ffd58a">${sym.innerHTML}</svg>`)}`;
+      }
+      this.icons.set(id, img);
+    }
+    return img && img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  /** Draw a sign with its foot at (x, y): a dark tag, an amber rim, a picture and two words. Returns its height. */
+  private sign(x: number, y: number, why: string, kind: string | null, alpha: number): number {
+    const ctx = this.ctx;
+    ctx.font = SIGN_FONT;
+    const text = signText(why, kind);
+    const img = this.icon(why === 'path' ? 'i-noway' : SIGN_ICON[kind ?? ''] ?? 'i-noway');
+    const tw = ctx.measureText(text).width;
+    const iw = img ? 17 : 0;
+    const bw = tw + iw + 14, bh = 19;
+    const bx = Math.max(4, Math.min(this.w - bw - 4, x - bw / 2));
+    const by = y - bh;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(24,18,8,0.9)';
+    pill(ctx, bx, by, bw, bh, 9.5);
+    ctx.fill();
+    ctx.strokeStyle = '#e7a94a';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    if (img) ctx.drawImage(img, bx + 6, by + 2.5, 14, 14);
+    ctx.fillStyle = '#ffd58a';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, bx + 7 + iw, by + bh / 2 + 0.5);
+    ctx.textAlign = 'center';
+    return bh;
+  }
+
   /** Is this one saying something now? */
   speaking(id: number): boolean {
     return this.bubbles.has(id);
@@ -286,6 +356,7 @@ export class Overlay {
   hush(): void {
     this.bubbles.clear();
     this.notes.length = 0;
+    this.places = [];
   }
 
   /** A note rises from an instrument at this place. */
@@ -317,14 +388,16 @@ export class Overlay {
       b.t += dt;
       if (b.t > b.life) this.bubbles.delete(id);
     }
-    if (this.names || this.bubbles.size) {
+    {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const u of game.units) {
         if (!u.alive || u.team !== 0 || u.inside || !u.name || u.spawnT > 0.2) continue;
         const bubble = this.bubbles.get(u.id);
         const dist = Math.hypot(u.x - camPos.x, u.y - camPos.y, u.z - camPos.z);
-        if (dist > NAME_FAR && !bubble) continue;
+        // Stuck for want of something, or of a way there: it shows, from far off, for as long as it lasts.
+        const stuck = u.stuck && dist < SIGN_FAR && game.time - u.stuckT < SIGN_LIFE[u.stuck] ? u.stuck : '';
+        if (dist > NAME_FAR && !bubble && !stuck) continue;
         const def = UNITS[u.kind];
         if (!this.project(cam, u.x, u.y + groundLift(game.terrain, u) + def.height + (u.sat ? -0.12 : 0.36), u.z, o)) continue;
         if (o.x < -60 || o.y < -30 || o.x > this.w + 60 || o.y > this.h + 60) continue;
@@ -353,6 +426,10 @@ export class Overlay {
           ctx.fillText(u.name, o.x, y + bh / 2 + 0.5);
           top = y;
         }
+        if (stuck && !bubble) {
+          const left = SIGN_LIFE[stuck] - (game.time - u.stuckT);
+          top -= this.sign(o.x, top - 3, stuck, u.stuckFor, Math.max(0, Math.min(1, left / 0.5))) + 3;
+        }
         if (bubble) {
           ctx.font = BUBBLE_FONT;
           const lh = 14;
@@ -378,6 +455,14 @@ export class Overlay {
           ctx.fillStyle = '#2b3037';
           for (let i = 0; i < bubble.lines.length; i++) ctx.fillText(bubble.lines[i], bx + bw / 2, by + 5 + lh * (i + 0.5) + 0.5);
         }
+      }
+      // The same over a place of work.
+      for (const p of this.places) {
+        if (!this.project(cam, p.x, p.y, p.z, o)) continue;
+        if (o.x < -80 || o.y < -30 || o.x > this.w + 80 || o.y > this.h + 40) continue;
+        const dist = Math.hypot(p.x - camPos.x, p.y - camPos.y, p.z - camPos.z);
+        if (dist > SIGN_FAR) continue;
+        this.sign(o.x, o.y - 2, p.why, p.kind, Math.max(0, Math.min(1, (SIGN_FAR - dist) / 30)));
       }
       ctx.globalAlpha = 1;
       ctx.textBaseline = 'alphabetic';
@@ -437,11 +522,12 @@ export class Overlay {
         continue;
       }
       if (!this.project(cam, t.x, t.y + t.t * 0.9, t.z, o)) continue;
+      const ty = o.y - t.row * 15;
       ctx.globalAlpha = Math.min(1, (1.3 - t.t) * 2.5);
       ctx.fillStyle = 'rgba(8,12,16,0.8)';
-      ctx.fillText(t.s, o.x + 1, o.y + 1);
+      ctx.fillText(t.s, o.x + 1, ty + 1);
       ctx.fillStyle = t.color;
-      ctx.fillText(t.s, o.x, o.y);
+      ctx.fillText(t.s, o.x, ty);
     }
     ctx.globalAlpha = 1;
 

@@ -6,21 +6,26 @@ Tidehold is an original game. It belongs to the genre where you command a crew o
 workers, gather resources, raise a castle block by block and defend it at night, but its name,
 world, characters, art, levels and music are its own.
 
-A handful of islanders keep a beacon burning on a rock in a cold sea. By day they fell trees,
-dig and mine the ground, work what they bring home into planks, stone, rope and iron, and build
-whatever you draw. At night things walk out of the water and head for the light. Hold it for
-seven nights. It is mostly a game about building: there is plenty of everything, and the
-question is what you make of it.
+Three islanders keep a beacon burning on a rock in a cold sea. By day they fell trees, dig and
+mine the ground, work what they bring home into planks, stone, rope and iron, and build
+whatever you draw. At night things walk out of the water and head for the light. It is mostly a
+game about building: there is plenty of everything, and the question is what you make of it.
 
-The hold stands on the largest of nine islands. Three big ones lie across straits ten to
-fourteen cells wide and five islets closer in, each with a cairn light, and every strait has to
-be bridged. Six lights are only cold; the two across the widest straits the sea has taken, and
-they send raiders of their own and are guarded day and night. Wake a light and the beacon's
-lamp makes one more soul every dawn.
+You choose where the lighthouse stands: on any level ground that is not a mountain's. The land
+is nine islands. Three big ones lie across straits ten to fourteen cells wide and five islets
+closer in, each with a cairn light, and every strait has to be bridged. Six lights are only
+cold; the two across the widest straits the sea has taken, and they send raiders of their own
+and are guarded day and night. Wake a light and the beacon's lamp makes one more soul every
+dawn.
 
-To build in peace, set **Game** on the title screen to **Build only**: no raiders, no drowned
-lights, and no seventh night to hold out for. **Sandbox** is the same, and every piece is set
-without materials: nothing has to be gathered for it.
+**Game** on the title screen sets what you play for:
+
+| Game | What it is |
+| --- | --- |
+| Survive the tide | Hold the beacon night after night. Seven nights earn bronze, fourteen silver, and twenty-one gold and the game |
+| Capture the lights | Wake every cairn light on the water. The raids stop growing after the twelfth night; no medals |
+| Build only | No raiders, no drowned lights, no nights to count |
+| Sandbox | Build only, and every piece is set without materials: nothing has to be gathered for it |
 
 Several players can keep one hold together: see [Playing together](#playing-together).
 
@@ -44,7 +49,8 @@ Other commands:
 | `npm run serve` | Serve the built game and the relay with the small server a deployment runs (`server/serve.mjs`), on port 8080: see [Deploying](#deploying) |
 | `npm run sitecheck` | Check a served copy from the outside, page, files and relay: `npm run sitecheck -- https://example.org/tidehold/` |
 | `npm run simtest` | Play the simulation headless and check it (no browser needed) |
-| `npm run balance` | Play seven nights with four styles of play on three islands and print how each fared |
+| `npm run savetest` | Save a hold to a file, load it, and play both on side by side: the two have to stay the same game, byte for byte |
+| `npm run balance` | Play the twenty-one nights with four styles of play on three islands and print how each fared, and which medal it earned (name one style to play only that) |
 | `npm run nettest` | Play shared games headless, through a real relay, and check that every player's game stays the same game |
 | `npm run relaytest` | Check the relay by itself: joining, turns, late joins, limits, the wire format |
 | `npm run hosttest` | Check the two programs a site fetches and runs the game with (`deploy/host`), against git repositories of its own making |
@@ -53,8 +59,10 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
 
 ## Playing
 
-- **A new hold** begins with the beacon and eight hands, and nothing else. The game opens
-  with a sawhorse in your hand: click where it should stand. It is made of one felled log,
+- **A new hold** begins with the lighthouse in your hand: move over the land and click where it
+  should stand, on level ground and not on a mountain. Nothing happens until you do. Three
+  hands come with it, and nothing else. Then the game puts a sawhorse in your hand: click where
+  it should stand. It is made of one felled log,
   brought from where its tree fell. Drag a gather area (`9` or `J`) over a wood. Then lay out
   stockpiles (section `6`): each costs two planks, which is what one log gives. Until a
   stockpile stands the crew fells trees and gathers nothing else. The crew says what is wanted
@@ -70,9 +78,9 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
   | Key | Section | Pieces |
   | --- | --- | --- |
   | `1` | Stone | Stone block, long stone |
-  | `2` | Timber | Timber block |
-  | `3` | Masonry | Pillar, bollard, loop stone, corner loop, tee loop, cross loop, niche stone, parapet, corner parapet, parapet pier, coping, cap stone, corbel, corner corbel, ledge; then rounded stone, bay stone, long bay stone, round end |
-  | `4` | Stairs | Stone stairs, long stairs, corner stairs |
+  | `2` | Timber | Timber block, post, braced post, beam, framed wall, window, palisade, fence, fence corner, roof, roof corner, roof ridge, roof peak |
+  | `3` | Masonry | Pillar, crown pillar, crown pier, bollard, loop stone, corner loop, tee loop, cross loop, niche stone, parapet, corner parapet, inner parapet, parapet pier, merlon, gabled merlon, pointed merlon, slit merlon, coping, cap stone, corbel, corner corbel, ledge, channel stone with its corner, tee, cross and end; then rounded stone, bay stone, long bay stone, round end |
+  | `4` | Stairs | Stone stairs, stair stone, walled stairs, corner stairs, wooden stairs |
   | `5` | Ways | Door, gate, reinforced gate, bridge span |
   | `6` | Works | Stockpile, weapon rack, sawhorse, loom, furnace, lamp bench; then the armourer's, bowyer's and fitter's benches |
   | `7` | War | Ballista, catapult, powder keg, spikes, brazier |
@@ -90,9 +98,23 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
   out as its head stands above the deck.
 - **Stairs:** click to set one flight, or drag from the bottom step to run a staircase up, with
   stone laid under each flight.
-- **Long stairs:** a flight two cells wide in one piece, where two of the crew pass each other.
+- **Stair stone:** a flight and a block in one piece, one cell wide and two long: the steps
+  rise to the block behind them, and the next stair stone stands on that block. A run of them
+  is a staircase with nothing to lay under it.
+- **Walled stairs:** a flight with a cheek wall down one side; `Shift`+`Z` swaps the side.
+- **Wooden stairs:** a flight of timber, light and quick to set.
 - **Corner stairs:** one flight that turns a quarter as it climbs. `Z` turns the way in,
   `Shift`+`Z` swaps left for right. Stack them for a winding stair in a tower one cell wide.
+- **Timber frame:** posts and braced posts carry beams, and a beam reaches four cells from a
+  post. Framed walls and windows fill a house wall, a palisade is a quick wall of stakes, and a
+  fence keeps things out without stopping an arrow. The crew walks past a post and under a
+  beam. A post also props a mine roof.
+- **Roof:** a slope of shingles starts on a wall top and climbs inwards, each course resting on
+  the one below, three courses up. A ridge closes two slopes and a peak four. A roof is set
+  from the floor inside, up to five cells below it. Take its wall away and it comes down.
+- **Wall tops:** merlons (plain, gabled, pointed, and with a slit to shoot through), parapets
+  with outer and inner corners, and channel stones for a gutter or a pattern. A crown pillar
+  carries what is built two cells out from its head, a crown pier three.
 - **Door and gates:** a door is one cell wide and two high, of planks (3 planks). A gate is a
   double gate, two cells wide and two high, of timber bound with iron (8 planks and 2 iron). A
   reinforced gate is the same in iron throughout (10 iron), and the hardest thing in a wall to
@@ -126,9 +148,19 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
 - **Gather area (`J`):** drag over the land, then choose what is gathered there (logs, flax,
   gravel, ore, brimglass, in any mix) and the most hands it may have. Nothing is gathered
   outside one.
-- **Work panel:** lists every place of work, each with the most hands it may have: Build &
+- **Work (`K`):** lists every place of work, each with the most hands it may have: Build &
   carry, Workshops, and every gather area, dig, mine, fill and levelling. The game shares the
-  hands out over all of it as evenly as it can. The four trades of soldier are set here too.
+  hands out over all of it as evenly as it can.
+- **Defence (`O`):** sets how many of the crew are halberdiers, knights, arbalists and archers.
+  In a narrow window Stores, Work and Defence show one at a time: opening one closes the others.
+- **Signs:** work that stands still says why, where it stands. A hand who cannot get on shows a
+  small sign over their head, and so does the plan, the area or the workshop itself: what it is
+  waiting for (stone, planks, ore...), no room in the stores, or no way there. One sign stands
+  for a stretch of plans that lack the same thing, on the plan nearest their middle.
+- A plan nobody can reach is tried again after seven seconds. If it stands on its own and
+  nothing has changed, the wait doubles each time, up to 56 seconds, so nobody keeps fetching a
+  stone for it; anything built, dug or taken down ends the wait. Where building is going on
+  close by (a bridge laid span by span) the wait stays short.
 - **Point at a thing:** click a tree's trunk, a boulder, an outcrop, flax, a block, something
   fallen or the ground, and a ring offers what can be done with it: fell it and bring the logs
   in, break it up, pick the block up, fetch this first, dig here, level from here.
@@ -156,6 +188,10 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
 - **Other:** `X` take down, `B` ring the bell (all hands drop their errands and come to the beacon at once;
   soldiers hold their posts; ring again for the all-clear), `Space` pause, `+` / `-` speed,
   `M` sound, `F3` frame rate.
+- **Save and load:** `Esc` opens the menu. **Save to file** downloads the hold as a `.tidehold`
+  file; **Load from file** there, or **Load** on the title screen, opens one. A save holds the
+  whole game as it stands, and a loaded game plays on exactly as the saved one would have.
+  Solo games only: a shared hold is not saved.
 - **In a shared hold:** `Enter` writes to the others, `V` points at what is under your cursor.
 
 The full list is under "How to play" in the game.
@@ -186,7 +222,7 @@ at the benches what you have ordered there.
 A felled tree comes down as three logs, each two cells long, and one hand goes to a tree. A log
 is round: it rolls a few cells down a slope and then lies still. A trunk brings down the tree
 it falls into and knocks over whoever stands in its way. Each log is a load of its own. A
-felled tree's place bears a sapling only after five days or so; cut flax is up again the same
+felled tree's place bears a sapling only after five to seven days; cut flax is up again the same
 day, and can be built over.
 
 Stores: there is no camp. Only what lies on a stockpile can be built with, and a builder
@@ -219,7 +255,7 @@ What matters most:
   panel: only there do you see how the souls come on, and only there do you call them, out to
   work or back from the dead. The rock feeds thirty hands. The hold is lost when the beacon
   falls.
-- Soldiers come in four trades, set in the Work panel. Each needs its arms from a bench, takes
+- Soldiers come in four trades, set in Defence (`O`). Each needs its arms from a bench, takes
   them from a weapon rack and changes into the clothes of the trade; with no arms to be had
   they build and carry.
 
@@ -229,8 +265,10 @@ What matters most:
   | Knight | Sword, shield and full helm | Stands in plate that turns a third of every blow, though not of a fall |
   | Arbalist | Crossbow | Shoots seldom and hard, from furthest off |
   | Archer | Bow and quiver | Shoots often |
-- At night the unarmed go inside the tower, out of reach of what comes ashore, and by day the
-  beacon mends itself once nothing that came out of the sea is left.
+- A day is eight minutes of light and two of night. At night the unarmed go inside the tower,
+  out of reach of what comes ashore. By day, once nothing that came out of the sea is left, the
+  beacon mends itself and so do the crew's wounds: whoever was hurt in the night is whole again
+  by the afternoon.
 - The crew walks up stairs. Without them it has to jump, one level at a time, which costs time
   (more with a load). Nobody jumps two levels at once. A pit too deep to walk out of gets a
   ladder with the dig, but a ladder is slow: run stairs into deep quarries and up to wall tops.
@@ -244,19 +282,28 @@ What matters most:
   into the back of whoever stops in front of them. Round someone standing in the way they go by
   the next cell over, and an idle hand steps aside when asked. Where there is no other way (a
   wall top, a stair, a bridge or a mine one cell wide) the one who has to get by waits a moment
-  and then runs into the other, and both go down and tumble wherever they were heading: off the
-  wall, if it is that close. A fall of two cells or more hurts, crew and raiders alike (nine for
-  every cell past the first one and a half, of the 42 a hand can take). Wide walkways and a
-  second stair cost less than a builder.
-- Raiders cannot climb masonry, so they break it. They can use stairs: keep yours inside. The
-  first night is quiet, and the raids grow slowly.
+  and then runs into the other, and both go down and tumble wherever they were heading. Not at
+  an edge, though: on the rim of a pit, a ledge or a wall top with no parapet, and a step from
+  one, nobody runs anybody down. The two pull up, wait longer, and squeeze past with care. A
+  fall of two cells or more hurts, crew and raiders alike (nine for every cell past the first
+  one and a half, of the 42 a hand can take). Wide walkways and a second stair still save time.
+- A mine's roof has to be held up. Rock left standing within two cells holds it, and so does a
+  post set under it. A roof with nothing to hang on creaks for twenty seconds and then comes
+  down, on whoever stands under it (30 of the 42 a hand can take), and the ground above sinks
+  into the hole. Leave pillars in a wide room, or prop it while it creaks.
+- Raiders do not climb. They jump one cube up and use stairs: keep yours inside. What stands
+  higher they break, and what lies deeper they fill: at a moat or a pit in their way they fetch
+  cubes of ground and set them in until they can cross. One with a cube carries it as a pale
+  clod of earth over its back. The first night is quiet, and the
+  raids grow slowly: a raider is about one and a half times as tough on the twenty-first night
+  as on the first.
 
   | Raider | What it does |
   | --- | --- |
-  | Scuttler | Quick, weak and many: three on the second night, three more every night after. Goes for the crew and gnaws at walls |
-  | Breaker | From the fourth night, one more each night. Slow and tough, with a club that takes stone apart |
-  | Lobber | From the fifth night, one more each night. Stays back and throws tar over the wall |
-  | Maw | On the seventh night and after. Vast and slow; no ward slows it and no fall hurts it |
+  | Scuttler | Quick, weak and many: two on the second night and two more every night up to the seventh, then one more a night. Goes for the crew and gnaws at walls |
+  | Breaker | One on the fourth night, two from the sixth, and one more every fourth night after the seventh. Slow and tough, with a club that takes stone apart |
+  | Lobber | One on the fifth night, two from the seventh, and one more every fourth night after. Stays back and throws tar over the wall |
+  | Maw | On the medal nights only: one on the seventh, two on the fourteenth, three on the twenty-first. Vast and slow; no ward slows it and no fall hurts it |
   | Warden | Two scuttlers and a breaker guard each drowned light, day and night, within its gloom; more come out to break a kindling ward |
 
 - A wall alone only buys time. Leave a door or a gate for your own crew and add machines before
@@ -429,14 +476,14 @@ files to download or export.
 | --- | --- |
 | `kit.ts` | The modelling tools: bevelled boxes, lathes, tubes, cut stone, vertex colour, and shade baked into the corners of a model by casting rays against it |
 | `palette.ts` | The one palette every model draws from |
-| `build.ts` | Stone, the long stone two cells long, timber, rounded stone, pillars, stairs, the flight two cells wide, corner stairs, the plank door, the double gate of timber bound with iron and the one all of iron (each a frame and leaves that swing), the pit ladder, bridge decks with their rails, the ropes and cleats they hang from, the bracket a lamp hangs on, whole and damaged, rubble |
-| `masonry.ts` | The mason's kit of shaped stone, each piece built up from a few cut blocks: bay stones and round ends, loop stones, niches, parapets, copings, cap stones, corbels, ledges and bollards, whole and damaged |
+| `build.ts` | Stone, the long stone two cells long, timber, rounded stone, pillars, stairs, the stair stone (a flight and a block in one), walled stairs, wooden stairs, corner stairs, the plank door, the double gate of timber bound with iron and the one all of iron (each a frame and leaves that swing), the pit ladder, bridge decks with their rails, the ropes and cleats they hang from, the bracket a lamp hangs on, whole and damaged, rubble |
+| `masonry.ts` | The mason's kit of shaped stone, each piece built up from a few cut blocks: bay stones and round ends, loop stones, niches, parapets, merlons, copings, cap stones, corbels, crown pillars and piers, channel stones, ledges and bollards; and the carpenter's kit: posts, braced posts, beams, framed walls, windows, palisades, fences and shingled roofs with their corners, ridges and peaks; whole and damaged |
 | `pieces.ts` | One whole piece of anything that can be built, as a thing to look at: `src/ui/thumbs.ts` draws the build bar's pictures from these, and the gallery shows them |
 | `machines.ts` | The two-by-two stockpile, the weapon rack, sawhorse, loom, the furnace with what lies in its hopper and the bars on its plate, the four benches (lamp, armourer's, bowyer's and fitter's), ballista, catapult, powder keg, spikes, brazier, the five lamps, the cairn light (cold, lit and drowned) and the beacon |
 | `goods.ts` | What lies in a store: each material as it stands in a two-by-two stockpile at every level of fullness (logs, blocks of stone, planks, bars of iron, metal parts, a crate of gravel and so on), the kerb that shows what a stockpile is kept for, and the loose heaps left on the ground |
 | `folk.ts` | The crew, two cells tall: a body for each kind of work and for each of the four soldiers (the halberdier's coat and open helm, the knight's plate and full helm, the archer's hood, the arbalist's jack), limbs, tools, halberd, sword and shield, crossbow, bow, a load for each material, and what idle hands pass the time with: the stool, the pipe, the mouth organ and the whittled horse |
 | `arms.ts` | Weapons and lamps as things that are kept: halberds, swords with their shields, crossbows and bows on a rack, lamps standing dark on a stockpile, and each of them lying loose where it fell |
-| `tideborn.ts` | The four raiders |
+| `tideborn.ts` | The four raiders, and the clod of earth one carries to fill a moat |
 | `nature.ts` | Pines and rowans three logs tall, the round logs they fall into, flax, boulders, ore outcrops, brimglass vents, the rock that comes loose when its ground is dug away, lumps on bared lodes, turf, arrows, tar, thrown stone, the small spirit of light that is a soul by the lamp, the pennon that marks what you pointed at, and the pegs at the corners of a gather area |
 
 A model is one merged mesh with a colour and a surface value (roughness, metal, glow) on every
@@ -453,7 +500,7 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 
 | Folder | What is in it |
 | --- | --- |
-| `src/sim` | The game itself: islands, mountains and what they are made of, mines, blocks and support, rope bridges, stores, places of work and the sharing out of hands, light, souls, crew, workshops, raiders, physics. No browser code, so it runs headless. |
+| `src/sim` | The game itself: islands, mountains and what they are made of, mines, blocks and support, rope bridges, stores, places of work and the sharing out of hands, light, souls, crew, workshops, raiders, physics, and saving and loading (`save.ts`). No browser code, so it runs headless. |
 | `src/art` | Every model, built in code (see Art above) |
 | `src/render` | three.js scene, sky and water, terrain mesher, instanced blocks, units, particles, post-processing |
 | `src/ui` | HUD, menus, mouse and keyboard, minimap |
@@ -461,7 +508,7 @@ of day, and `gallery.cam(yaw, pitch, distance)` in the console moves the camera.
 | `src/net` | Shared play on the player's side: sends orders, runs the turns the relay hands out, catches up after a late join |
 | `server` | The relay for shared play (`relay.mjs`) and its WebSocket server (`ws.mjs`), on Node's own modules; `vite.config.ts` attaches it to the dev and preview servers, and `serve.mjs` serves it together with the built game for a deployment |
 | `deploy` | What a host needs, as a small stand-in site that CI runs: the Caddy block that serves the game from a folder of a site (`Caddyfile`), the container with its limits and its closed network (`compose.yml`), and the note that goes on the `deploy` branch |
-| `scripts` | `simtest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs`, `sitecheck.mjs`, and `hosttest.mjs` with the stand-in forge it uses |
+| `scripts` | `simtest.ts`, `savetest.ts`, `balance.ts`, `nettest.ts`, `relaytest.mjs`, `sitecheck.mjs`, and `hosttest.mjs` with the stand-in forge it uses |
 
 The simulation runs at a fixed 60 ticks a second and tells the rest of the game what happened
 through a list of events; game speed runs more ticks per frame. Everything a player can order

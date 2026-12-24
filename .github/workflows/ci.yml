@@ -46,6 +46,9 @@ jobs:
       - name: The game
         run: npm run simtest -- 7
 
+      - name: Saving and loading
+        run: npm run savetest -- 7
+
       - name: The relay
         run: npm run relaytest
 

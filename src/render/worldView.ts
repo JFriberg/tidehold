@@ -1,12 +1,12 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, BEACON, DIR4X, DIR4Z, F_STRUCT, FURNACE, LADDER, LOAD, MAP, TURNS_FLAT, extent, isBench, isGate, isShaped, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
+import { BT, BLOCKS, BEACON, DIR4X, DIR4Z, F_STRUCT, FURNACE, LADDER, LOAD, MAP, TURNS_FLAT, extent, isBench, isGate, isShaped, isStairs, isTimber, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
 import { PK_ARROW, PK_BOLT, PK_QUARREL, PK_SPARK } from '../sim/game';
 import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG, DK_ROCK } from '../sim/physics';
 import { hash2 } from '../sim/rng';
 import { isLamp } from '../sim/world';
 import type { Block, Cairn, Ev } from '../sim/world';
-import { DOOR_HINGE, GATE_HINGE, cornerBlock, doorFrame, doorLeaf, gateFrame, gateLeaf, ladder, longStone, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, lampBracket, ropeCleat, ropeLine, RAIL_TOP, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { DOOR_HINGE, GATE_HINGE, cornerBlock, doorFrame, doorLeaf, gateFrame, gateLeaf, ladder, longStone, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, planStairStone, sideStairs, stairStone, woodStairs, lampBracket, ropeCleat, ropeLine, RAIL_TOP, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
 import { masonryBlock, planMasonry } from '../art/masonry';
 import { planShape, setWhole } from '../art/pieces';
 import { isMat, keptGoods, keptLevel, lyingGoods, lyingLevel, rackFlag } from '../art/arms';
@@ -249,8 +249,9 @@ const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
 /** What a fallen rock is tinted by, on its own pale stone: grey for a boulder, rust for ore, yellow for brimglass (indexed like CHUNK_TINT). */
 const ROCK_TINT: Record<number, THREE.Color> = { 0: new THREE.Color(0.86, 0.86, 0.85), 2: new THREE.Color(0.95, 0.62, 0.5), 5: new THREE.Color(1.0, 0.86, 0.38) };
 /** What a loose block is drawn as once it has come down: built of stone, or of timber. */
-const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.LongStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.StairStone, BT.SideStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
 for (let t = BT.Loop; t <= BT.Bollard; t++) STONE_BUILT.add(t);
+for (let t = BT.ParapetV; t <= BT.ChannelEnd; t++) STONE_BUILT.add(t);
 /** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
 const KERB: Record<ResKind, number> = {
   logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, parts: 0x7a6fa8, gravel: 0x8d857a,
@@ -284,7 +285,7 @@ const midOf = (b: Block): [number, number] => {
 const hopperLevel = (n: number | undefined): number => (!n || n <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil(n / LOAD))));
 
 export const turnOf = (type: BT, dir: number, seed: number): number =>
-  type === BT.LongStairs ? -(dir & 3) * QUARTER
+  type === BT.StairStone || type === BT.SideStairs || type === BT.WoodStairs ? -(dir & 3) * QUARTER
     : isGate(type) || type === BT.Long ? (dir & 1 ? QUARTER : 0)
       : TURNS_FLAT.includes(type) ? (dir & 1 ? QUARTER : 0) + (dir & 2 ? Math.PI : 0)
         : TURNED.has(type) ? seed * Math.PI * 2 : type === BT.Depot ? pileTurn(seed) : 0;
@@ -381,7 +382,12 @@ export interface GhostCell {
 }
 
 /** The shaped stones, in the order of their numbers. */
-const SHAPED: readonly BT[] = Array.from({ length: BT.Bollard - BT.Loop + 1 }, (_, i) => (BT.Loop + i) as BT);
+const SHAPED: readonly BT[] = [
+  ...Array.from({ length: BT.Bollard - BT.Loop + 1 }, (_, i) => (BT.Loop + i) as BT),
+  ...Array.from({ length: BT.RoofCap - BT.ParapetV + 1 }, (_, i) => (BT.ParapetV + i) as BT),
+];
+/** A whole piece that comes in two hands is kept as two shapes: which one this is. */
+const handOf = (type: BT, dir: number): number => (type === BT.SideStairs && dir & 4 ? 1 : 0);
 /**
  * How a shaped stone is turned and where its middle is. The models face +z; `dir` names the side
  * the face is turned to. The long bay stone lies over two cells: `dir` & 1 says along which axis,
@@ -447,14 +453,16 @@ export class WorldView {
   private readonly gateLeaves: Pool[][];
   private readonly bpLong: Pool;
   /** Pieces that are set down whole, as blueprints and under the cursor: one shape each, made when first wanted. */
-  private readonly bpWhole = new Map<BT, Whole>();
-  private readonly ghostWhole = new Map<BT, Whole>();
+  private readonly bpWhole = new Map<number, Whole>();
+  private readonly ghostWhole = new Map<number, Whole>();
   private readonly maskMat = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
   private readonly bpWholeMat: THREE.Material;
   private readonly ghostWholeMat: THREE.Material;
   private readonly stairs: Pool[];
   /** The long flights, two cells wide: whole, broken. */
-  private readonly longStairs: Pool[];
+  private readonly stairStones: Pool[];
+  private readonly sideStairs: Pool[];
+  private readonly woodStairs: Pool[];
   /** Rounded stone: whole, broken. */
   private readonly corners: Pool[];
   /** Pillar pieces: alone, foot, middle, head; then the same four cracked. */
@@ -593,7 +601,9 @@ export class WorldView {
     this.stone = [stoneBlock(0), stoneBlock(1), stoneBlock(2), stoneBroken(1), stoneBroken(2)].map((geo, i) => new Pool(geo, art, i < 3 ? 512 : 64, g));
     this.timber = [timberBlock(0), timberBlock(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
     this.stairs = [stairsBlock(0), stairsBlock(1)].map((geo, i) => new Pool(geo, art, i ? 16 : 64, g));
-    this.longStairs = [stairsBlock(0, 2), stairsBlock(1, 2)].map((geo) => new Pool(geo, art, 16, g));
+    this.stairStones = [stairStone(0), stairStone(1)].map((geo) => new Pool(geo, art, 16, g));
+    this.sideStairs = [sideStairs(1, 0), sideStairs(-1, 0), sideStairs(1, 1), sideStairs(-1, 1)].map((geo) => new Pool(geo, art, 8, g));
+    this.woodStairs = [woodStairs(0), woodStairs(1)].map((geo) => new Pool(geo, art, 16, g));
     this.corners = [cornerBlock(0), cornerBlock(1)].map((geo) => new Pool(geo, art, 32, g));
     this.pillars = [0, 1, 2, 3, 0, 1, 2, 3].map((piece, i) => new Pool(pillarBlock(piece, i < 4 ? 0 : 1), art, i < 4 ? 32 : 8, g));
     this.winders = [winderBlock(1, 0), winderBlock(-1, 0), winderBlock(1, 1), winderBlock(-1, 1)].map((geo) => new Pool(geo, art, 16, g));
@@ -698,6 +708,8 @@ export class WorldView {
     // The model was made two cells square: it stands twice that, a house for a crew two cells tall.
     this.beacon.position.set(b.x + BEACON.half, b.y, b.z + BEACON.half);
     this.beacon.scale.setScalar(BEACON.size / 2);
+    // (Until the keeper has chosen its place it stands nowhere.)
+    this.beacon.visible = game.world.founded;
     g.add(this.beacon);
     this.lamp = this.beacon.getObjectByName('lamp') as THREE.Mesh;
     this.beams = this.beacon.getObjectByName('beams') as THREE.Mesh;
@@ -1070,7 +1082,7 @@ export class WorldView {
   private addDevice(id: number): void {
     const b = this.game.world.blocks[id];
     // Stairs are many and alike: they are drawn with the blocks, not one object each.
-    if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.LongStairs || b.type === BT.Winder) return;
+    if (!b || this.devices.has(id) || isStairs(b.type)) return;
     const o = deviceObject(b.type);
     // A stockpile stands on two cells by two: its model's origin is the middle of them.
     const [mx, mz] = midOf(b);
@@ -1079,6 +1091,41 @@ export class WorldView {
     this.group.add(o);
     this.devices.set(id, o);
   }
+
+  /**
+   * The beacon as it would stand with the corner of its foot at (x, z) on ground of the height `y`:
+   * a pale shape of it, warm where it may stand and red where it may not. Null takes it away.
+   */
+  setSite(site: { x: number; z: number; y: number; ok: boolean } | null): void {
+    if (!site) {
+      if (this.siteGhost) this.siteGhost.visible = false;
+      return;
+    }
+    if (!this.siteGhost) {
+      this.siteGhost = beaconObject();
+      this.siteGhost.scale.setScalar(BEACON.size / 2);
+      this.siteGhost.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        // The beams and the glow of the lamp are for a beacon that burns.
+        if (o.name === 'beams') {
+          o.visible = false;
+          return;
+        }
+        mesh.material = this.siteMat;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.renderOrder = 9;
+      });
+      this.group.add(this.siteGhost);
+    }
+    this.siteGhost.visible = true;
+    this.siteGhost.position.set(site.x + BEACON.half, site.y, site.z + BEACON.half);
+    this.siteMat.color.setHex(site.ok ? 0xffd9a0 : 0xff5a4a);
+    this.siteMat.opacity = site.ok ? 0.62 : 0.4;
+  }
+  private siteGhost: THREE.Group | null = null;
+  private readonly siteMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.62, depthWrite: false });
 
   onEvent(ev: Ev): void {
     switch (ev.t) {
@@ -1106,6 +1153,16 @@ export class WorldView {
       case 'gather':
         this.nodesDirty = true;
         break;
+      case 'founded': {
+        // The keeper has set the beacon down: there it stands, and the grass makes way for its foot.
+        const b = this.game.world.beacon;
+        this.beacon.position.set(b.x + BEACON.half, b.y, b.z + BEACON.half);
+        this.beaconLight.position.set(b.x + BEACON.half, b.y + BEACON.lamp, b.z + BEACON.half);
+        this.beacon.visible = true;
+        this.turfVersion = -1;
+        this.setSite(null);
+        break;
+      }
       case 'digMark':
       case 'boreMark':
       case 'terrain':
@@ -1165,7 +1222,7 @@ export class WorldView {
         // The thing itself, as it will stand.
         const [ex, , ez] = extent(cell.whole, cell.turn ?? 0);
         m.compose(this.p.set(cell.x + ex / 2, cell.y, cell.z + ez / 2), this.q.setFromAxisAngle(Y_AXIS, turnOf(cell.whole, cell.turn ?? 0, 0)), this.s.set(1, 1, 1));
-        this.wholeOf(this.ghostWhole, cell.whole, this.ghostWholeMat, 7).push(m, c);
+        this.wholeOf(this.ghostWhole, cell.whole, this.ghostWholeMat, 7, handOf(cell.whole, cell.turn ?? 0)).push(m, c);
         continue;
       }
       if (cell.shaped !== undefined) {
@@ -1197,12 +1254,13 @@ export class WorldView {
   }
 
   /** The see-through shape of a piece that is set down whole, in one of the two sets (blueprints, cursor): made when first wanted. */
-  private wholeOf(set: Map<BT, Whole>, type: BT, mat: THREE.Material, order: number): Whole {
-    let whole = set.get(type);
+  private wholeOf(set: Map<number, Whole>, type: BT, mat: THREE.Material, order: number, hand = 0): Whole {
+    const key = type + hand * 1000;
+    let whole = set.get(key);
     if (!whole) {
-      whole = new Whole(planShape(type), this.maskMat, mat, order, this.group);
+      whole = new Whole(planShape(type, hand), this.maskMat, mat, order, this.group);
       whole.begin();
-      set.set(type, whole);
+      set.set(key, whole);
     }
     return whole;
   }
@@ -1214,7 +1272,7 @@ export class WorldView {
     const q = this.q;
     const p = this.p;
     const s = this.s;
-    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.longStairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, ...this.gateFrames, this.brackets];
+    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.stairStones, ...this.sideStairs, ...this.woodStairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, ...this.gateFrames, this.brackets];
     for (const pair of this.masonry.values()) pools.push(...pair);
     for (const pool of pools) pool.begin();
     this.gates.length = 0;
@@ -1237,6 +1295,11 @@ export class WorldView {
         const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
         m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s);
         this.masonry.get(b.type)![health > 0.5 ? 0 : 1].push(m, c);
+      } else if (b.type === BT.StairStone) {
+        // A flight and a block over two cells: the model is centred on the middle of them, and climbs towards +x.
+        const [ex, , ez] = extent(b.type, b.dir);
+        m.compose(p.set(b.x + ex / 2, b.y + 0.5, b.z + ez / 2), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s);
+        this.stairStones[health > 0.5 ? 0 : 1].push(m, c);
       } else if (b.type === BT.Corner) {
         // The round side is modelled towards +x +z; `dir` says which corner it is turned to.
         m.compose(p, q.setFromAxisAngle(Y_AXIS, -b.dir * QUARTER), s);
@@ -1299,21 +1362,16 @@ export class WorldView {
     // Flights of stairs: a device as far as the rules go, drawn like a block. The model climbs towards +x.
     for (const id of w.devices) {
       const b = w.blocks[id]!;
-      if (b.type !== BT.Stairs && b.type !== BT.LongStairs && b.type !== BT.Winder) continue;
+      if (!isStairs(b.type)) continue;
       const health = Math.max(0, b.hp / b.maxHp);
       const tone = (0.94 + b.seed * 0.12) * (0.8 + 0.2 * health);
       c.setRGB(tone, tone, tone);
       if (b.demolish) c.setRGB(c.r * 0.6 + 0.5, c.g * 0.45, c.b * 0.4);
-      if (b.type === BT.LongStairs) {
-        // One flight over two cells: the model is centred on the middle of them.
-        const [ex, , ez] = extent(b.type, b.dir);
-        m.compose(p.set(b.x + ex / 2, b.y + 0.5, b.z + ez / 2), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s.set(1, 1, 1));
-        this.longStairs[health > 0.5 ? 0 : 1].push(m, c);
-        continue;
-      }
-      // Both models are entered at the -x edge; a corner stair's `dir` also says which hand it turns to.
+      // Every model is entered at the -x edge; a corner stair's `dir` also says which hand it turns to, a walled one's which side its wall is on.
       m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s.set(1, 1, 1));
       if (b.type === BT.Stairs) this.stairs[health > 0.5 ? 0 : 1].push(m, c);
+      else if (b.type === BT.WoodStairs) this.woodStairs[health > 0.5 ? 0 : 1].push(m, c);
+      else if (b.type === BT.SideStairs) this.sideStairs[(b.dir & 4 ? 1 : 0) + (health > 0.5 ? 0 : 2)].push(m, c);
       else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
@@ -1333,7 +1391,7 @@ export class WorldView {
         // Where a lamp is to be carried to: the colour of its light, not of something to be built.
         else if (b.from) c.setRGB(1.0, 0.88, 0.52);
         else c.copy(STONE_BUILT.has(b.type) || b.type === BT.IronGate ? PAL.stone : PAL.wood).lerp(PLAN_BLUE, 0.5);
-        this.wholeOf(this.bpWhole, b.type, this.bpWholeMat, 6).push(m, c);
+        this.wholeOf(this.bpWhole, b.type, this.bpWholeMat, 6, handOf(b.type, b.dir)).push(m, c);
         continue;
       }
       if (b.type === BT.Stairs || b.type === BT.Winder || b.type === BT.Corner || b.type === BT.Pillar) {
@@ -1349,7 +1407,7 @@ export class WorldView {
         const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
         m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s.set(0.95, 0.95, 0.95));
         if (bad) c.setRGB(1.0, 0.42, 0.34);
-        else c.copy(PAL.stone).lerp(PLAN_BLUE, 0.5);
+        else c.copy(isTimber(b.type) ? PAL.wood : PAL.stone).lerp(PLAN_BLUE, 0.5);
         this.bpMasonry.get(b.type)!.push(m, c);
         continue;
       }
@@ -1988,7 +2046,7 @@ export class WorldView {
     const bc = w.beacon;
     const health = bc.hp / bc.maxHp;
     const flick = 0.92 + 0.08 * Math.sin(time * 7.3) * Math.sin(time * 3.1);
-    this.beaconLight.intensity = (5 + 30 * dark) * (0.25 + 0.75 * health) * flick;
+    this.beaconLight.intensity = w.founded ? (5 + 30 * dark) * (0.25 + 0.75 * health) * flick : 0;
     (this.lamp.material as THREE.MeshStandardMaterial).emissiveIntensity = (1.0 + 1.1 * dark) * (0.2 + 0.8 * health) * flick;
     this.beams.rotation.y = time * 0.45;
     (this.beams.material as THREE.MeshBasicMaterial).opacity = 0.1 * dark * (0.15 + 0.85 * health);

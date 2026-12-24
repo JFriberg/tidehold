@@ -116,6 +116,8 @@ export class Terrain {
    * column's top (y < h) and is air all the same. A column's top cell is never one: when digging or a
    * blast takes the roof off, the hollow below simply becomes part of the open air.
    */
+  /** The island (its id) the beacon stands on. */
+  home = 1;
   readonly cave = new Uint8Array(GRID_N);
   /** How many dug-out cells each column has (most have none). */
   readonly caveN = new Uint8Array(MAP * MAP);
@@ -235,6 +237,39 @@ export class Terrain {
     this.caveN[colOf(x, z)]++;
     this.markDirty(x, z);
     return removed;
+  }
+
+  /**
+   * The roof over a mined-out cell comes down: everything above the hollow drops into it, and the
+   * ground on top sinks by as much. (x, yT, z) is the hollow's top cell. Returns how many cells high
+   * the hollow was (0: there is no roofed hollow there).
+   */
+  caveIn(x: number, yT: number, z: number): number {
+    const c = colOf(x, z);
+    const H = this.h[c];
+    if (yT < 1 || yT >= H - 1 || !this.cave[idx(x, yT, z)] || this.cave[idx(x, yT + 1, z)]) return 0;
+    let yb = yT;
+    while (yb > 0 && this.cave[idx(x, yb - 1, z)]) yb--;
+    const n = yT - yb + 1;
+    // What everything above was made of, before it moves.
+    const mat: number[] = [];
+    for (let y = yT + 1; y < H; y++) mat.push(this.cave[idx(x, y, z)] ? -1 : this.materialAt(x, z, y));
+    let left = 0;
+    for (let y = yb; y < H; y++) {
+      const i = idx(x, y, z);
+      const m = y - yb < mat.length ? mat[y - yb] : -2;
+      this.cave[i] = m === -1 ? 1 : 0;
+      this.vein[i] = m >= 0 ? m : 0;
+      if (m === -1) left++;
+    }
+    for (let y = 0; y < yb; y++) if (this.cave[idx(x, y, z)]) left++;
+    this.caveN[c] = left;
+    this.h[c] = H - n;
+    this.cut[c] = 1;
+    this.refreshSurface(x, z);
+    this.markDirty(x, z);
+    this.markAround(x, z);
+    return n;
   }
 
   /** Raise a column by one with earth. */
@@ -509,18 +544,18 @@ export class Terrain {
     };
     for (const isle of this.isles) {
       if (isle.id === 1) {
-        // Plenty, and near: finding it is not meant to be the hard part.
-        place('ore', 22, isle, [16, 24], [16, 78], 1.1, 6);
-        place('brim', 30, isle, [16, 24], [16, 78], 1.1, 11);
-        cluster(isle, 14, 9, 80);
+        // Enough, and near: finding it is not meant to be the hard part. (Half of what there was: it piled up.)
+        place('ore', 11, isle, [16, 24], [16, 78], 1.1, 3);
+        place('brim', 15, isle, [16, 24], [16, 78], 1.1, 6);
+        cluster(isle, 7, 9, 80);
       } else if (isle.ring === 2) {
-        place('ore', 8, isle, [0, 999], [0, 999], 1.3, 3);
-        place('brim', 10, isle, [0, 999], [0, 999], 1.3, 4);
-        cluster(isle, 5, 0, isle.r);
+        place('ore', 4, isle, [0, 999], [0, 999], 1.3, 2);
+        place('brim', 5, isle, [0, 999], [0, 999], 1.3, 2);
+        cluster(isle, 3, 0, isle.r);
       } else {
         // An islet is little more than a rock: what it holds is rich.
-        place('ore', 2, isle, [0, 999], [0, 999], 1.4, 1);
-        place('brim', 3, isle, [0, 999], [0, 999], 1.4, 1);
+        place('ore', 1, isle, [0, 999], [0, 999], 1.4, 1);
+        place('brim', 2, isle, [0, 999], [0, 999], 1.4, 1);
         cluster(isle, 1, 0, isle.r);
       }
     }
@@ -530,7 +565,7 @@ export class Terrain {
     // body lies right behind it.
     for (const rg of this.ridges) {
       const len = Math.sqrt(rg.len2);
-      const want = Math.round((len * rg.w) / 11);
+      const want = Math.round((len * rg.w) / 22);
       const nx = -rg.dz / len, nz = rg.dx / len;
       let made = 0;
       for (let tries = 0; made < want && tries < 9000; tries++) {
@@ -1526,8 +1561,24 @@ export class Terrain {
 
     this.seedLodes(rng);
 
-    // Landing places: the raiders come ashore on the home island only, and only where the beacon is
-    // within a night's walk of the water - the heads of the bays. The far shores see none.
+    this.setHome(sx, sz);
+
+    this.bakeLean();
+    // A mountain is rock, and rock stands in crags: its benches are flat and its edges hard from the start.
+    for (let c = 0; c < MAP * MAP; c++) if (this.massif[c] && h[c] >= SEA) this.cut[c] = 1;
+    for (let i = 0; i < CHUNKS * CHUNKS; i++) this.dirtyChunks.add(i);
+  }
+
+  /**
+   * Say where the beacon stands (the middle of its foot): the island under it is home, and the raiders
+   * come ashore on that island only, and only where the beacon is within a night's walk of the water -
+   * the heads of the bays. The far shores see none.
+   */
+  setHome(sx: number, sz: number): void {
+    const h = this.h;
+    const home = this.reach[colOf(sx, sz)] || 1;
+    this.home = home;
+    this.shore.length = 0;
     const walk = new Float32Array(MAP * MAP).fill(-1);
     {
       // (Settled in rounds, nearest first: every step costs 1, or 1.414 aslant.)
@@ -1546,9 +1597,9 @@ export class Terrain {
           for (const [dx, dz] of NEIGH8) {
             if (!this.inBounds(x + dx, z + dz)) continue;
             const n = colOf(x + dx, z + dz);
-            if (this.reach[n] !== 1 || Math.abs(h[n] - h[c]) > 1) continue;
+            if (this.reach[n] !== home || Math.abs(h[n] - h[c]) > 1) continue;
             // (No cutting a corner past a cliff or the water.)
-            if (dx && dz && (this.reach[colOf(x + dx, z)] !== 1 || this.reach[colOf(x, z + dz)] !== 1)) continue;
+            if (dx && dz && (this.reach[colOf(x + dx, z)] !== home || this.reach[colOf(x, z + dz)] !== home)) continue;
             const nd = d + (dx && dz ? 1.414 : 1);
             if (walk[n] >= 0 && walk[n] <= nd) continue;
             walk[n] = nd;
@@ -1566,18 +1617,13 @@ export class Terrain {
         let far = -1;
         for (const [dx, dz] of NEIGH4) {
           const c2 = colOf(x + dx, z + dz);
-          if (h[c2] === SEA && this.reach[c2] === 1 && walk[c2] >= 0 && (far < 0 || walk[c2] < far)) far = walk[c2];
+          if (h[c2] === SEA && this.reach[c2] === home && walk[c2] >= 0 && (far < 0 || walk[c2] < far)) far = walk[c2];
         }
         if (far >= 0) landings.push({ c, far });
       }
     }
     landings.sort((p, q) => p.far - q.far || p.c - q.c);
     for (let i = 0; i < landings.length; i++) if (landings[i].far <= LANDING_WALK || i < 60) this.shore.push(landings[i].c);
-
-    this.bakeLean();
-    // A mountain is rock, and rock stands in crags: its benches are flat and its edges hard from the start.
-    for (let c = 0; c < MAP * MAP; c++) if (this.massif[c] && h[c] >= SEA) this.cut[c] = 1;
-    for (let i = 0; i < CHUNKS * CHUNKS; i++) this.dirtyChunks.add(i);
   }
 }
 

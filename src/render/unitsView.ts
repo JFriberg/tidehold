@@ -5,7 +5,7 @@ import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, SEG_LADDER, groundLi
 import { artMaterial } from '../art/kit';
 import { deviceObject } from '../art/machines';
 import { LOAD, RIG, SEAT, TOOL, crewArm, crewBody, crewLeg, mouthOrgan, pipe, shield, stool, whittledHorse, whittlingKnife } from '../art/folk';
-import { TIDE_RIG, breakerArm, breakerBody, breakerClub, lobberBody, mawBody, mawJaw, scuttlerBody, stiltLeg, stumpLeg } from '../art/tideborn';
+import { TIDE_RIG, breakerArm, breakerBody, breakerClub, earthCube, lobberBody, mawBody, mawJaw, scuttlerBody, stiltLeg, stumpLeg } from '../art/tideborn';
 import { Pool } from './worldView';
 
 /** What the view remembers about a unit between frames, to move it smoothly. */
@@ -86,6 +86,8 @@ export class UnitsView {
   private readonly lobber: Pool;
   private readonly maw: Pool;
   private readonly jaw: Pool;
+  /** The cube of earth a raider carries to fill a moat. */
+  private readonly cube: Pool;
   private readonly ring: Pool;
   private readonly ringFoe: Pool;
   private last = 0;
@@ -120,6 +122,7 @@ export class UnitsView {
     this.lobber = pool(lobberBody(), 16);
     this.maw = pool(mawBody(), 4);
     this.jaw = pool(mawJaw(), 4);
+    this.cube = pool(earthCube(), 4);
     this.ring = new Pool(ringGeo, ringMat, 32, this.group, false);
     this.ringFoe = new Pool(ringGeo, ringMatFoe, 8, this.group, false);
     this.ring.mesh.renderOrder = 9;
@@ -307,6 +310,12 @@ export class UnitsView {
           this.put(this.stump, local(L, -r.hipX, r.hipY, 0, u.rag ? -0.4 : -sw, 0, 0, r.leg));
           break;
         }
+      }
+      // A raider filling its way through carries a clod of earth, held high over its back where it is seen from above.
+      if (u.cube && u.team === 1 && !u.rag) {
+        const top = UNITS[u.kind].height;
+        const low = u.kind === 'scuttler';
+        this.put(this.cube, local(L, 0, top * (low ? 0.86 : 1.02) + 0.04 * Math.sin(time * 5 + u.seed * 9), UNITS[u.kind].radius * 0.35, 0.1, u.seed * 3, 0.06, low ? 1.05 : 1.3));
       }
     }
 

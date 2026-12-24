@@ -1,7 +1,9 @@
 import './ui/styles.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { BT, FINAL_NIGHT, MAP, M_BRIM, M_ORE, M_ROCK, RES_NAME, TICK, type ResKind } from './sim/config';
+import { SaveError, loadGame, saveGame } from './sim/save';
+import { CHUNKS } from './sim/terrain';
+import { BT, FINAL_NIGHT, MAP, isTimber, MEDAL_NAMES, M_BRIM, M_ORE, M_ROCK, RES_NAME, TICK, type ResKind } from './sim/config';
 import { Game, PK_SPARK, type GameOpts } from './sim/game';
 import { applyCommand, type CmdResult, type Command } from './sim/commands';
 import { NetSession } from './net/session';
@@ -65,15 +67,18 @@ async function boot(): Promise<void> {
   $<HTMLSelectElement>('quality2').value = quality;
 
   let seed = Number(store.get('seed', '')) || 1 + Math.floor(Math.random() * 99999);
-  // The kind of game: the seven nights, or building only.
+  // The kind of game: the nights and their medals, every light on the water, or building only.
   const modeBox = $<HTMLSelectElement>('mode');
-  type GameMode = 'nights' | 'build' | 'sandbox';
-  const asMode = (v: string): GameMode => (v === 'build' || v === 'sandbox' ? v : 'nights');
-  modeBox.value = asMode(store.get('mode', 'nights'));
+  type GameMode = 'tide' | 'lights' | 'build' | 'sandbox';
+  const asMode = (v: string): GameMode => (v === 'build' || v === 'sandbox' || v === 'lights' ? v : 'tide');
+  modeBox.value = asMode(store.get('mode', 'tide'));
   modeBox.addEventListener('change', () => store.set('mode', modeBox.value));
   const gameMode = (): GameMode => asMode(modeBox.value);
   /** How a game is set up for the mode the title screen says. */
-  const modeOpts = (): GameOpts => (gameMode() === 'sandbox' ? { sandbox: true } : gameMode() === 'build' ? { peaceful: true } : {});
+  const modeOpts = (): GameOpts => {
+    const m = gameMode();
+    return m === 'sandbox' ? { sandbox: true } : m === 'build' ? { peaceful: true } : m === 'lights' ? { goal: 'lights' } : {};
+  };
   $<HTMLInputElement>('seed').value = String(seed);
 
   let mode: Mode = 'title';
@@ -87,10 +92,12 @@ async function boot(): Promise<void> {
   let endShown = false;
   let howFrom: 'title' | 'pause' = 'title';
 
-  function makeSession(s: number, opts: GameOpts = {}): Session {
-    const game = new Game(s, opts);
+  /** A game and what shows it: a new one on island `s`, or one taken up from a save (`from`). */
+  function makeSession(s: number, opts: GameOpts = {}, from?: Game): Session {
+    const game = from ?? new Game(s, opts);
     const terrain = new TerrainView(game.terrain);
-    for (let i = 0; i < 36; i++) game.terrain.dirtyChunks.add(i);
+    // All of the land is drawn afresh: a new island marks its own chunks, a hold taken up from a save has none marked.
+    for (let i = 0; i < CHUNKS * CHUNKS; i++) game.terrain.dirtyChunks.add(i);
     const world = new WorldView(game);
     const units = new UnitsView(game);
     stage.scene.add(terrain.group, world.group, units.group);
@@ -140,12 +147,12 @@ async function boot(): Promise<void> {
   /** A mouth organ plays one half of its tune every so often: this many seconds from one half to the next. */
   const ORGAN_EVERY = 6.4;
   const SAY: Record<string, readonly string[]> = {
-    sawhorse: ['A sawhorse first!', 'Lay out a sawhorse and we will build it.', 'No sawhorse, no planks.'],
-    trees: ['Which trees shall we fell?', 'Mark a gather area over some trees.', 'Show us the trees. (J)'],
+    sawhorse: ['A sawhorse first!', 'Place a sawhorse!', 'No sawhorse, no planks.'],
+    trees: ['Which trees shall we fell?', 'Mark trees to fell. (J)', 'Show us the trees. (J)'],
     felling: ['Timber!', 'The first log is for the sawhorse.'],
-    stockpile: ['Now a stockpile: two planks.', 'Somewhere to keep things, please.', 'Nothing to gather into yet.'],
+    stockpile: ['Now a stockpile! (6)', 'Somewhere to keep things?', 'A stockpile: two planks.'],
     planks: ['Sawing planks for the stockpile.', 'Two planks, coming up.'],
-    begun: ['A store at last!', 'Now we can bring in stone and flax.', 'Mark what else to gather.'],
+    begun: ['A store at last!', 'Now stone and flax.', 'Mark what else to gather. (J)'],
   };
   let sayGame: Game | null = null;
   let sayT = 0;
@@ -280,6 +287,7 @@ async function boot(): Promise<void> {
     },
     toggleBell,
     toggleStores: (): void => hud.toggleStores(),
+    togglePanel: (which: 'work' | 'defence'): void => hud.togglePanel(which),
     toggleMute,
     openMenu: (): void => toggleMenu(),
     toggleFps: (): void => {
@@ -366,7 +374,7 @@ async function boot(): Promise<void> {
     mark: (id, x, y, z) => {
       if (mode !== 'title') showMark(x, y, z, net.colorOf(id), net.nameOf(id));
     },
-    desync: () => hud.note('This game and another player\'s have drifted apart: from here on you may not see the same thing. Start a new hold to play on together.', 'bad'),
+    desync: () => hud.note('The games have drifted apart. Start a new hold to play on together.', 'bad'),
     closed: (why) => {
       if (mode === 'title') {
         lobbyClosed(why);
@@ -376,7 +384,7 @@ async function boot(): Promise<void> {
       overlay.pointers = [];
       minimap.pointers = [];
       hud.catchUp(null);
-      hud.note('The line to the others is lost. The game goes on here alone; load the page again and join the hold to play on with them.', 'bad');
+      hud.note('The line to the others is lost. Reload to join again.', 'bad');
     },
   });
 
@@ -390,9 +398,10 @@ async function boot(): Promise<void> {
 
   // ---- events from the simulation -------------------------------------------------------------
 
-  const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.LongStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.StairStone, BT.SideStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
   for (let t = BT.Loop; t <= BT.Bollard; t++) STONY.add(t);
-  const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Door || type === BT.Span ? PAL.wood : PAL.device);
+  for (let t = BT.ParapetV; t <= BT.ChannelEnd; t++) STONY.add(t);
+  const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : isTimber(type) || type === BT.Gate || type === BT.Door || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
     wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', parts: '#c9c2e8', gravel: '#bdb6ab', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
@@ -645,6 +654,34 @@ async function boot(): Promise<void> {
         effects.dust(x, y, z, 5, 0.45, 0.8, 0.5);
         sfxAt('fill', x, z, 0.7, 0.1);
         break;
+      case 'roofLoose':
+        // Nothing holds this roof any more: it says so before it comes down.
+        effects.dust(x, y - 0.1, z, 3, 0.3, 0.5, 0.5);
+        sfxAt('creak', x, z, 0.7, 0.2);
+        break;
+      case 'creak':
+        effects.dust(x, y - 0.1, z, ev.n ? 5 : 2, 0.3, 0.5, 0.5);
+        if (ev.n) effects.chips(x, y - 0.15, z, 3, 0.55, 0.56, 0.58, 1.2);
+        if (ev.n || Math.random() < 0.4) sfxAt('creak', x, z, ev.n ? 0.8 : 0.5, 0.2);
+        break;
+      case 'caveIn': {
+        const n = ev.n ?? 2;
+        effects.dust(x, y + n * 0.5, z, 22, 1.4, 1.6);
+        effects.chips(x, y + n * 0.5, z, 12, 0.55, 0.56, 0.58, 3.2);
+        sfxAt('collapse', x, z, 0.9);
+        shakeAt(x, z, 0.5);
+        break;
+      }
+      case 'raiderDig':
+        // A raider tears a cube out of the ground, to fill its way through a moat.
+        effects.dust(x, y + 0.5, z, 7, 0.5, 0.8, 0.6);
+        effects.chips(x, y + 0.5, z, 6, 0.5, 0.4, 0.3, 2.6);
+        sfxAt('mine', x, z, 0.6, 0.15);
+        break;
+      case 'raiderFill':
+        effects.dust(x, y, z, 8, 0.45, 0.8, 0.55);
+        sfxAt('fill', x, z, 0.8, 0.1);
+        break;
       case 'fire':
         if (ev.kind === 'spark') {
           effects.sparks(x, y, z, 4, 1.0, 0.95, 0.72, 2);
@@ -732,6 +769,20 @@ async function boot(): Promise<void> {
       case 'dawn':
         if (mode !== 'title') audio.play('arrive', { vol: 0.9 });
         break;
+      case 'founded':
+        // The lighthouse stands: the hold begins, and the view comes down to it.
+        hud.placing(false);
+        rig.setView(-0.6, 0.86, 44);
+        rig.home();
+        if (mode !== 'title') sfxAt('lampOn', x, z, 0.9);
+        break;
+      case 'medal':
+        // A seventh night held: the medal is shown, and the game goes on (the last one ends it).
+        if (mode !== 'title' && (ev.n ?? 0) < MEDAL_NAMES.length) {
+          hud.medal(ev.n ?? 1);
+          audio.play('victory', { vol: 0.7 });
+        }
+        break;
     }
   }
 
@@ -755,6 +806,9 @@ async function boot(): Promise<void> {
     endShown = false;
     paused = false;
     controls.enabled = false;
+    // The backdrop's crew go unnamed: their tags would lie over the title.
+    overlay.names = false;
+    $('load-status').textContent = '';
     $('hud').classList.add('hidden');
     const b = session.game.world.beacon;
     rig.setView(0.7, 0.5, 58, true);
@@ -784,13 +838,16 @@ async function boot(): Promise<void> {
     $('pause-title').textContent = shared ? 'The hold goes on' : 'Paused';
     $('btn-quit').textContent = shared ? 'Leave the hold' : 'Abandon this island';
     // Build only, or the seven nights: alone it is what the title screen says, together what the host chose.
-    const opts: GameOpts = shared ? sharedOpts : modeOpts();
+    // (A game of one begins with choosing where the lighthouse stands; a shared one too, if the host's set-up says so.)
+    const opts: GameOpts = shared ? sharedOpts : { ...modeOpts(), choose: true };
     dropSession(session);
     session = makeSession(seed, opts);
     rig.setGame(session.game);
     controls.attach(session.game, session.world);
     hud.attach(session.game);
     minimap.attach(session.game);
+    overlay.names = true;
+    $('load-status').textContent = '';
     mode = 'playing';
     menuOpen = false;
     endShown = false;
@@ -801,28 +858,121 @@ async function boot(): Promise<void> {
     controls.enabled = true;
     $('hud').classList.remove('hidden');
     show(null);
-    rig.setView(-0.6, 0.86, 44);
-    rig.home();
+    // The island from high up, over the shelf it was made with: a good place for the lighthouse, and not the only one.
+    rig.setView(-0.6, session.game.placing ? 0.98 : 0.86, session.game.placing ? 78 : 44);
+    rig.home(session.game.placing ? 78 : 46);
     audio.resume();
     syncMood();
-    const g = session.game;
-    if (g.sandbox) g.note('Sandbox: nothing comes out of the sea, and every piece is set without materials. Lay out what you like; the crew goes and sets it.', 'good');
-    else if (g.peaceful) g.note('Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. Build what you like, for as long as you like.', 'good');
-    else g.note('The hold is the lighthouse and eight pairs of hands. The first night is quiet; from the second on the sea sends its own. Seven nights to hold.', 'info');
-    if (!g.sandbox) {
-      g.note('A hold begins with a sawhorse, and it is in your hand: click to lay it out (it takes one log), then press J and drag out an area over trees to say where to fell them. The crew brings the first log and builds it.', 'info');
-      g.note('Then stockpiles: each takes two planks, which is what one log gives. Nothing but timber is gathered until one stands - after that, gravel, flax, ore and brimglass come in from the areas you mark.', 'info');
-    }
-    g.note('A new soul comes to the lamp every morning. Click the lighthouse to see them and call them out. Click anything else - a tree, a boulder, a block, the ground - for what can be done with it.', 'info');
-    if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
+    hud.placing(session.game.placing);
   }
 
   function toggleMenu(): void {
     if (mode !== 'playing') return;
     menuOpen = !menuOpen;
     controls.enabled = !menuOpen;
+    // A shared hold is everyone's: it is not saved or swapped for another from one player's menu.
+    for (const id of ['btn-save', 'btn-load2']) $(id).classList.toggle('hidden', net.active);
+    $('save-status').textContent = '';
     show(menuOpen ? 'pause-screen' : null);
   }
+
+  // ---- save and load: the hold as a file ------------------------------------------------------
+
+  let saving = false;
+  /** Write the hold out and hand the file to the browser to download. */
+  async function saveToFile(): Promise<void> {
+    if (saving || mode === 'title' || net.active) return;
+    saving = true;
+    const g = session.game;
+    const say = $('save-status');
+    say.textContent = 'Saving...';
+    try {
+      const bytes = await saveGame(g, new Date().toISOString());
+      const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tidehold-${g.seed}-day${g.day}.tidehold`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      say.textContent = `Saved: ${a.download}`;
+    } catch (e) {
+      console.error(e);
+      say.textContent = 'Could not save.';
+    }
+    saving = false;
+  }
+
+  /** Take a hold up from a file the player chose, in place of whatever is on the screen. */
+  async function loadFromFile(file: File): Promise<void> {
+    const say = (s: string): void => {
+      $('save-status').textContent = s;
+      $('load-status').textContent = s;
+    };
+    say('Loading...');
+    let game: Game;
+    try {
+      // (No save comes near this size: anything larger is some other file.)
+      if (file.size > 96 * 1024 * 1024) throw new SaveError('Not a Tidehold save.');
+      game = await loadGame(new Uint8Array(await file.arrayBuffer()));
+    } catch (e) {
+      if (!(e instanceof SaveError)) console.error(e);
+      say(e instanceof SaveError ? e.message : 'The save is damaged.');
+      return;
+    }
+    say('');
+    startLoaded(game);
+  }
+
+  function startLoaded(game: Game): void {
+    net.leave();
+    seed = game.seed;
+    store.set('seed', String(seed));
+    $<HTMLInputElement>('seed').value = String(seed);
+    hud.closePileMenu();
+    hud.closeChat();
+    hud.catchUp(null);
+    overlay.pointers = [];
+    minimap.pointers = [];
+    shownPlayers = '';
+    hud.setPlayers([], 0);
+    $('pause-title').textContent = 'Paused';
+    $('btn-quit').textContent = 'Abandon this island';
+    dropSession(session);
+    session = makeSession(seed, {}, game);
+    rig.setGame(session.game);
+    controls.attach(session.game, session.world);
+    hud.attach(session.game);
+    minimap.attach(session.game);
+    overlay.names = true;
+    overlay.hush();
+    mode = 'playing';
+    menuOpen = false;
+    endShown = false;
+    paused = false;
+    speed = 1;
+    acc = 0;
+    hud.setSpeed(speed, paused);
+    controls.enabled = true;
+    controls.setTool({ kind: 'select' });
+    $('hud').classList.remove('hidden');
+    show(null);
+    rig.setView(-0.6, game.placing ? 0.98 : 0.86, game.placing ? 78 : 44);
+    rig.home(game.placing ? 78 : 46);
+    audio.resume();
+    syncMood();
+    hud.placing(game.placing);
+  }
+
+  const loadFile = $<HTMLInputElement>('load-file');
+  loadFile.addEventListener('change', () => {
+    const f = loadFile.files?.[0];
+    loadFile.value = '';
+    if (f) void loadFromFile(f);
+  });
+  for (const id of ['btn-load', 'btn-load2']) $(id).addEventListener('click', () => loadFile.click());
+  $('btn-save').addEventListener('click', () => void saveToFile());
 
   function showEnd(won: boolean): void {
     const g = session.game;
@@ -830,27 +980,26 @@ async function boot(): Promise<void> {
     controls.enabled = false;
     hud.closePileMenu();
     hud.closeChat();
-    $('end-kicker').textContent = won ? 'The seventh dawn' : `Night ${g.day}`;
+    const lights = g.goal === 'lights';
+    $('end-kicker').textContent = lights ? `Day ${g.day}` : `Night ${g.stats.nights}`;
     // Two ways to lose: the beacon is broken, or nobody is left alive to tend it.
     const untended = !won && g.world.beacon.hp > 0;
-    $('end-title').textContent = won ? 'The fleet has come' : untended ? 'No one left to tend it' : 'The fire is out';
-    $('end-text').textContent = won
-      ? 'Sails on the morning water. They found the rock because the beacon never went dark. You held the tide.'
-      : untended
-        ? 'The beacon still stands, but every hand that fed it is gone. By morning it will burn down to nothing.'
-        : 'Without the light there is nothing here for a ship to find. The sea keeps the rock.';
+    const medal = g.medal > 0 ? `${MEDAL_NAMES[g.medal - 1]} medal` : '';
+    $('end-title').textContent = won ? (lights ? 'Every light is lit' : 'Gold medal') : untended ? 'No hands left' : 'The light is out';
+    $('end-text').textContent = won ? (lights ? 'The water is yours.' : 'You held the tide.') : medal ? `You leave with a ${medal.toLowerCase()}.` : '';
+    $('end-medal').className = won && !lights ? 'medal m3' : g.medal > 0 ? `medal m${g.medal}` : 'medal hidden';
     const st = g.stats;
     const rows: [string, string][] = [
       ['Nights held', String(st.nights)],
+      ['Lights lit', `${g.lights.lit} / ${g.lights.all}`],
       ['Raiders felled', String(st.kills)],
       ['Blocks set', String(st.built)],
-      ['Blocks lost to collapse', String(st.collapsed)],
       ['Crew lost', String(st.lost)],
     ];
     $('end-stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
     const shared = net.active;
-    $('btn-end-primary').textContent = won ? 'Stay on the rock' : shared ? 'Leave the hold' : 'Try this island again';
-    $('btn-end-secondary').textContent = shared ? 'Leave the hold' : won ? 'A new island' : 'Another island';
+    $('btn-end-primary').textContent = won ? 'Stay on' : shared ? 'Leave' : 'Try again';
+    $('btn-end-secondary').textContent = shared ? 'Leave' : 'New island';
     $('btn-end-secondary').classList.toggle('hidden', shared && !won);
     show('end-screen');
     audio.play(won ? 'victory' : 'defeat', { vol: 1 });
@@ -960,6 +1109,8 @@ async function boot(): Promise<void> {
     seedBox.disabled = inRoom && !net.isHost;
     $<HTMLButtonElement>('btn-reroll').disabled = inRoom && !net.isHost;
     $<HTMLButtonElement>('btn-start').disabled = inRoom;
+    // (A save is a hold of one: it is not taken up from inside a shared room.)
+    $<HTMLButtonElement>('btn-load').disabled = inRoom;
     const list = net.players.map((p) => ({ id: p.id, name: p.name, color: net.colorOf(p.id) }));
     if (mode !== 'title') {
       const key = list.map((p) => `${p.id}:${p.name}`).join('|');
@@ -993,7 +1144,7 @@ async function boot(): Promise<void> {
     const start = $<HTMLButtonElement>('btn-mp-start');
     start.classList.toggle('hidden', !net.isHost);
     if (net.isHost) {
-      lobbyStatus('mp-status', list.length > 1 ? 'Choose the island below, then begin. Anyone who has the link can still join later, even after you have begun.' : 'Waiting for the others. You can also begin alone: whoever has the link can join later.');
+      lobbyStatus('mp-status', list.length > 1 ? 'Choose the island, then begin. Others can join later.' : 'Waiting for the others. Or begin: they can join later.');
       // A new host (the first one left) keeps the island that was chosen.
       if (net.seed && net.seed !== seed) toTitle(net.seed);
       else if (!net.seed) net.chooseIsland(seed);
@@ -1007,9 +1158,9 @@ async function boot(): Promise<void> {
     refreshLobby();
     const text =
       why === 'full' ? 'That hold is full: ten players is the most.'
-      : why === 'version' ? 'This copy of the game is older or newer than the one the others play. Load the page again.'
+      : why === 'version' ? 'A different version than the others play. Reload the page.'
       : why === 'room' || why === 'name' ? 'Names take letters, digits, - and _ only.'
-      : why === 'unreachable' ? 'No relay answers here. Shared play needs the game served by npm run dev or npm run host, not opened as plain files.'
+      : why === 'unreachable' ? 'No relay here. Shared play needs npm run dev or npm run host.'
       : 'The line to the hold was lost.';
     lobbyStatus('mp-error', text, true);
   }
@@ -1071,7 +1222,7 @@ async function boot(): Promise<void> {
     if (navigator.clipboard) navigator.clipboard.writeText(link).then(told, () => lobbyStatus('mp-status', `The link: ${link}`));
     else lobbyStatus('mp-status', `The link: ${link}`);
   });
-  $('btn-mp-start').addEventListener('click', () => net.begin(seed, modeOpts()));
+  $('btn-mp-start').addEventListener('click', () => net.begin(seed, { ...modeOpts(), choose: true }));
   $('btn-mp-leave').addEventListener('click', () => {
     net.leave();
     refreshLobby();
@@ -1097,6 +1248,7 @@ async function boot(): Promise<void> {
 
   let last = performance.now();
   let fpsAcc = 0;
+  let signAcc = 0;
   let fpsN = 0;
   let fpsText = '';
   let simMs = 0;
@@ -1197,7 +1349,7 @@ async function boot(): Promise<void> {
       flameT = 0.07;
       const bc = g.world.beacon;
       const f = bc.hp / bc.maxHp;
-      if (Math.random() < 0.35 + 0.65 * f) {
+      if (g.world.founded && Math.random() < 0.35 + 0.65 * f) {
         effects.glow.emit(bc.x + 2 + (Math.random() - 0.5) * 0.6, bc.y + 9.4, bc.z + 2 + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 0.4, 0.9 + Math.random(), (Math.random() - 0.5) * 0.4, 1, 0.62, 0.22, 0.8, 0.5, 0.7, -0.6, 0.6, -0.5);
       }
       for (const id of g.world.devices) {
@@ -1262,6 +1414,13 @@ async function boot(): Promise<void> {
     effects.update(running ? dt : 0, g.darkness);
     stage.updateEnvironment(g, running ? dt : 0);
     stage.render(dt);
+    // Where work stands still for want of something: a sign on the place, looked for twice a second.
+    signAcc += dt;
+    if (signAcc > 0.5) {
+      signAcc = 0;
+      if (mode === 'title') overlay.places.length = 0;
+      else g.placeSigns(overlay.places);
+    }
     overlay.draw(g, stage.camera, mode === 'title' ? EMPTY : controls.selected, running ? dt : 0, time);
 
     // HUD.
@@ -1312,6 +1471,9 @@ async function boot(): Promise<void> {
     get mode(): Mode {
       return mode;
     },
+    /** The hold as the bytes of a save file, and a hold taken up from such bytes (for testing, without a download). */
+    save: (): Promise<Uint8Array> => saveGame(session.game, 'test'),
+    load: async (bytes: Uint8Array): Promise<void> => startLoaded(await loadGame(bytes)),
     FINAL_NIGHT, MAP,
   };
 
