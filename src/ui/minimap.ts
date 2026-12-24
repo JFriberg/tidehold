@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { BT, MAP, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, extent, isShaped } from '../sim/config';
+
+/** A way through a wall, by what it is made of: a timber door or gate, and the gate that is all iron. */
+const WAY_INK: Partial<Record<BT, string>> = { [BT.Door]: '#d9a864', [BT.Gate]: '#d9a864', [BT.IronGate]: '#7f8a96' };
 import type { Game } from '../sim/game';
 import type { CameraRig } from '../render/camera';
 import type { Stage } from '../render/stage';
@@ -151,7 +154,7 @@ export class Minimap {
     // Blocks.
     for (const id of w.structs) {
       const b = w.blocks[id]!;
-      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar || isShaped(b.type) ? '#e6e2d6' : b.type === BT.Gate ? '#d9a864' : b.type === BT.Span ? '#e8c890' : '#c69a66';
+      ctx.fillStyle = b.type === BT.Stone || b.type === BT.Long || b.type === BT.Corner || b.type === BT.Pillar || isShaped(b.type) ? '#e6e2d6' : (WAY_INK[b.type] ?? (b.type === BT.Span ? '#e8c890' : '#c69a66'));
       const [ex, , ez] = extent(b.type, b.dir);
       ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
     }
@@ -163,8 +166,10 @@ export class Minimap {
     for (const id of w.devices) {
       const b = w.blocks[id]!;
       const lamp = b.type === BT.Ward || b.type === BT.Relay || b.type === BT.Spark || b.type === BT.Mend || b.type === BT.Kindler;
-      ctx.fillStyle = b.type === BT.Stairs || b.type === BT.Winder ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot ? '#b98f5c' : '#f2b04a';
-      ctx.fillRect(b.x * K, b.z * K, K + 0.4, K + 0.4);
+      ctx.fillStyle = b.type === BT.Stairs || b.type === BT.LongStairs || b.type === BT.Winder ? '#cbc6b8' : lamp ? (b.on ? '#fff6cc' : '#8d97a2') : b.type === BT.Depot || b.type === BT.Rack ? '#b98f5c' : '#f2b04a';
+      // (A workshop, a store or an engine stands on more than the one cell.)
+      const [ex, , ez] = extent(b.type, b.dir);
+      ctx.fillRect(b.x * K, b.z * K, K * ex + 0.4, K * ez + 0.4);
     }
     // The beacon.
     const bc = w.beacon;

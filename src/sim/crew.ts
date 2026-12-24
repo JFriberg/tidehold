@@ -1,11 +1,11 @@
 import {
-  BT, BLOCKS, RECIPES, SPEND, ALL_RES, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, NODE_YIELD, GUARD, ARCHER, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
-  LAMP_ITEM, WEAPON_OF, DIR4X, DIR4Z, GATHERED, GATHER_NODE, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, WORK, SAWHORSE, carryCap, dugYield, extent, isStore, idx, colOf, cellX, cellY, cellZ,
+  BT, BLOCKS, RECIPES, SPEND, ALL_RES, GATHER_TIME, DIG_TIME, DUG_RES, NODE_RES, NODE_YIELD, FIGHT, GARB_OF, FURNACE, UNITS, MAP, F_SOLID_P, M_ORE, M_BRIM,
+  LAMP_ITEM, WEAPON_OF, DIR4X, DIR4Z, GATHERED, GATHER_NODE, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, WORK, SAWHORSE, WEAPONS, carryCap, dugYield, extent, isStore, isFighter, isBench, idx, colOf, cellX, cellY, cellZ,
   BEACON, loadPace,
   type Cost, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind,
 } from './config';
 import type { Game, WorkArea } from './game';
-import { PK_ARROW } from './game';
+import { PK_ARROW, PK_QUARREL } from './game';
 import type { Block, Loose, ResNode } from './world';
 import type { Debris } from './physics';
 import { walk, faceTo, fights, stepInto, ARRIVED, BLOCKED, SEG_CLIMB, SEG_WALK, type Unit } from './units';
@@ -20,9 +20,9 @@ function isFree(c: Cost): boolean {
   return true;
 }
 
-/** How much one cell of ground gives: more the deeper it lay, and always the same for the same cell. */
-function yieldOf(g: Game, x: number, y: number, z: number, depth: number): number {
-  return dugYield(depth, hash2(idx(x, y, z), 7919, g.seed));
+/** How much one cell of ground gives: a load, whatever it is and however deep it lay. */
+function yieldOf(): number {
+  return dugYield();
 }
 
 /** Put what was just got into the basket; what will not fit is left lying at the unit's feet. */
@@ -43,7 +43,7 @@ const TRADE_OF: Record<NodeKind, Role> = { tree: 'woodcutter', flax: 'forager', 
 const ANYTHING: readonly ResKind[] = ['stone', 'wood', 'logs', 'gravel', 'ore', 'brim', 'flax'];
 
 function trade(g: Game, u: Unit, role: Role): void {
-  if (u.role === role || u.role === 'guard' || u.role === 'archer') return;
+  if (u.role === role || isFighter(u.role)) return;
   u.role = role;
   g.world.ev({ t: 'role', id: u.id });
 }
@@ -226,7 +226,7 @@ function haulHome(g: Game, u: Unit, dt: number): boolean {
     if (goals.length === 0) {
       if (u.spoil) {
         // What comes out of a digging and has nowhere to go is tipped out where the digger stands, and
-        // the digging goes on: gravel, ore and brimstone lie there until a store has room.
+        // the digging goes on: gravel, ore and brimglass lie there until a store has room.
         g.spilled(u.carry, u.carryN);
         g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
         g.world.ev({ t: 'spill', x: u.x, y: u.y + 0.6, z: u.z });
@@ -317,6 +317,12 @@ function heapTaken(g: Game, u: Unit, p: Loose): boolean {
   if (!p.claim || p.claim === u.id) return false;
   const o = g.byId.get(p.claim);
   return !!o && o.alive && !!o.task && (o.task.t === 'haul' || o.task.t === 'build' || o.task.t === 'craft') && o.task.loose === p.id;
+}
+
+/** Is another of the crew on the way to take the iron off this furnace's plate? */
+function plateTaken(g: Game, u: Unit, b: Block): boolean {
+  for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.task && o.task.t === 'haul' && o.task.block === b.id) return true;
+  return false;
 }
 
 /** Is another of the crew on the way to this fallen piece? */
@@ -668,6 +674,19 @@ function pickHaul(g: Game, u: Unit, kinds: readonly ResKind[] | null, within: Wo
         heap = null;
       }
     }
+    // Iron stays on the plate of the furnace that made it - unless a stockpile has been set aside for iron.
+    if (w.furnaces.size && g.ironAside()) {
+      for (const id of w.furnaces) {
+        const b = w.blocks[id]!;
+        if (b.stock <= 0 || b.badUntil > g.time || plateTaken(g, u, b)) continue;
+        const d = Math.abs(b.x + 1 - u.x) + Math.abs(b.z + 1 - u.z) + 4;
+        if (d < bd) {
+          bd = d;
+          pile = b;
+          heap = null;
+        }
+      }
+    }
   }
   if (heap) {
     heap.claim = u.id;
@@ -848,7 +867,7 @@ function pickCraft(g: Game, u: Unit): boolean {
     if (b.claimed && b.claimed !== u.id && claimAlive(g, b)) continue;
     const r = g.craftable(b, u, true);
     if (!r) continue;
-    const staple = r === RECIPES[b.type]![0] && b.type !== BT.Bench;
+    const staple = !isBench(b.type);
     const d = (staple ? stocked(g, b.type) * 1000 : -1e6) + Math.abs(b.x + 0.5 - u.x) + Math.abs(b.z + 0.5 - u.z);
     if (d < bestD) {
       bestD = d;
@@ -863,9 +882,99 @@ function pickCraft(g: Game, u: Unit): boolean {
   return true;
 }
 
-/** A fighter without a weapon goes for one, if a rack has one that nobody else is already on the way to. */
+/** Feed a furnace: the nearest one that wants a load of ore or brimglass the stockpiles have. */
+function pickStoke(g: Game, u: Unit): boolean {
+  const w = g.world;
+  if (w.furnaces.size === 0) return false;
+  let best: Block | null = null;
+  let bestKind: ResKind | null = null;
+  let bd = 1e9;
+  for (const id of w.furnaces) {
+    const b = w.blocks[id]!;
+    if (b.badUntil > g.time) continue;
+    const kind = g.stokeWant(b, u);
+    if (!kind) continue;
+    // The furnace that has least to smelt first; then the nearest.
+    const d = Math.min(b.got?.ore ?? 0, b.got?.brim ?? 0) * 10 + Math.abs(b.x + 1 - u.x) + Math.abs(b.z + 1 - u.z);
+    if (d < bd) {
+      bd = d;
+      best = b;
+      bestKind = kind;
+    }
+  }
+  if (!best || !bestKind) return false;
+  u.task = { t: 'stoke', block: best.id, kind: bestKind, phase: 0 };
+  u.path = null;
+  return true;
+}
+
+/** Carry a load from a stockpile to a furnace's hopper. */
+function tickStoke(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'stoke' }>, dt: number): void {
+  const w = g.world;
+  const b = w.blocks[t.block];
+  const quit = (): void => {
+    releaseTask(g, u);
+    u.think = 0;
+    // What was taken for it goes back where it came from.
+    if (u.carryN > 0) {
+      u.issued = false;
+      u.task = { t: 'deposit' };
+    }
+  };
+  if (!b || !b.built || b.demolish || b.type !== BT.Furnace) return quit();
+  if (t.phase === 0) {
+    if (u.carryN > 0) return quit();
+    if (!u.path && !u.seg) {
+      const store = g.storeBeside(u, t.kind, false);
+      if (store) {
+        const room = FURNACE.holds - (b.got?.[t.kind] ?? 0);
+        const got = room > 0 ? g.takeOut(store, t.kind, Math.min(carryCap(t.kind), room)) : 0;
+        if (got <= 0) return quit();
+        u.carry = t.kind;
+        u.carryN = got;
+        u.issued = true;
+        u.spoil = false;
+        w.ev({ t: 'pickup', id: u.id, x: u.x, y: u.y, z: u.z, n: got, kind: t.kind });
+        t.phase = 1;
+        return;
+      }
+      if (g.res[t.kind] <= 0 || !goTo(g, u, g.fetchGoals([t.kind]))) {
+        releaseTask(g, u);
+        u.think = 1.5;
+        return;
+      }
+    }
+    walk(g.nav, u, dt, g.laneFn);
+    return;
+  }
+  // phase 1: to the furnace with it
+  if (u.carryN <= 0 || u.carry !== t.kind) return quit();
+  if (!u.path && !u.seg) {
+    if (inReach(u, b)) {
+      const put = Math.min(u.carryN, FURNACE.holds - (b.got?.[t.kind] ?? 0));
+      if (put > 0) {
+        g.bring(b, t.kind, put);
+        u.carryN -= put;
+        w.ev({ t: 'deposit', id: u.id, x: u.x, y: u.y + 1.2, z: u.z, n: put, kind: t.kind });
+      }
+      if (u.carryN <= 0) {
+        u.carry = null;
+        u.carryN = 0;
+        u.issued = false;
+      }
+      return quit();
+    }
+    if (!goTo(g, u, g.nav.besideBlock(b))) {
+      b.badUntil = g.time + 7;
+      return quit();
+    }
+  }
+  walk(g.nav, u, dt, g.laneFn);
+}
+
+/** A fighter without arms goes for them, if a rack has some that nobody else is already on the way to. */
 function pickArm(g: Game, u: Unit): boolean {
-  if (u.armed || (u.role !== 'guard' && u.role !== 'archer')) return false;
+  if (u.armed || !isFighter(u.role)) return false;
   const weapon = WEAPON_OF[u.role];
   let coming = 0;
   for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.role === u.role && o.task && o.task.t === 'arm') coming++;
@@ -925,8 +1034,8 @@ function pickArea(g: Game, u: Unit, a: WorkArea, more: ResKind | null): boolean 
  * to do at it, has nothing to do (and goes and sits by the beacon).
  */
 function chooseTask(g: Game, u: Unit): void {
-  // A guard or an archer who has no weapon yet (one with a weapon is not here at all) builds and carries meanwhile.
-  const waiting = u.role === 'guard' || u.role === 'archer';
+  // A fighter who has no arms yet (one with arms in hand is not here at all) builds and carries meanwhile.
+  const waiting = isFighter(u.role);
   const job = waiting ? JOB_BUILD : u.job;
   const area = job >= AREA0 ? g.areas.get(job) : undefined;
   if (u.kit) {
@@ -958,7 +1067,8 @@ function chooseTask(g: Game, u: Unit): void {
   }
   if (waiting && pickArm(g, u)) return;
   if (job === JOB_CRAFT) {
-    pickCraft(g, u);
+    // A bench that has been asked for something, a saw with logs waiting, a loom with flax - and the furnaces to be fed.
+    if (!pickCraft(g, u)) pickStoke(g, u);
     return;
   }
   if (job === JOB_BUILD) {
@@ -1351,7 +1461,7 @@ function tickDig(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 'd
   let n = 0;
   if (got >= 0) {
     const res = DUG_RES[got];
-    if (res) load(g, u, res, (n = yieldOf(g, x, H - 1, z, depth)), true);
+    if (res) load(g, u, res, (n = yieldOf()), true);
     g.stats.dug++;
   }
   w.ev({ t: 'dug', x: x + 0.5, y: H - 0.5, z: z + 0.5, n: got, a: n });
@@ -1367,7 +1477,7 @@ function tickHaul(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   const w = g.world;
   const p = t.loose ? w.loose.get(t.loose) : undefined;
   const b = t.block ? w.blocks[t.block] : undefined;
-  const kind = p ? p.kind : b && b.built && isStore(b.type) && g.misplaced(b) ? b.store : null;
+  const kind = p ? p.kind : b && b.built && isStore(b.type) && g.misplaced(b) ? b.store : b && b.built && b.type === BT.Furnace && b.stock > 0 && g.ironAside() ? b.store : null;
   const there = p ? p.n : b ? b.stock : 0;
   if (!kind || there <= 0 || (u.carryN > 0 && (u.carry !== kind || u.issued)) || u.carryN >= carryCap(kind)) {
     releaseTask(g, u);
@@ -1605,7 +1715,8 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
       const store = g.storeBeside(u, k, false);
       if (!store) continue;
       // The staple is fetched for up to three charges at a time, as far as two hands hold it; anything else for the one.
-      const charges = r === list[0] && b.type !== BT.Bench ? 3 : 1;
+      // (A loom takes a whole load of flax; a bench what the one thing asked of it is made of.)
+      const charges = isBench(b.type) ? 1 : b.type === BT.Loom ? 4 : 3;
       const got = g.takeOut(store, k, Math.min(carryCap(k), per * charges - have));
       if (got <= 0) continue;
       u.carry = k;
@@ -1699,7 +1810,7 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   }
   if (r.n > take) g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), r.out, r.n - take);
   g.stats.crafted += r.n;
-  if (r.out === 'glass') g.stats.glass += r.n;
+  if (isBench(b.type)) g.orderDone(b, r.out);
   w.ev({ t: 'crafted', x: b.x + 0.5, y: b.y + 1.1, z: b.z + 0.5, n: r.n, kind: r.out, a: b.type });
   // With no store to take it - the first planks of a new hold - it is laid down by the workshop, for the
   // stockpiles that are to be made of it.
@@ -1717,9 +1828,9 @@ function tickCraft(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   if (u.carryN > 0) u.task = { t: 'deposit' };
 }
 
-/** A fighter without a weapon walks to a rack that has one, and takes it. */
+/** A fighter without arms walks to a rack that has them, and takes them. */
 function tickArm(g: Game, u: Unit, dt: number): void {
-  if (u.armed || (u.role !== 'guard' && u.role !== 'archer')) {
+  if (u.armed || !isFighter(u.role)) {
     releaseTask(g, u);
     u.think = 0;
     return;
@@ -1729,8 +1840,8 @@ function tickArm(g: Game, u: Unit, dt: number): void {
     const rack = g.storeBeside(u, weapon, false);
     if (rack && g.takeOut(rack, weapon, 1) > 0) {
       u.armed = true;
-      // The watch's clothes go on with the weapon, here at the rack.
-      u.garb = u.role === 'guard' ? 1 : 2;
+      // The trade's clothes go on with the arms, here at the rack.
+      u.garb = GARB_OF[u.role];
       g.world.ev({ t: 'armed', id: u.id, x: u.x, y: u.y + 1.0, z: u.z, kind: weapon });
       releaseTask(g, u);
       u.station = -1;
@@ -1801,7 +1912,7 @@ function tickBore(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
   let n = 0;
   if (got >= 0) {
     const res = DUG_RES[got];
-    if (res) load(g, u, res, (n = yieldOf(g, x, y, z, depth)), true);
+    if (res) load(g, u, res, (n = yieldOf()), true);
     g.stats.dug++;
   }
   w.ev({ t: 'dug', x: x + 0.5, y: y + 0.5, z: z + 0.5, n: got, a: n });
@@ -1882,7 +1993,10 @@ function tickGoto(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
 function tickFighter(g: Game, u: Unit, dt: number): void {
   u.cd -= dt;
   u.idle = false;
-  const archer = u.role === 'archer';
+  if (!isFighter(u.role)) return;
+  const F = FIGHT[u.role];
+  // Two of the trades shoot (the arbalist seldom and hard, the archer often); two fight hand to hand.
+  const shoots = F.range > 0;
   const t = u.task;
   if (t && t.t !== 'goto') releaseTask(g, u);
 
@@ -1895,14 +2009,12 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     u.forced = false;
   }
   const eyeY = u.y + 0.95;
-  let range = ARCHER.range + Math.min(4, Math.max(0, 0) * 0.8);
-  if (archer) {
-    if (g.night && g.hasBrazierNear(u.x, u.y, u.z)) range += 2.5;
-  }
+  let range = F.range;
+  if (shoots && g.night && g.hasBrazierNear(u.x, u.y, u.z)) range += 2.5;
   if (u.think <= 0) {
     u.think = 0.28 + g.rand() * 0.1;
     if (!u.forced) {
-      if (archer) {
+      if (shoots) {
         let best: Unit | null = null;
         let bd = 1e9;
         g.forNear(1, u.x, u.z, range + 4, (e, d2) => {
@@ -1921,16 +2033,16 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
       } else {
         const cx = u.station >= 0 ? cellX(u.station) + 0.5 : u.x;
         const cz = u.station >= 0 ? cellZ(u.station) + 0.5 : u.z;
-        const near = g.nearest(1, u.x, u.y, u.z, GUARD.aggro, 3);
-        tgt = near && Math.hypot(near.x - cx, near.z - cz) <= GUARD.leash ? near : undefined;
+        const near = g.nearest(1, u.x, u.y, u.z, F.aggro, 3);
+        tgt = near && Math.hypot(near.x - cx, near.z - cz) <= F.leash ? near : undefined;
       }
       u.target = tgt ? tgt.id : 0;
     }
   }
 
-  // An explicit move order comes first for guards; archers shoot on the way if they can.
+  // An explicit move order comes first for those who fight hand to hand; those who shoot do so on the way if they can.
   if (t && t.t === 'goto') {
-    if (!archer || !tgt) {
+    if (!shoots || !tgt) {
       tickGoto(g, u, t, dt);
       if (u.task === null || (u.cell === t.cell && !u.seg)) {
         u.task = null;
@@ -1945,25 +2057,26 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     const dz = tgt.z - u.z;
     const flat = Math.hypot(dx, dz);
     const dy = tgt.y - u.y;
-    if (archer) {
+    if (shoots) {
       if (u.seg) {
         walk(g.nav, u, dt, g.laneFn);
         return;
       }
       faceTo(u, tgt.x, tgt.z, dt);
       if (u.cd <= 0) {
-        u.cd = ARCHER.cd * (0.9 + g.rand() * 0.2);
-        u.swing = 0.35;
+        const bolt = u.role === 'arbalist';
+        u.cd = F.cd * (0.9 + g.rand() * 0.2);
+        u.swing = bolt ? 0.5 : 0.35;
         const dist = Math.hypot(flat, dy);
-        const T = dist / 21;
+        const T = dist / F.speed;
         const h = UNITS[tgt.kind].height * 0.55;
-        g.shoot(PK_ARROW, 0, u.x, eyeY, u.z, tgt.x + tgt.vx * T * 0.9, tgt.y + h, tgt.z + tgt.vz * T * 0.9, T, ARCHER.dmg, 2.2, 0);
-        g.world.ev({ t: 'fire', x: u.x, y: eyeY, z: u.z, kind: 'arrow' });
+        g.shoot(bolt ? PK_QUARREL : PK_ARROW, 0, u.x, eyeY, u.z, tgt.x + tgt.vx * T * 0.9, tgt.y + h, tgt.z + tgt.vz * T * 0.9, T, F.dmg, F.knock, 0);
+        g.world.ev({ t: 'fire', x: u.x, y: eyeY, z: u.z, kind: bolt ? 'quarrel' : 'arrow' });
       }
       return;
     }
-    // guard
-    const reach = 1.25 + UNITS[tgt.kind].radius;
+    // hand to hand: the halberd reaches over a comrade's shoulder, the sword only to arm's length
+    const reach = F.reach + UNITS[tgt.kind].radius;
     if (flat <= reach && Math.abs(dy) <= 1.4) {
       if (u.seg) {
         walk(g.nav, u, dt, g.laneFn);
@@ -1972,11 +2085,11 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
       u.path = null;
       faceTo(u, tgt.x, tgt.z, dt);
       if (u.cd <= 0) {
-        u.cd = GUARD.cd;
-        u.swing = 0.3;
+        u.cd = F.cd;
+        u.swing = u.role === 'halberdier' ? 0.4 : 0.3;
         const inv = 1 / Math.max(flat, 0.2);
-        g.hurt(tgt, GUARD.dmg, dx * inv * 2.5, 1, dz * inv * 2.5);
-        g.world.ev({ t: 'melee', x: tgt.x, y: tgt.y + 0.6, z: tgt.z, a: 0 });
+        g.hurt(tgt, F.dmg, dx * inv * F.knock, 1, dz * inv * F.knock);
+        g.world.ev({ t: 'melee', x: tgt.x, y: tgt.y + 0.6, z: tgt.z, a: u.role === 'halberdier' ? 2 : 0 });
       }
       return;
     }
@@ -1993,8 +2106,8 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     return;
   }
 
-  // An archer nobody has posted looks for a place on top of the walls.
-  if (archer && !u.posted) {
+  // One who shoots, and whom nobody has posted, looks for a place on top of the walls.
+  if (shoots && !u.posted) {
     u.postT -= dt;
     if (u.postT <= 0) {
       u.postT = 3 + g.rand() * 2;
@@ -2032,7 +2145,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
 export function tickCrew(g: Game, u: Unit, dt: number): void {
   if (u.inside) {
     // In the tower. Out again at the all-clear - or at once for a weapon that has come free, if this one is of the watch.
-    const forArms = (u.role === 'guard' || u.role === 'archer') && !u.kit && g.res[WEAPON_OF[u.role]] > 0;
+    const forArms = isFighter(u.role) && !u.kit && g.res[WEAPON_OF[u.role]] > 0;
     if (g.sheltering && !forArms && g.world.beacon.hp > 0) {
       u.idle = true;
       u.hurt = 0;
@@ -2042,8 +2155,8 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
     g.world.ev({ t: 'unsheltered', id: u.id, x: u.x, y: u.y, z: u.z });
   }
   // The watch's clothes come off when the weapon is hung back on a rack (or was let go of): not before.
-  if (u.garb !== 0 && !u.armed && !(u.carryN > 0 && (u.carry === WEAPON_OF.guard || u.carry === WEAPON_OF.archer))) u.garb = 0;
-  // A guard or an archer fights once there is a weapon in hand; until then they work, and shelter, like the rest.
+  if (u.garb !== 0 && !u.armed && !(u.carryN > 0 && u.carry !== null && WEAPONS.includes(u.carry))) u.garb = 0;
+  // A fighter fights once the arms are in hand; until then they work, and shelter, like the rest.
   if (fights(u)) {
     tickFighter(g, u, dt);
     return;
@@ -2091,7 +2204,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
 
   // A guard or an archer whose weapon hangs on a rack goes for it first, bell or no bell: the watch
   // is short without them. Whatever they were carrying is set down where they stand.
-  if (g.sheltering && !u.seg && !(t && t.t === 'arm') && (u.role === 'guard' || u.role === 'archer') && !u.kit && g.res[WEAPON_OF[u.role]] > 0) {
+  if (g.sheltering && !u.seg && !(t && t.t === 'arm') && isFighter(u.role) && !u.kit && g.res[WEAPON_OF[u.role]] > 0) {
     releaseTask(g, u);
     if (u.carryN > 0 && u.carry) {
       g.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), u.carry, u.carryN);
@@ -2153,7 +2266,7 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
     if (!t) {
       u.idle = true;
       // Nothing to do at all: off to a seat by the beacon (with empty hands; a guard without a blade stands by).
-      if (!u.sat && u.job === JOB_IDLE && u.role !== 'guard' && u.role !== 'archer' && u.carryN === 0 && !u.kit) {
+      if (!u.sat && u.job === JOB_IDLE && !isFighter(u.role) && u.carryN === 0 && !u.kit) {
         if (u.seat < 0 || !g.seatFaces(u.seat)) u.seat = g.freeSeat(u);
         if (u.seat >= 0) {
           u.task = { t: 'goto', cell: u.seat, hold: 0, shelter: false };
@@ -2189,6 +2302,9 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       break;
     case 'arm':
       tickArm(g, u, dt);
+      break;
+    case 'stoke':
+      tickStoke(g, u, t, dt);
       break;
     case 'goto':
       tickGoto(g, u, t, dt);

@@ -42,10 +42,10 @@
 
 export type SfxName =
   | 'click' | 'error' | 'blueprint' | 'place' | 'chop' | 'treeFall' | 'mine' | 'dig' | 'deposit'
-  | 'collapse' | 'debrisHit' | 'hitUnit' | 'hitBlock' | 'arrow' | 'ballista' | 'catapult' | 'lob' | 'splat'
+  | 'collapse' | 'debrisHit' | 'hitUnit' | 'hitBlock' | 'arrow' | 'quarrel' | 'ballista' | 'catapult' | 'lob' | 'splat'
   | 'explosion' | 'unitDown' | 'enemyDown' | 'horn' | 'bell' | 'arrive' | 'victory' | 'defeat'
   | 'splash' | 'beaconHit' | 'select' | 'order'
-  | 'saw' | 'weave' | 'bellows' | 'smelt' | 'sear' | 'cut' | 'fill'
+  | 'saw' | 'weave' | 'bellows' | 'smelt' | 'anvil' | 'sear' | 'cut' | 'fill'
   | 'spark' | 'vent' | 'mend' | 'kindle' | 'lampOn' | 'lampOff'
   | 'organA' | 'organB';
 
@@ -812,6 +812,28 @@ const SFX: Record<SfxName, SfxDef> = {
       p.noise({ f: 1400, f2: 5200, q: 2.5, dur: 0.16, a: 0.03, g: 1.4 });
       p.noise({ type: 'highpass', f: 6000, dur: 0.11, a: 0.02, g: 0.16 });
       p.tone({ type: 'triangle', f: 240, f2: 140, dur: 0.05, g: 0.3, a: 0.001 });
+    },
+  },
+
+  /** A hammer on hot iron: a bright ring over a dull knock, gone quickly. */
+  anvil: {
+    prio: 0, max: 3, gain: 0.5, wet: 0.16,
+    build(p) {
+      p.tone({ f: 1730, dur: 0.3, g: 0.34, a: 0.001 });
+      p.tone({ f: 2610, dur: 0.22, g: 0.2, a: 0.001 });
+      p.tone({ f: 4180, dur: 0.1, g: 0.1, a: 0.001 });
+      p.tone({ type: 'triangle', f: 260, f2: 150, dur: 0.06, g: 0.5, a: 0.001 });
+      p.noise({ type: 'highpass', f: 3000, dur: 0.03, g: 0.4, a: 0.001 });
+    },
+  },
+
+  /** A crossbow: the flat snap of the string on the stock, then a short hard whip. */
+  quarrel: {
+    prio: 0, max: 4, gain: 0.8, wet: 0.05,
+    build(p) {
+      p.tone({ type: 'square', f: 520, f2: 180, dur: 0.035, g: 0.34, a: 0.001 });
+      p.noise({ type: 'bandpass', f: 2600, f2: 900, q: 3.5, dur: 0.07, a: 0.004, g: 1.1 });
+      p.noise({ type: 'highpass', f: 5200, dur: 0.06, a: 0.01, g: 0.12 });
     },
   },
 

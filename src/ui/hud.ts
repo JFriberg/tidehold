@@ -1,10 +1,10 @@
-import { ALL_RES, BLOCKS, BT, BUILD_CATS, catOf, DIG_DEPTH, FINAL_NIGHT, LAMP_ITEMS, LIMITED, LIMIT_MAX, NIGHT_LEN, PILE_CAPS, RES_NAME, ROLES, WEAPONS, GATHERED, MAX_WORKERS, JOB_BUILD, JOB_CRAFT, JOB_IDLE, costText, recipeFor, type ResKind, type Role, YIELD } from '../sim/config';
+import { ALL_RES, BLOCKS, BT, BUILD_CATS, catOf, DIG_DEPTH, FIGHTERS, FINAL_NIGHT, FURNACE, LAMP_ITEMS, LIMITED, LIMIT_MAX, LOAD, NIGHT_LEN, ORDERS_MOST, PILE_CAPS, RECIPES, RES_NAME, ROLES, WEAPONS, WEAPON_OF, GATHERED, MAX_WORKERS, JOB_BUILD, JOB_CRAFT, JOB_IDLE, costText, isBench, isFighter, recipeFor, resText, type Fighter, type ResKind, type Role, type WorkTool } from '../sim/config';
 import type { Game } from '../sim/game';
 import type { Ev } from '../sim/world';
 import { type Unit, fights } from '../sim/units';
 import { TRADE as ROLE_COLOR } from '../art/palette';
 import type { CmdResult, Command } from '../sim/commands';
-import { BUILD_KEYS, MAX_HEIGHT, PILE_KINDS, type Controls, type Tool } from './controls';
+import { BUILD_KEYS, MAX_HEIGHT, PILE_KINDS, toolOfWork, workOf, type Controls } from './controls';
 import { Thumbs } from './thumbs';
 
 export interface HudHost {
@@ -31,10 +31,10 @@ export interface HudPlayer {
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 const ROLE_LABEL: Record<Role, string> = {
-  builder: 'Builders', woodcutter: 'Woodcutters', forager: 'Foragers', quarrier: 'Quarriers', miner: 'Miners', crafter: 'Crafters', guard: 'Guards', archer: 'Archers',
+  builder: 'Builders', woodcutter: 'Woodcutters', forager: 'Foragers', quarrier: 'Quarriers', miner: 'Miners', crafter: 'Crafters', halberdier: 'Halberdiers', knight: 'Knights', arbalist: 'Arbalists', archer: 'Archers',
 };
 const ROLE_ONE: Record<Role, string> = {
-  builder: 'Builder', woodcutter: 'Woodcutter', forager: 'Forager', quarrier: 'Quarrier', miner: 'Miner', crafter: 'Crafter', guard: 'Guard', archer: 'Archer',
+  builder: 'Builder', woodcutter: 'Woodcutter', forager: 'Forager', quarrier: 'Quarrier', miner: 'Miner', crafter: 'Crafter', halberdier: 'Halberdier', knight: 'Knight', arbalist: 'Arbalist', archer: 'Archer',
 };
 const ROLE_TIP: Record<Role, string> = {
   builder: 'Build and carry: set blocks, take things down, fetch what lies loose and what you point at, and carry it all to the stores.',
@@ -42,29 +42,36 @@ const ROLE_TIP: Record<Role, string> = {
   forager: 'Cutting flax in a gather area.',
   quarrier: 'Digging marked ground, or breaking boulders in a gather area.',
   miner: 'Working a mine, or the outcrops and vents in a gather area.',
-  crafter: 'Work the sawhorse, loom, furnace and lamp bench: logs into planks, flax into rope, ore and brimstone into iron, iron and brimstone into brimglass.',
-  guard: `Fight hand to hand and hold a post. Each fetches a blade from a weapon rack and puts on a guard's coat there; until a rack has one they build and carry. Blades are forged at a furnace: ${costText(recipeFor('blade')!.r.in)}.`,
-  archer: `Shoot from a distance, farther from up high. Each fetches a bow from a weapon rack and puts on an archer's hood there; until a rack has one they build and carry. Bows are made at a sawhorse: ${costText(recipeFor('bow')!.r.in)}.`,
+  crafter: 'Work the sawhorse, the loom and the benches, and keep the furnace fed: logs into planks, flax into rope, and whatever you have asked a bench to make. The furnace smelts by itself.',
+  halberdier: `Fight hand to hand with a long reach, and hold a post. Each fetches a halberd and a helm from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('halberd')!.r.in)}.`,
+  knight: `Shield, sword and full helm: slow to bring down, and the shield turns part of every blow. Each fetches theirs from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('sword')!.r.in)}.`,
+  arbalist: `Shoot a crossbow: slower than a bow, but it hits harder and carries farther. Each fetches one from a weapon rack; until a rack has one they build and carry. Made at the armourer's bench: ${costText(recipeFor('crossbow')!.r.in)}.`,
+  archer: `Shoot from a distance, farther from up high. Each fetches a bow and quiver from a weapon rack; until a rack has one they build and carry. Made at the bowyer's bench: ${costText(recipeFor('bow')!.r.in)}.`,
 };
 /** The standing work in the Work panel, top to bottom: the two jobs every hold has, and the watch. */
-const WORK_ROWS: readonly { key: 'build' | 'craft' | 'guard' | 'archer'; icon: Role; label: string; tip: string }[] = [
+const WORK_ROWS: readonly { key: 'build' | 'craft' | Fighter; icon: Role; label: string; tip: string }[] = [
   { key: 'build', icon: 'builder', label: 'Build & carry', tip: `Build & carry|${ROLE_TIP.builder} The number on the right is the most hands this may have; the one before it, how many it has now.` },
   { key: 'craft', icon: 'crafter', label: 'Workshops', tip: `Workshops|${ROLE_TIP.crafter} The number on the right is the most hands the workshops may have.` },
-  { key: 'guard', icon: 'guard', label: 'Guards', tip: `Guards|${ROLE_TIP.guard}` },
-  { key: 'archer', icon: 'archer', label: 'Archers', tip: `Archers|${ROLE_TIP.archer}` },
+  ...FIGHTERS.map((f) => ({ key: f, icon: f as Role, label: ROLE_LABEL[f], tip: `${ROLE_LABEL[f]}|${ROLE_TIP[f]}` })),
 ];
+/** The tools that mark out work: the ninth section of the menu. */
+const WORK_TOOL: Record<WorkTool, { icon: string; label: string; key: string; tip: string }> = {
+  area: { icon: 'i-area', label: 'Gather', key: 'J', tip: 'Gather area|Drag out an area on the ground, choose what is gathered there - logs, flax, gravel, ore, brimglass, in any mix - and the most hands it may have. Nothing is gathered anywhere else.' },
+  dig: { icon: 'i-dig', label: 'Dig', key: 'G', tip: `Dig|Lower the ground: quarries, ditches, pits. The depth counts from the highest ground you drag over and nothing is dug below that level, so the floor comes out even; a pit with no way to walk out gets a ladder at its edge. Soil gives nothing; every cube of rock is one load of ${LOAD} gravel, ore or brimglass, and the digger carries it to a stockpile and comes back. A tree on dug ground goes over, a boulder falls in and may break. Each drag is a place of work of its own, with as many hands as you give it.` },
+  mine: { icon: 'i-tunnel', label: 'Mine', key: 'U', tip: `Mine|Go into the ground for what is in it. Point at a bank or a pit wall and drag into it for a drift, or drag across open ground to cut a way down; R / F slope it. Shift-drag from a wall opens a gallery, a level room. Every cube of rock is a load of ${LOAD}; the lodes of ore and brimglass lie in clusters, thicker the deeper it goes. Away from the shore a mine may go below the tide line. C cuts the view open so you can see inside.` },
+  fill: { icon: 'i-fill', label: 'Fill', key: 'T', tip: `Fill|${BLOCKS[BT.Earth].desc} Drag over the ground; drag again to go higher.|Costs nothing` },
+  level: { icon: 'i-level', label: 'Level', key: 'L', tip: 'Level|Flatten ground. Drag over it: all of it is brought to the height of the cell the drag starts on - dug down where it stands higher, filled up with spoil where it lies lower. A tree or a boulder on ground that is dug comes down.' },
+};
 const AREA_ICON: Record<string, string> = { gather: 'i-area', dig: 'i-dig', mine: 'i-tunnel', fill: 'i-fill', level: 'i-level' };
 const AREA_TIP: Record<string, string> = {
-  gather: 'A gather area. The switches under it say what is gathered here: logs, flax, gravel, ore, brimstone. Click its name to look at it.',
+  gather: 'A gather area. The switches under it say what is gathered here: logs, flax, gravel, ore, brimglass. Click its name to look at it.',
   dig: 'Ground marked to be dug. It closes by itself when the digging is done.',
   mine: 'A mine. It closes by itself when all of it is dug out.',
   fill: 'Ground to be filled with earth. It closes by itself when it is filled.',
   level: 'Ground to be levelled. It closes by itself when it is level.',
 };
-/** The materials: what the bar along the top counts. Weapons and lamps are counted where they are kept. */
-const BAR: readonly ResKind[] = ALL_RES.filter((k) => !WEAPONS.includes(k) && !LAMP_ITEMS.includes(k));
 /** The stores panel, top to bottom: each raw thing above what is made of it, then the weapons, then the lamps. */
-const STORE_ROWS: readonly ResKind[] = ['logs', 'wood', 'gravel', 'stone', 'ore', 'iron', 'brim', 'glass', 'flax', 'rope', 'blade', 'bow', 'relay', 'sear', 'spark', 'mend', 'kindle'];
+const STORE_ROWS: readonly ResKind[] = ['logs', 'wood', 'gravel', 'stone', 'ore', 'brim', 'iron', 'parts', 'flax', 'rope', 'halberd', 'sword', 'crossbow', 'bow', 'relay', 'sear', 'spark', 'mend', 'kindle'];
 /** How much one press of a stepper changes what is enough: a stack of it, or one weapon. */
 const limitStep = (k: ResKind): number => (WEAPONS.includes(k) ? 1 : PILE_CAPS[k]);
 const TOOL_ICON: Record<number, string> = {
@@ -73,6 +80,7 @@ const TOOL_ICON: Record<number, string> = {
   [BT.Sawhorse]: 'i-b-sawhorse', [BT.Loom]: 'i-b-loom', [BT.Furnace]: 'i-b-furnace', [BT.Ballista]: 'i-b-ballista',
   [BT.Catapult]: 'i-b-catapult', [BT.Keg]: 'i-b-keg', [BT.Spikes]: 'i-b-spikes', [BT.Brazier]: 'i-b-brazier', [BT.Ward]: 'i-b-ward',
   [BT.Span]: 'i-b-span', [BT.Bench]: 'i-b-bench', [BT.Relay]: 'i-b-relay', [BT.Spark]: 'i-b-spark', [BT.Mend]: 'i-b-mend', [BT.Kindler]: 'i-b-kindler',
+  [BT.Armoury]: 'i-b-bench', [BT.Bowyer]: 'i-b-bench', [BT.Fitter]: 'i-b-bench', [BT.Door]: 'i-b-gate', [BT.IronGate]: 'i-b-gate', [BT.LongStairs]: 'i-b-stairs',
 };
 /** One choice on a ring. `off` says why it cannot be chosen now; it is then shown but does nothing. */
 export interface RingItem {
@@ -88,19 +96,20 @@ export interface RingItem {
 }
 /** The picture that stands for each kind of thing a store can hold. */
 export const RES_ICON: Record<ResKind, string> = {
-  wood: 'i-wood', logs: 'i-logs', stone: 'i-stone', gravel: 'i-gravel', ore: 'i-ore', iron: 'i-iron', flax: 'i-flax', rope: 'i-rope', brim: 'i-brim', glass: 'i-glass',
-  blade: 'i-blade', bow: 'i-bow', relay: 'i-b-relay', sear: 'i-b-ward', spark: 'i-b-spark', mend: 'i-b-mend', kindle: 'i-b-kindler',
+  wood: 'i-wood', logs: 'i-logs', stone: 'i-stone', gravel: 'i-gravel', ore: 'i-ore', iron: 'i-iron', flax: 'i-flax', rope: 'i-rope', brim: 'i-brim', parts: 'i-parts',
+  halberd: 'i-halberd', sword: 'i-blade', crossbow: 'i-crossbow', bow: 'i-bow', relay: 'i-b-relay', sear: 'i-b-ward', spark: 'i-b-spark', mend: 'i-b-mend', kindle: 'i-b-kindler',
 };
 const TOOL_LABEL: Record<number, string> = {
   [BT.Stone]: 'Stone', [BT.Wood]: 'Timber', [BT.Stairs]: 'Stairs', [BT.Gate]: 'Gate', [BT.Depot]: 'Stockpile',
   [BT.Corner]: 'Rounded', [BT.Pillar]: 'Pillar', [BT.Winder]: 'Winder', [BT.Long]: 'Long', [BT.Rack]: 'Rack',
   [BT.Sawhorse]: 'Sawhorse', [BT.Loom]: 'Loom', [BT.Furnace]: 'Furnace', [BT.Ballista]: 'Ballista',
   [BT.Catapult]: 'Catapult', [BT.Keg]: 'Keg', [BT.Spikes]: 'Spikes', [BT.Brazier]: 'Brazier', [BT.Ward]: 'Sear',
-  [BT.Span]: 'Bridge', [BT.Bench]: 'Bench', [BT.Relay]: 'Relay', [BT.Spark]: 'Spark', [BT.Mend]: 'Mend', [BT.Kindler]: 'Kindle',
+  [BT.Span]: 'Bridge', [BT.Bench]: 'Lamp bench', [BT.Relay]: 'Relay', [BT.Spark]: 'Spark', [BT.Mend]: 'Mend', [BT.Kindler]: 'Kindle',
   [BT.Loop]: 'Loop', [BT.LoopL]: 'Corner loop', [BT.LoopT]: 'Tee loop', [BT.LoopX]: 'Cross loop', [BT.Niche]: 'Niche',
   [BT.Bay]: 'Bay', [BT.LongBay]: 'Long bay', [BT.RoundEnd]: 'Round end', [BT.Corbel]: 'Corbel', [BT.CorbelL]: 'Corner corbel',
   [BT.Ledge]: 'Ledge', [BT.Coping]: 'Coping', [BT.Cap]: 'Cap', [BT.Parapet]: 'Parapet', [BT.ParapetL]: 'Corner parapet',
   [BT.Pier]: 'Pier', [BT.Bollard]: 'Bollard',
+  [BT.Armoury]: 'Armourer', [BT.Bowyer]: 'Bowyer', [BT.Fitter]: 'Fitter', [BT.Door]: 'Door', [BT.IronGate]: 'Iron gate', [BT.LongStairs]: 'Long stairs',
 };
 /** The line icon that stands for a piece until its picture is drawn (and if it cannot be). */
 const iconOf = (type: BT): string => TOOL_ICON[type] ?? 'i-b-stone';
@@ -109,11 +118,10 @@ const PITCH_LABEL = ['down', 'level', 'up'];
 const HOLD_MS = 240;
 /** How long a section stays up after its key was pressed. */
 const SECTION_BRIEF_MS = 1500;
-/** What a raw material waits for: the workshop that turns it into something you can build with. */
-const RAW_SHOP: Partial<Record<ResKind, { type: BT; name: string }>> = {
-  logs: { type: BT.Sawhorse, name: 'sawhorse' },
-  flax: { type: BT.Loom, name: 'loom' },
-  ore: { type: BT.Furnace, name: 'furnace' },
+/** One of each thing a bench makes, with its article: for saying what a hand is at. */
+const RES_ONE_A: Partial<Record<ResKind, string>> = {
+  halberd: 'a halberd', sword: 'a sword and shield', crossbow: 'a crossbow', bow: 'a bow', parts: 'a metal part',
+  relay: 'a relay lamp', sear: 'a sear ward', spark: 'a spark ward', mend: 'a mend ward', kindle: 'a kindling ward',
 };
 const RAIDER_NAME: Record<string, [string, string]> = {
   scuttler: ['scuttler', 'scuttlers'], breaker: ['breaker', 'breakers'], lobber: ['lobber', 'lobbers'], maw: ['maw', 'maws'],
@@ -131,7 +139,7 @@ function esc(s: string): string {
 /** Everything drawn in HTML over the 3D view while a game is running. */
 export class Hud {
   private game: Game;
-  private readonly resEl: Record<ResKind | 'crew', { root: HTMLElement; b: HTMLElement; i: HTMLElement; last: number }>;
+  private readonly crewEl: { root: HTMLElement; b: HTMLElement; i: HTMLElement; last: number };
   private readonly workEl = new Map<string, { has: HTMLElement; count: HTMLElement }>();
   private readonly areaEl = new Map<number, { row: HTMLElement; has: HTMLElement; max: HTMLElement; left: HTMLElement; chips: HTMLElement[] }>();
   private areaKey = '';
@@ -147,6 +155,11 @@ export class Hud {
   private readonly section = $('section');
   private sectionAt = -1;
   private readonly sectionEl = new Map<BT, HTMLButtonElement>();
+  private readonly sectionWork = new Map<WorkTool, HTMLButtonElement>();
+  /** The work tool the ninth section's button shows. */
+  private quickWork: WorkTool | '' = '';
+  /** The cards of the work tools in the palette. */
+  private readonly cardWork = new Map<WorkTool, HTMLElement>();
   /** The mouse button is still down from the hold that opened it: letting go over a piece takes that piece. */
   private sectionHeld = false;
   private sectionTimer = 0;
@@ -170,7 +183,6 @@ export class Hud {
   private lastHint = '';
   private lastSel = '';
   private lastClock = '';
-  private lastLight = '';
   private lastRaid = '';
   private lastNote = '';
   private lastNoteT = -10;
@@ -178,12 +190,9 @@ export class Hud {
 
   constructor(private readonly controls: Controls, private readonly host: HudHost, game: Game) {
     this.game = game;
-    const chip = (id: string): { root: HTMLElement; b: HTMLElement; i: HTMLElement; last: number } => {
-      const root = $(id);
-      return { root, b: root.querySelector('b')!, i: root.querySelector('i')!, last: -1 };
-    };
-    this.resEl = { crew: chip('res-crew') } as typeof this.resEl;
-    for (const k of BAR) this.resEl[k] = chip(`res-${k}`);
+    // (The bar along the top counts the crew and nothing else: what the hold has is seen on its stockpiles.)
+    const crewRoot = $('res-crew');
+    this.crewEl = { root: crewRoot, b: crewRoot.querySelector('b')!, i: crewRoot.querySelector('i')!, last: -1 };
     this.dial = $<HTMLCanvasElement>('dial').getContext('2d')!;
     this.buildRoles();
     this.buildToolbar();
@@ -203,12 +212,12 @@ export class Hud {
   attach(game: Game): void {
     this.game = game;
     this.notes.textContent = '';
-    for (const k of Object.values(this.resEl)) k.last = -1;
+    this.crewEl.last = -1;
     this.lastSel = '';
     // (Forgotten, not just emptied: the line on screen may still say what the last game left there.)
     this.lastRaid = '?';
     this.lastClock = '';
-    this.lastLight = '?';
+    this.closeThing();
     for (const el of this.storeEl.values()) el.last = '';
     $<HTMLInputElement>('chk-shelter').checked = game.autoShelter;
     $<HTMLInputElement>('chk-rebuild').checked = game.autoRebuild;
@@ -234,7 +243,7 @@ export class Hud {
       box.appendChild(row);
       const step = (dir: number, shift: boolean): void => {
         const by = (shift ? 5 : 1) * dir;
-        if (def.key === 'guard' || def.key === 'archer') this.host.issue({ k: 'role', role: def.key, delta: by }, sfx);
+        if (def.key !== 'build' && def.key !== 'craft') this.host.issue({ k: 'role', role: def.key, delta: by }, sfx);
         else this.host.issue({ k: 'job', job: def.key, max: Math.max(0, Math.min(MAX_WORKERS, Math.min(this.game.jobMax[def.key], this.game.crew + 5) + by)) }, sfx);
       };
       row.querySelector('.plus')!.addEventListener('click', (e) => step(1, (e as MouseEvent).shiftKey));
@@ -242,7 +251,7 @@ export class Hud {
       // Clicking the name selects everyone at that work.
       row.querySelector('.name')!.addEventListener('click', () => {
         const at = def.key === 'build' ? JOB_BUILD : def.key === 'craft' ? JOB_CRAFT : -1;
-        const ids = this.game.units.filter((u) => u.alive && u.team === 0 && (at < 0 ? u.role === def.key : u.job === at && u.role !== 'guard' && u.role !== 'archer')).map((u) => u.id);
+        const ids = this.game.units.filter((u) => u.alive && u.team === 0 && (at < 0 ? u.role === def.key : u.job === at && !isFighter(u.role))).map((u) => u.id);
         this.controls.select(ids);
         this.host.sfx('click');
       });
@@ -347,15 +356,12 @@ export class Hud {
       return g;
     };
     let row = group();
-    const add = (key: string, icon: string, label: string, hotkey: string, tip: string, tool: Tool): void => {
-      row.appendChild(make(key, icon, label, hotkey, tip, () => this.controls.setTool(tool)));
-    };
     const sep = (): void => {
       const s = document.createElement('div');
       s.className = 'tsep';
       row.appendChild(s);
     };
-    add('select', 'i-select', 'Select', 'Esc', 'Select|Click or drag a box around your crew, then right-click to send them somewhere, or at a raider. Click a tree, the ground, a block or a stockpile for what can be done with it.', { kind: 'select' });
+    row.appendChild(make('select', 'i-select', 'Select', 'Esc', 'Select|Click or drag a box around your crew, then right-click to send them somewhere, or at a raider. Click a tree, the ground, a block, a stockpile, a bench or the beacon for what can be done with it.', () => this.controls.setTool({ kind: 'select' })));
     sep();
     // The nine sections, on the keys 1-9: each shows the piece of it that was taken up last.
     this.quickEl.length = 0;
@@ -397,7 +403,9 @@ export class Hud {
           return;
         }
         this.closeSection();
-        this.controls.setTool({ kind: 'build', type: this.controls.quick[i] });
+        // (Taking up the tool in hand again puts it down.)
+        if (BUILD_CATS[i].work) this.controls.setTool(toolOfWork(this.controls.workTool));
+        else this.controls.setTool({ kind: 'build', type: this.controls.quick[i] });
         this.host.sfx('click');
       });
       b.addEventListener('contextmenu', (e) => {
@@ -420,15 +428,9 @@ export class Hud {
       if (t && (this.section.contains(t) || this.quickEl.some((q) => q.contains(t)))) return;
       this.closeSection();
     });
-    row.appendChild(make('build', 'i-palette', 'All', 'Tab', 'Everything that can be built|Opens all nine sections at once: walls, round stone, loops, wall tops, ways, stores, works, engines and wards, each piece with its picture and what it costs. The piece you take is the one its section keeps on its key.|Tab opens it and goes on to the next section \u00b7 P takes up the piece under the cursor', () => this.controls.togglePalette()));
+    row.appendChild(make('build', 'i-palette', 'All', 'Tab', 'Everything that can be built|Opens all nine sections at once: stone, timber, masonry, stairs, ways, works, war, lamps and the tools that mark out work, each piece with its picture and what it costs. The piece you take is the one its section keeps on its key.|Tab opens it and goes on to the next section \u00b7 P takes up the piece under the cursor', () => this.controls.togglePalette()));
     row = group();
-    add('dig', 'i-dig', 'Dig', 'G', `Dig|Lower the ground one level at a time: quarries, ditches, level building ground. Soil gives nothing. Every cell of rock gives ${YIELD.min} to ${YIELD.max} gravel, and one with a lode in it ore or brimstone as well. Each drag is a place of work of its own, with as many hands as you give it.`, { kind: 'dig' });
-    add('mine', 'i-tunnel', 'Mine', 'U', 'Mine|Go into the ground for what is in it. Point at a bank or a pit wall and drag into it for a drift, or drag across open ground to cut a way down; R / F slope it. Shift-drag from a wall opens a gallery. The deeper, the more every cell gives.', { kind: 'mine' });
-    const earth = BLOCKS[BT.Earth];
-    add(`b${BT.Earth}`, 'i-fill', 'Fill', 'T', `Fill|${earth.desc} Drag over the ground; drag again to go higher.|Costs nothing`, { kind: 'build', type: BT.Earth });
-    add('level', 'i-level', 'Level', 'L', 'Level|Flatten ground. Drag over it: all of it is brought to the height of the cell the drag starts on - dug down where it stands higher, filled up with spoil where it lies lower.', { kind: 'level' });
-    add('area', 'i-area', 'Gather', 'J', 'Gather area|Drag out an area on the ground, choose what is gathered there - logs, flax, gravel, ore, brimstone, in any mix - and the most hands it may have. Nothing is gathered anywhere else.', { kind: 'area' });
-    add('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and mine marks, or mark built blocks to be salvaged by builders (you get the material back).', { kind: 'erase' });
+    row.appendChild(make('erase', 'i-erase', 'Take down', 'X', 'Take down|Withdraw blueprints and mine marks, or mark built blocks to be salvaged by builders (you get the material back).', () => this.controls.setTool({ kind: 'erase' })));
     sep();
     row.appendChild(make('cut', 'i-cut', 'Cutaway', 'C', 'Cutaway|Cut the view open at a level, leaving out everything above it, to see into mines and pits. The , and . keys move the cut down and up.', () => this.controls.toggleCut()));
 
@@ -511,7 +513,23 @@ export class Hud {
       el.appendChild(head);
       const row = document.createElement('div');
       row.className = 'sec-cards';
-      for (const type of cat.pieces) {
+      this.sectionWork.clear();
+      for (const work of cat.work ?? []) {
+        // The tools that mark out work: a line icon each, and the key that also takes it up.
+        const b = this.workCard(work);
+        const take = (): void => {
+          this.controls.takeWork(work);
+          this.host.sfx('click');
+          this.closeSection();
+        };
+        b.addEventListener('click', take);
+        b.addEventListener('pointerup', () => {
+          if (this.sectionHeld) take();
+        });
+        row.appendChild(b);
+        this.sectionWork.set(work, b);
+      }
+      for (const type of cat.work ? [] : cat.pieces) {
         const def = BLOCKS[type];
         const b = document.createElement('button');
         b.className = 'pcard';
@@ -533,7 +551,7 @@ export class Hud {
         this.loadPicture(b, type);
       }
       el.appendChild(row);
-      this.thumbs.first(cat.pieces);
+      if (!cat.work) this.thumbs.first(cat.pieces);
     }
     el.classList.remove('hidden');
     el.classList.toggle('brief', brief);
@@ -555,6 +573,16 @@ export class Hud {
     this.quickEl.forEach((q, i) => q.classList.toggle('open', i === at));
     this.markSection();
     if (brief) this.sectionTimer = window.setTimeout(() => this.closeSection(), SECTION_BRIEF_MS);
+  }
+
+  /** The card of one of the tools that mark out work, for a section or the palette. */
+  private workCard(work: WorkTool): HTMLButtonElement {
+    const def = WORK_TOOL[work];
+    const b = document.createElement('button');
+    b.className = 'pcard wcard';
+    b.dataset.tip = def.tip;
+    b.innerHTML = `<svg class="ph"><use href="#${def.icon}" /></svg><span class="pname">${def.label}</span><span class="pcost"><span>key ${def.key}</span></span>`;
+    return b;
   }
 
   /** Put the open section away. Returns whether one was open (and not just flashing by). */
@@ -579,18 +607,33 @@ export class Hud {
       b.classList.toggle('on', type === piece);
       b.classList.toggle('cant', !this.game.canAfford(this.game.costFor(type)));
     }
+    const work = workOf(t);
+    for (const [w, b] of this.sectionWork) b.classList.toggle('on', w === work);
   }
 
   /** Bring the nine kept pieces up to date with what the controls keep on the keys. */
   private showQuick(): void {
     const quick = this.controls.quick;
     for (let i = 0; i < this.quickEl.length; i++) {
+      const cat = BUILD_CATS[i];
+      if (cat.work) {
+        // The ninth section: the tool for marking out work that was used last.
+        const work = this.controls.workTool;
+        if (this.quickWork === work) continue;
+        this.quickWork = work;
+        const def = WORK_TOOL[work];
+        const b = this.quickEl[i];
+        b.className = `tool quick work${this.sectionAt === i ? ' open' : ''}`;
+        delete b.dataset.piece;
+        b.dataset.tip = `${def.tip.split('|').slice(0, 2).join('|')}|${cat.name}: hold, right-click or press ${BUILD_KEYS[i]} again for the other ${cat.work.length - 1} \u00b7 key ${def.key}`;
+        b.innerHTML = `<svg><use href="#${def.icon}" /></svg><span class="key">${BUILD_KEYS[i]}</span><span class="more"></span><span class="lbl">${def.label}</span>`;
+        continue;
+      }
       const type = quick[i];
       if (this.quickType[i] === type) continue;
       this.quickType[i] = type;
       const b = this.quickEl[i];
       const def = BLOCKS[type];
-      const cat = BUILD_CATS[i];
       b.className = `tool quick${this.sectionAt === i ? ' open' : ''}`;
       b.dataset.piece = String(type);
       b.dataset.tip = `${def.name}|${def.desc}|${costText(this.game.costFor(type)) || 'Costs nothing'} \u00b7 ${cat.name}: hold, right-click or press ${BUILD_KEYS[i]} again for the other ${cat.pieces.length - 1}`;
@@ -604,8 +647,18 @@ export class Hud {
     if (cat === this.shownCat) return;
     this.shownCat = cat;
     this.cardEl.clear();
+    this.cardWork.clear();
     this.cards.textContent = '';
-    const pieces = BUILD_CATS[cat].pieces;
+    for (const work of BUILD_CATS[cat].work ?? []) {
+      const b = this.workCard(work);
+      b.addEventListener('click', () => {
+        this.controls.takeWork(work);
+        this.host.sfx('click');
+      });
+      this.cards.appendChild(b);
+      this.cardWork.set(work, b);
+    }
+    const pieces = BUILD_CATS[cat].work ? [] : BUILD_CATS[cat].pieces;
     for (const type of pieces) {
       const def = BLOCKS[type];
       const b = document.createElement('button');
@@ -728,7 +781,6 @@ export class Hud {
       this.host.sfx('click');
     });
     $('btn-stores-close').addEventListener('click', () => this.toggleStores(false));
-    $('btn-revive').addEventListener('click', () => this.host.issue({ k: 'revive' }, (r) => this.host.sfx(r.n ? 'click' : 'error')));
     this.buildStores();
     $<HTMLInputElement>('chk-shelter').addEventListener('change', (e) => {
       this.host.issue({ k: 'opt', shelter: (e.target as HTMLInputElement).checked });
@@ -756,9 +808,19 @@ export class Hud {
           this.closePileMenu();
           this.dismissStamp = e.timeStamp;
         }
+        if (this.thing && !(e.target as HTMLElement).closest('#thingpanel')) {
+          this.closeThing();
+          this.dismissStamp = e.timeStamp;
+        }
       },
       true,
     );
+    // The panel of a bench, the furnace or the beacon: its buttons say what they do in `data-act`.
+    $('thingpanel').addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+      if (b && !b.classList.contains('off')) this.thingAct(b.dataset.act!, b.dataset.arg ?? '');
+      else if (b) this.host.sfx('error');
+    });
     // Tooltips for anything with a data-tip: "Title|text|cost" or just text.
     const hud = $('hud');
     hud.addEventListener('pointerover', (e) => {
@@ -816,11 +878,13 @@ export class Hud {
         el.querySelector('.pkey')!.textContent = slot >= 0 ? BUILD_KEYS[slot] : '';
       }
     }
-    const key = t.kind === 'build' ? `b${t.type}` : t.kind;
-    for (const [k, el] of this.toolEl) el.classList.toggle('on', k === key);
-    this.quickEl.forEach((el, i) => el.classList.toggle('on', c.quick[i] === piece));
-    // An open section goes when another tool is taken up; a piece of its own keeps it up to date.
-    if (this.sectionAt >= 0 && !this.sectionTimer && (t.kind !== 'build' || catOf(piece) !== this.sectionAt)) this.closeSection();
+    const work = workOf(t);
+    for (const [w, el] of this.cardWork) el.classList.toggle('on', w === work);
+    for (const [k, el] of this.toolEl) el.classList.toggle('on', k === t.kind);
+    this.quickEl.forEach((el, i) => el.classList.toggle('on', BUILD_CATS[i].work ? work !== null : c.quick[i] === piece));
+    // An open section goes when another tool is taken up; a thing of its own keeps it up to date.
+    const mine = work ? BUILD_CATS.findIndex((cat) => !!cat.work) : t.kind === 'build' ? catOf(piece) : -1;
+    if (this.sectionAt >= 0 && !this.sectionTimer && mine !== this.sectionAt) this.closeSection();
     this.markSection();
     // The palette's own button is lit while it is open, or while the piece in hand is not on the bar.
     this.toolEl.get('build')!.classList.toggle('on', c.paletteOpen || (piece !== BT.None && piece !== BT.Earth && !c.quick.includes(piece)));
@@ -914,7 +978,7 @@ export class Hud {
       } else {
         const note = document.createElement('span');
         note.className = 'lim dim';
-        note.textContent = k === 'gravel' ? 'counts as stone' : k === 'glass' || LAMP_ITEMS.includes(k) ? 'made to order' : '';
+        note.textContent = k === 'gravel' ? 'set into stone' : k === 'iron' ? 'from the furnace' : 'made to order';
         row.appendChild(note);
       }
       rows.appendChild(row);
@@ -949,8 +1013,8 @@ export class Hud {
         el.val.textContent = lim === undefined ? '\u221e' : String(lim);
         el.val.classList.toggle('hit', lim !== undefined && g.atCap(k));
       }
-      // The lamps and brimglass take a line only when there are some.
-      const quiet = (LAMP_ITEMS.includes(k) || k === 'glass') && kept + about === 0;
+      // What is made to order takes a line only when there is some.
+      const quiet = (LAMP_ITEMS.includes(k) || WEAPONS.includes(k) || k === 'parts') && kept + about + borne === 0;
       el.row.classList.toggle('hidden', quiet);
       el.row.classList.toggle('full', kept > 0 && room <= 0);
       if (kept > 0 && room <= 0) el.row.dataset.tip = `No stockpile has room for more ${RES_NAME[k]}: build another, or set one aside for it.`;
@@ -1058,6 +1122,147 @@ export class Hud {
     return true;
   }
 
+  // ---- the panel of a bench, the furnace or the beacon -------------------------------------
+
+  /** What the open panel is about: a bench or the furnace (its block), or the beacon. Null when it is shut. */
+  private thing: { kind: 'bench' | 'furnace' | 'beacon'; block: number } | null = null;
+  private thingSig = '';
+
+  /** Open the panel of a bench (what it is asked to make) or of the furnace (what is in it), at a point on screen. */
+  blockPanel(id: number, x: number, y: number): void {
+    const b = this.game.world.blocks[id];
+    if (!b) return;
+    this.openThing({ kind: b.type === BT.Furnace ? 'furnace' : 'bench', block: id }, x, y);
+  }
+
+  /** Open the beacon's panel: the souls by its lamp, how far each in the making has come, and the calling of them. */
+  beaconPanel(x: number, y: number): void {
+    this.openThing({ kind: 'beacon', block: 0 }, x, y);
+  }
+
+  private openThing(thing: NonNullable<Hud['thing']>, x: number, y: number): void {
+    this.closePileMenu();
+    this.thing = thing;
+    this.thingSig = '';
+    const el = $('thingpanel');
+    el.classList.remove('hidden');
+    this.updateThing();
+    // Beside the point that was clicked, and inside the window.
+    const frame = $('hud').getBoundingClientRect();
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const px = Math.max(8, Math.min(frame.width - w - 8, x - frame.left + 18));
+    const py = Math.max(8, Math.min(frame.height - h - 8, y - frame.top - h / 2));
+    el.style.left = `${Math.round(px)}px`;
+    el.style.top = `${Math.round(py)}px`;
+  }
+
+  /** Is the panel of a bench, the furnace or the beacon open? */
+  get thingOpen(): boolean {
+    return this.thing !== null;
+  }
+
+  /** Shut the panel. Returns whether it was open. */
+  closeThing(): boolean {
+    if (!this.thing) return false;
+    this.thing = null;
+    $('thingpanel').classList.add('hidden');
+    return true;
+  }
+
+  private thingAct(act: string, arg: string): void {
+    const t = this.thing;
+    if (!t) return;
+    const sfx = (r: CmdResult): void => this.host.sfx(r.n ? 'click' : 'error');
+    if (act === 'close') this.closeThing();
+    else if (act === 'more' || act === 'less') this.host.issue({ k: 'order', block: t.block, out: arg as ResKind, delta: act === 'more' ? 1 : -1 }, sfx);
+    else if (act === 'pickup') {
+      this.host.issue({ k: 'erase', block: t.block }, sfx);
+      this.closeThing();
+    } else if (act === 'call') this.host.issue(arg ? { k: 'revive', which: arg as 'new' | 'fallen' } : { k: 'revive' }, sfx);
+    if (act !== 'close' && act !== 'pickup') this.thingSig = '';
+  }
+
+  /** Bring the open panel up to date: it is drawn again whenever what it shows has changed. */
+  private updateThing(): void {
+    const t = this.thing;
+    if (!t) return;
+    const g = this.game;
+    const el = $('thingpanel');
+    const bar = (share: number, cls = ''): string => `<div class="tbar ${cls}"><div style="width:${(Math.max(0, Math.min(1, share)) * 100).toFixed(0)}%"></div></div>`;
+    const head = (title: string, sub: string): string => `<div class="thead"><b>${title}</b><button class="link" data-act="close">Close</button></div>${sub ? `<div class="tsub dim">${sub}</div>` : ''}`;
+    const chips = (cost: Partial<Record<ResKind, number>>): string =>
+      ALL_RES.filter((k) => cost[k]).map((k) => `<span class="${g.res[k] >= cost[k]! ? '' : 'lack'}" title="${resText(k, cost[k]!)} - ${g.res[k]} in store"><svg><use href="#${RES_ICON[k]}" /></svg>${cost[k]}</span>`).join('');
+    let html = '';
+    if (t.kind === 'beacon') {
+      const ready = g.soulsReady();
+      const full = g.crew >= MAX_WORKERS;
+      const rows: string[] = [];
+      const call = (which: 'new' | 'fallen', n: number, label: string): string =>
+        `<button class="tbtn${n > 0 && !full ? '' : ' off'}" data-act="call" data-arg="${which}">${label}</button>`;
+      rows.push(`<div class="trow"><svg><use href="#i-spirit" /></svg><span class="nm">New souls by the lamp</span><b>${ready.fresh}</b>${call('new', ready.fresh, 'Call out')}</div>`);
+      rows.push(`<div class="trow"><svg><use href="#i-revive" /></svg><span class="nm">Fallen, made again</span><b>${ready.fallen}</b>${call('fallen', ready.fallen, 'Call back')}</div>`);
+      if (ready.fallen > 0) rows.push(`<div class="tsub dim">${esc(g.soulNames.filter((n) => n).join(', '))}</div>`);
+      // Each of the fallen is made again by itself: how far each has come.
+      for (const m of g.making) {
+        const share = (g.time - m.born) / Math.max(1, m.due - m.born);
+        rows.push(`<div class="trow making"><span class="nm">${esc(m.name || 'One of the crew')}</span>${bar(share)}<span class="when">dawn of day ${m.day}</span></div>`);
+      }
+      const next = g.nextSoul();
+      const room = g.crew + g.souls + g.making.length < MAX_WORKERS;
+      rows.push(`<div class="trow making"><span class="nm">Next new soul</span>${bar(room ? next : 0, 'new')}<span class="when">${room ? 'at dawn' : 'no room'}</span></div>`);
+      const cairns = g.world.cairns.filter((c) => c.lit).length;
+      const sub = full
+        ? `The rock feeds no more than ${MAX_WORKERS} hands.`
+        : `The lamp makes a new soul every morning${cairns ? `, and ${cairns === 1 ? 'one more for the cairn light' : `${cairns} more for the cairn lights`} that ${cairns === 1 ? 'burns' : 'burn'} for the hold` : ''}. One of the crew who falls is made again in two full days.`;
+      html = head('The beacon', sub) + rows.join('');
+    } else {
+      const b = g.world.blocks[t.block];
+      if (!b || !b.built) {
+        this.closeThing();
+        return;
+      }
+      const name = BLOCKS[b.type].name;
+      const foot = `<div class="tfoot"><button class="tbtn${b.demolish ? ' off' : ''}" data-act="pickup">Pick it up</button></div>`;
+      if (t.kind === 'furnace') {
+        const ore = b.got?.ore ?? 0, brim = b.got?.brim ?? 0;
+        const going = b.stock < FURNACE.plate && ore >= FURNACE.ore && brim >= FURNACE.brim;
+        const state = b.stock >= FURNACE.plate ? 'The plate is full: the bars must be taken away before it smelts more.' : going ? 'Smelting.' : `Cold: it wants ${FURNACE.ore} ore and ${FURNACE.brim} brimglass for a bar.`;
+        html = head(name, `It smelts by itself: ${FURNACE.ore} ore and ${FURNACE.brim} brimglass make one bar of iron, every ${FURNACE.time} seconds. The crew at the workshops keeps it fed from the stockpiles.`)
+          + `<div class="trow"><svg><use href="#${RES_ICON.ore}" /></svg><span class="nm">Ore</span>${bar(ore / FURNACE.holds)}<b>${ore}</b><span class="of">/ ${FURNACE.holds}</span></div>`
+          + `<div class="trow"><svg><use href="#${RES_ICON.brim}" /></svg><span class="nm">Brimglass</span>${bar(brim / FURNACE.holds)}<b>${brim}</b><span class="of">/ ${FURNACE.holds}</span></div>`
+          + `<div class="trow"><svg><use href="#${RES_ICON.iron}" /></svg><span class="nm">Bars on the plate</span>${bar(b.stock / FURNACE.plate, 'new')}<b>${b.stock}</b><span class="of">/ ${FURNACE.plate}</span></div>`
+          + `<div class="trow making"><span class="nm">This bar</span>${bar(going ? b.work : 0)}<span class="when">${going ? `${Math.max(0, Math.ceil(FURNACE.time * (1 - b.work)))} s` : ''}</span></div>`
+          + `<div class="tsub">${state}</div>` + foot;
+      } else {
+        const queue = b.orders ?? [];
+        const rows = (RECIPES[b.type] ?? []).map((r) => {
+          const asked = queue.filter((k) => k === r.out).length;
+          // ("a sword and shield" -> "Sword and shield")
+          const label = (RES_ONE_A[r.out] ?? RES_NAME[r.out]).replace(/^an? /, '');
+          return `<div class="trow order"><svg><use href="#${RES_ICON[r.out]}" /></svg><span class="nm">${label[0].toUpperCase()}${label.slice(1)}</span><span class="pcost">${chips(r.in)}</span>`
+            + `<button class="tstep${asked > 0 ? '' : ' off'}" data-act="less" data-arg="${r.out}" aria-label="One fewer">&minus;</button><b>${asked}</b>`
+            + `<button class="tstep${queue.length < ORDERS_MOST ? '' : ' off'}" data-act="more" data-arg="${r.out}" aria-label="One more">+</button></div>`;
+        });
+        // The queue itself, in the order it will be made: the first is the one in work.
+        const line = queue.length
+          ? `<div class="tqueue">${queue.map((k, i) => `<span class="${i === 0 ? 'now' : ''}" title="${RES_ONE_A[k] ?? RES_NAME[k]}"><svg><use href="#${RES_ICON[k]}" /></svg></span>`).join('')}</div>`
+          : '';
+        const first = queue.length ? RECIPES[b.type]?.find((r) => r.out === queue[0]) : undefined;
+        const why = !queue.length
+          ? 'Nothing asked for: add work with +.'
+          : g.jobMax.craft === 0
+            ? 'The workshops have no hands: give them some in the Work panel.'
+            : first && !ALL_RES.every((k) => g.res[k] >= (first.in[k] ?? 0))
+              ? `Waiting for material: ${costText(first.in)}.`
+              : '';
+        html = head(name, `Nothing is made here unasked. ${queue.length} of ${ORDERS_MOST} asked for.`) + rows.join('') + line + (why ? `<div class="tsub">${why}</div>` : '') + foot;
+      }
+    }
+    if (html === this.thingSig) return;
+    this.thingSig = html;
+    el.innerHTML = html;
+  }
+
   // ---- other players ------------------------------------------------------------------------
 
   /** Who shares the hold (an empty list in a game of one hides the panel). */
@@ -1111,10 +1316,10 @@ export class Hud {
     if (u.rag) return 'Knocked off their feet';
     const t = u.task;
     if (fights(u)) {
-      if (u.target) return u.role === 'archer' ? 'Shooting' : 'Fighting';
+      if (u.target) return u.role === 'archer' || u.role === 'arbalist' ? 'Shooting' : 'Fighting';
       return u.station >= 0 ? 'Holding a post' : 'Standing watch by the beacon';
     }
-    if (t?.t === 'arm') return u.role === 'archer' ? 'Fetching a bow from a rack' : 'Fetching a blade from a rack';
+    if (t?.t === 'arm') return isFighter(u.role) ? `Fetching ${RES_ONE_A[WEAPON_OF[u.role]]} from a rack` : 'Fetching arms from a rack';
     if (!t) return g.sheltering ? 'Sheltering' : 'Looking for work';
     switch (t.t) {
       case 'build': {
@@ -1126,7 +1331,7 @@ export class Hud {
       }
       case 'gather': {
         const k = g.world.nodes[t.node]?.kind;
-        return k === 'tree' ? 'Felling a tree' : k === 'flax' ? 'Cutting flax' : k === 'ore' ? 'Mining ore' : k === 'brim' ? 'Mining brimstone' : 'Breaking a boulder into gravel';
+        return k === 'tree' ? 'Felling a tree' : k === 'flax' ? 'Cutting flax' : k === 'ore' ? 'Mining ore' : k === 'brim' ? 'Mining brimglass' : 'Breaking a boulder into gravel';
       }
       case 'collect': {
         const piece = g.phys.piece(t.piece);
@@ -1144,8 +1349,12 @@ export class Hud {
         return 'Taking a block down';
       case 'craft': {
         const shop = g.world.blocks[t.block]?.type;
-        return shop === BT.Loom ? 'Working flax into rope' : shop === BT.Furnace ? 'Smelting iron' : shop === BT.Bench ? 'Casting brimglass' : 'Sawing planks';
+        if (shop === BT.Loom) return 'Working flax into rope';
+        if (shop === BT.Sawhorse) return 'Sawing planks';
+        return t.out ? `Making ${RES_ONE_A[t.out] ?? RES_NAME[t.out]} at the ${shop !== undefined ? BLOCKS[shop].name.toLowerCase() : 'bench'}` : 'Working at a bench';
       }
+      case 'stoke':
+        return `Feeding the furnace with ${RES_NAME[t.kind]}`;
       case 'goto':
         return t.shelter ? 'Running for shelter' : 'Going where you sent them';
       case 'escape':
@@ -1233,52 +1442,7 @@ export class Hud {
     if (this.slow > 0) return;
     this.slow = 0.15;
 
-    const need: Partial<Record<ResKind, number>> = g.blueprintNeed();
-    const crafters = g.jobMax.craft;
-    for (const k of BAR) {
-      const el = this.resEl[k];
-      const v = g.res[k];
-      if (v !== el.last) {
-        if (el.last >= 0 && v > el.last) {
-          el.root.classList.remove('bump');
-          void el.root.offsetWidth;
-          el.root.classList.add('bump');
-        }
-        el.last = v;
-        el.b.textContent = String(v);
-      }
-      const raw = RAW_SHOP[k];
-      let short = false;
-      let txt = '';
-      if (raw) {
-        // A raw material that cannot be worked says what it is waiting for.
-        if (v > 0 && !this.hasShop(raw.type)) txt = `no ${raw.name}`;
-        else if (v > 0 && k === 'ore' && g.res.brim < 1) txt = 'no brimstone';
-        else if (v > 0 && crafters === 0) txt = 'no crafter';
-        short = txt !== '';
-      } else {
-        const want = need[k] ?? 0;
-        short = want > v;
-        if (short) txt = `need ${want}`;
-      }
-      // Nowhere left to put more of it: the gatherers of it have stopped.
-      if (!txt && v > 0 && g.roomFor(k) <= 0) txt = 'full';
-      // Or there is as much of it as the keeper set as the most to gather (see the stores panel).
-      else if (!txt && v > 0 && LIMITED.includes(k) && g.atCap(k)) txt = 'max';
-      // What lies on the ground waiting for room is not counted above: a dotted tag says how much there is.
-      const lying = g.looseTotal(k);
-      if (!short && lying > 0) txt = `+${lying}`;
-      el.root.classList.toggle('lying', !short && lying > 0);
-      const more = lying > 0 ? `${lying} more lie loose on the ground, to be carried in when a store has room.` : '';
-      if ((el.root.dataset.more ?? '') !== more) {
-        if (more) el.root.dataset.more = more;
-        else delete el.root.dataset.more;
-      }
-      el.root.classList.toggle('short', short);
-      el.root.classList.toggle('none', v === 0 && !short);
-      if (el.i.textContent !== txt) el.i.textContent = txt;
-    }
-    const crew = this.resEl.crew;
+    const crew = this.crewEl;
     if (crew.last !== g.crew) {
       crew.last = g.crew;
       crew.b.textContent = String(g.crew);
@@ -1288,13 +1452,13 @@ export class Hud {
 
     for (const def of WORK_ROWS) {
       const el = this.workEl.get(def.key)!;
-      if (def.key === 'guard' || def.key === 'archer') {
-        // Of the watch, those who have no weapon yet are told apart: "3+1" reads as three armed and one waiting.
+      if (def.key !== 'build' && def.key !== 'craft') {
+        // Of those under arms, the ones with no arms yet are told apart: "3+1" reads as three armed and one waiting.
         const bare = g.unarmed(def.key);
         const n = bare > 0 ? `${g.countRole(def.key) - bare}+${bare}` : String(g.countRole(def.key));
         if (el.count.textContent !== n) {
           el.count.textContent = n;
-          el.count.title = bare > 0 ? `${bare} without a ${def.key === 'guard' ? 'blade' : 'bow'}: building and carrying until a rack has one` : '';
+          el.count.title = bare > 0 ? `${bare} without ${RES_ONE_A[WEAPON_OF[def.key]]}: building and carrying until a rack has one` : '';
         }
       } else {
         const has = String(g.jobCrew[def.key]);
@@ -1310,9 +1474,8 @@ export class Hud {
     const sum = `${g.crew} hands${g.housed > 0 ? ` · ${g.housed} in the tower` : g.jobCrew.idle > 0 ? ` · ${g.jobCrew.idle} idle` : ''}`;
     const sumEl = $('work-sum');
     if (sumEl.textContent !== sum) sumEl.textContent = sum;
-    this.quickEl.forEach((el, i) => el.classList.toggle('cant', !g.canAfford(g.costFor(this.controls.quick[i]))));
+    this.quickEl.forEach((el, i) => el.classList.toggle('cant', !BUILD_CATS[i].work && !g.canAfford(g.costFor(this.controls.quick[i]))));
     if (this.controls.paletteOpen) for (const [type, el] of this.cardEl) el.classList.toggle('cant', !g.canAfford(g.costFor(type)));
-    this.toolEl.get(`b${BT.Earth}`)!.classList.toggle('cant', !g.canAfford(g.costFor(BT.Earth)));
     $('btn-bell').classList.toggle('on', g.bell);
     // The two standing orders belong to the hold, not to one player: show them as they stand.
     const sh = $<HTMLInputElement>('chk-shelter');
@@ -1324,28 +1487,8 @@ export class Hud {
 
     if (this.storesOpen) this.updateStores();
 
-    // Souls by the lamp: how many are ready to be called out, and how far the next one in the making has come.
-    const lightRow = $('light-row');
-    const waiting = g.souls > 0 || g.making.length > 0;
-    lightRow.classList.toggle('hidden', !waiting);
-    if (waiting) {
-      let pct = 100;
-      if (g.souls === 0) {
-        pct = 0;
-        for (const m of g.making) pct = Math.max(pct, Math.floor(Math.min(1, (g.time - m.born) / Math.max(1, m.due - m.born)) * 100));
-      }
-      const ready = g.soulBar() === '';
-      const lkey = `${g.souls}|${g.making.length}|${pct}|${ready}`;
-      if (lkey !== this.lastLight) {
-        this.lastLight = lkey;
-        $('light-num').textContent = g.souls > 0 ? String(g.souls) : `+${g.making.length}`;
-        $('light-fill').style.width = `${pct}%`;
-        const btn = $<HTMLButtonElement>('btn-revive');
-        btn.disabled = !ready;
-        btn.textContent = ready ? 'Call out' : g.souls > 0 ? 'Full' : `${pct}%`;
-        lightRow.classList.toggle('ready', ready);
-      }
-    } else this.lastLight = '';
+    // The panel of a bench, the furnace or the beacon, while it is open.
+    this.updateThing();
 
     // Clock.
     const night = g.night;

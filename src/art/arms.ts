@@ -1,14 +1,14 @@
 // Weapons and lamps as things that are kept: hanging on a weapon rack, standing on a stockpile,
 // and lying loose where they fell. They are not heaps of a material; each is the thing itself -
-// the blade and the bow of `folk.ts`, the lamps of `machines.ts` with no light in them - so a
+// the halberd, the sword and shield, the crossbow and the bow of `folk.ts`, the lamps of `machines.ts` with no light in them - so a
 // thing looks the same in a store, on a back, in a hand and where it is set up.
 //
 // The last part of the file answers, for any kind of thing a store can hold, what it looks like
 // kept and what it looks like lying loose: the game asks here and need not know which is which.
 import * as THREE from 'three';
-import { BT, LAMP_BLOCK, type ResKind } from '../sim/config';
+import { BT, LAMP_BLOCK, WEAPONS, type ResKind } from '../sim/config';
 import { type Geo, type Skin, box, model } from './kit';
-import { TOOL } from './folk';
+import { TOOL, shield } from './folk';
 import { type Mat, PILE_DECK, PILE_LEVELS, looseGoods, looseLevel, pileGoods, pileLevel } from './goods';
 import { RACK, deviceObject } from './machines';
 
@@ -24,12 +24,27 @@ const ORDER = [1, 2, 0, 3];
 const HANG_Z = RACK.z + 0.1;
 
 /**
- * One blade hanging by its guard across a fork of pegs: point down, flat to the front, hilt
- * standing above the rail where it is seen from the game's height.
+ * A knight's arms: the sword hanging by its guard across a fork of pegs, point down, and behind it
+ * the round shield, face to the front. Four of them hang like scales, each shield over the next.
  */
-function hungBlade(x: number, sway: number): Geo {
+function hungSword(x: number, sway: number, place: number): Geo[] {
   const s = 1.05;
-  return TOOL.guard().rotateX(X90).rotateY(X90).scale(s, s, s).rotateZ(sway).translate(x, RACK.pegY + 0.026 + 0.05 * s, HANG_Z);
+  return [
+    TOOL.knight().rotateX(X90).rotateY(X90).scale(s, s, s).rotateZ(sway).translate(x, RACK.pegY + 0.026 + 0.05 * s, HANG_Z + 0.02),
+    shield().rotateY(-X90).scale(0.86, 0.86, 0.86).rotateZ(sway * 2).translate(x, 0.74, HANG_Z - 0.035 - place * 0.012),
+  ];
+}
+
+/** One halberd standing on the foot board, leaning back against the rail: its head stands well above the rack. */
+function stoodHalberd(x: number, sway: number): Geo {
+  const s = 1.05;
+  return TOOL.halberdier().rotateX(-X90).rotateY(X90).scale(s, s, s).rotateZ(sway).rotateX(-0.06).translate(x, 0.15 + 0.3 * s, HANG_Z + 0.03);
+}
+
+/** One crossbow hanging nose up, its bow over the pegs: turned edge-on, so four hang side by side and each is seen from above as the cross it is. */
+function hungCrossbow(x: number, sway: number): Geo {
+  const s = 1.0;
+  return TOOL.arbalist().rotateX(-X90).rotateY(X90).scale(s, s, s).rotateX(sway * 2).translate(x, RACK.pegY + 0.03 - 0.3 * s, HANG_Z + 0.02);
 }
 
 /** One bow hanging by the crotch of limb and string over a peg, seen from the front as the curve it is. */
@@ -45,7 +60,10 @@ export function rackArms(kind: ResKind, n: number): Geo {
     const x = RACK.places[ORDER[i]];
     // No two hang quite alike.
     const sway = ((ORDER[i] * 37) % 7) * 0.01 - 0.03;
-    parts.push(kind === 'bow' ? hungBow(x, sway) : hungBlade(x, sway * 1.4));
+    if (kind === 'bow') parts.push(hungBow(x, sway));
+    else if (kind === 'halberd') parts.push(stoodHalberd(x, sway));
+    else if (kind === 'crossbow') parts.push(hungCrossbow(x, sway));
+    else parts.push(...hungSword(x, sway * 1.4, ORDER[i]));
   }
   return model(parts, { ground: null, dist: 0.12, strength: 0.45 });
 }
@@ -73,9 +91,15 @@ function looseArms(kind: ResKind, level: number): Geo {
   for (let i = 0; i < n; i++) {
     const turn = i * 2.4 + (kind === 'bow' ? 0.5 : 0.2);
     const d = i === 0 ? 0 : 0.1 + i * 0.04;
-    // Laid flat: the blade on its flat, the bow with its curve along the ground.
-    const g = kind === 'bow' ? TOOL.archer().rotateZ(X90).translate(0, 0.012, 0) : TOOL.guard().rotateZ(X90).translate(0, 0.016, -0.2);
+    // Laid flat: a blade on its flat, the bow with its curve along the ground, the crossbow on its belly.
+    const g =
+      kind === 'bow' ? TOOL.archer().rotateZ(X90).translate(0, 0.012, 0)
+      : kind === 'halberd' ? TOOL.halberdier().rotateZ(X90).translate(0, 0.016, -0.3)
+      : kind === 'crossbow' ? TOOL.arbalist().translate(0, 0.045, -0.15)
+      : TOOL.knight().rotateZ(X90).translate(0, 0.016, -0.2);
     parts.push(g.rotateY(turn).translate(Math.cos(turn * 1.7) * d, i * 0.02, Math.sin(turn * 1.7) * d));
+    // (With a sword lies its shield, face up.)
+    if (kind === 'sword') parts.push(shield().rotateZ(X90).translate(Math.cos(turn * 1.7) * d + 0.16, i * 0.02 + 0.012, Math.sin(turn * 1.7) * d + 0.1));
   }
   return model(parts, { dist: 0.1, strength: 0.5 });
 }
@@ -134,7 +158,7 @@ function looseLamps(kind: ResKind, level: number): Geo {
 
 // ---- any kind of thing ------------------------------------------------------------------------------
 
-const isWeapon = (k: ResKind): boolean => k === 'blade' || k === 'bow';
+const isWeapon = (k: ResKind): boolean => WEAPONS.includes(k);
 const isLamp = (k: ResKind): boolean => LAMP_BLOCK[k] !== undefined;
 /** Is this one of the ten materials, drawn as a heap or a stack? */
 export const isMat = (k: ResKind): k is Mat => !isWeapon(k) && !isLamp(k);

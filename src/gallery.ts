@@ -10,7 +10,7 @@ import { type Geo, modelMaterial, setArtFrame } from './art/kit';
 import { P } from './art/palette';
 import * as build from './art/build';
 import { BT } from './sim/config';
-import { beaconObject, cairnObject, deviceObject } from './art/machines';
+import { WORK_SIZE, beaconObject, cairnObject, deviceObject, furnaceBars, furnaceStock } from './art/machines';
 import { masonryBlock } from './art/masonry';
 import { FILL_LEVELS, GOODS, type Mat, PILE_DECK, PILE_LEVELS, goods, logPiece, looseGoods, pileBase, pileGoods, pileKerb } from './art/goods';
 import { keptGoods, lyingGoods, rackFlag } from './art/arms';
@@ -167,6 +167,97 @@ scenes.workshops = {
     unit('worker', 'crafter', -3.2, 1.0, Math.PI);
     unit('worker', 'crafter', -1.6, 1.0, Math.PI);
     unit('worker', 'crafter', 0, 1.0, Math.PI);
+  },
+};
+
+// The furnace as it fills: its bins empty, half full and full, with no bars, some and all eight on its plate.
+scenes.furnace = {
+  view: [0, 1.0, 0, 9],
+  build() {
+    const size = WORK_SIZE[BT.Furnace] ?? 1;
+    const stock = (g: Geo, x: number, z: number, ry: number): void => {
+      const mesh = put(g, x, 0, z, ry, size);
+      mesh.castShadow = true;
+    };
+    ([[0, 0, 0], [2, 1, 3], [4, 4, 8]] as const).forEach(([ore, brim, bars], i) => {
+      const x = -4.4 + i * 4.4;
+      add(deviceObject(BT.Furnace), x, 0, 0);
+      if (ore) stock(furnaceStock('ore', ore), x, 0, 0);
+      if (brim) stock(furnaceStock('brim', brim), x, 0, 0);
+      if (bars) stock(furnaceBars(bars), x, 0, 0);
+    });
+    // From behind and from the side, full.
+    for (const [x, ry] of [[-2.2, Math.PI], [2.2, Math.PI / 2]] as const) {
+      add(deviceObject(BT.Furnace), x, 0, -4.2, ry);
+      stock(furnaceStock('ore', 3), x, -4.2, ry);
+      stock(furnaceStock('brim', 2), x, -4.2, ry);
+      stock(furnaceBars(5), x, -4.2, ry);
+    }
+    unit('worker', 'crafter', -4.4, 1.7, Math.PI);
+    unit('worker', 'crafter', 2.4, 1.9, Math.PI);
+  },
+};
+
+// The four benches where things are made to order: the lamp bench, the armourer's, the bowyer's, the fitter's.
+scenes.benches = {
+  view: [0, 0.8, 0, 8.5],
+  build() {
+    const types = [BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
+    types.forEach((t, i) => add(deviceObject(t), -4.2 + i * 2.8, 0, 0));
+    types.forEach((t, i) => add(deviceObject(t), -4.2 + i * 2.8, 0, -3, Math.PI));
+    types.forEach((t, i) => add(deviceObject(t), -4.2 + i * 2.8, 0, -6, Math.PI / 2));
+    unit('worker', 'crafter', -4.2, 1.1, Math.PI);
+    unit('worker', 'crafter', -1.4, 1.1, Math.PI);
+    unit('worker', 'crafter', 1.4, 1.1, Math.PI);
+    unit('worker', 'crafter', 4.2, 1.1, Math.PI);
+  },
+};
+
+// The ways through a wall: the plank door, the timber gate and the reinforced gate, shut and ajar, in a wall.
+scenes.ways = {
+  view: [0, 1.2, 0, 10],
+  build() {
+    const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
+    const wall = (x0: number, x1: number, h: number, z: number): void => {
+      for (let x = x0; x < x1; x++) for (let y = 0; y < h; y++) put(stone[(x + y * 2 + 60) % 3], x + 0.5, y + 0.5, z, ((x + y) & 3) * (Math.PI / 2));
+    };
+    // The door: one cell wide and two high, a wall either side and over it.
+    wall(-9, -7, 3, 0);
+    wall(-6, -4, 3, 0);
+    put(stone[0], -6.5, 2.5, 0);
+    put(build.doorFrame(), -6.5, 1, 0);
+    put(build.doorLeaf(0), -6.5 - build.DOOR_HINGE, 1, 0, -0.9);
+    // The two gates, two cells wide and two high.
+    ([[-1, 0], [5, 1]] as const).forEach(([x, kind]) => {
+      wall(x - 3, x - 1, 3, 0);
+      wall(x + 1, x + 3, 3, 0);
+      for (const dx of [-0.5, 0.5]) put(stone[1], x + dx, 2.5, 0);
+      put(build.gateFrame(kind), x, 1, 0);
+      const leaf = build.gateLeaf(0, kind);
+      put(leaf, x - build.GATE_HINGE, 1, 0, -0.5);
+      put(leaf, x + build.GATE_HINGE, 1, 0, Math.PI + 0.5);
+    });
+    // Each again by itself, shut, and the broken leaves beside.
+    put(build.doorFrame(), -6.5, 1, 4.5);
+    put(build.doorLeaf(0), -6.5 - build.DOOR_HINGE, 1, 4.5);
+    put(build.doorLeaf(1), -5.2, 1, 4.5);
+    ([[-1, 0], [5, 1]] as const).forEach(([x, kind]) => {
+      put(build.gateFrame(kind), x, 1, 4.5);
+      put(build.gateLeaf(0, kind), x - build.GATE_HINGE, 1, 4.5);
+      put(build.gateLeaf(1, kind), x + build.GATE_HINGE, 1, 4.5, Math.PI);
+    });
+    // Long stairs: one flight, one broken, and a staircase of three with stone under it.
+    const flight = [build.stairsBlock(0, 2), build.stairsBlock(1, 2)];
+    put(flight[0], 10, 0.5, 4.5);
+    put(flight[1], 12.4, 0.5, 4.5);
+    for (let i = 0; i < 3; i++) {
+      put(flight[0], 10 + i, i + 0.5, 0);
+      for (let y = 0; y < i; y++) for (const dz of [-0.5, 0.5]) put(stone[(i + y) % 3], 10 + i, y + 0.5, dz);
+    }
+    unit('worker', 'builder', -6.5, 1.2, 0);
+    unit('worker', 'knight', -1, 1.4, 0);
+    unit('worker', 'halberdier', 5, 1.4, 0);
+    unit('worker', 'builder', 9, 0.9, Math.PI / 2);
   },
 };
 
@@ -356,16 +447,16 @@ scenes.kit = {
     set(BT.LoopX, 10, 3, 3);
     set(BT.Cap, 10, 4, 3);
     unit('worker', 'archer', -2.5, 0.5, 0).y = GROUND + 4;
-    unit('worker', 'guard', 1.5, 2.2, Q);
+    unit('worker', 'halberdier', 1.5, 2.2, Q);
   },
 };
 
 // A stockpile yard with every material at its five sizes, the same materials lying loose, and a bridge of spans with its rails.
 // What the game paints a kept stockpile's kerb with, one colour for each material.
-const PAINT: Record<Mat, number> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, gravel: 0x8d939b, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc };
+const PAINT: Record<Mat, number> = { logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, gravel: 0x8d939b, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, parts: 0x7a6fa8 };
 // The order a yard is shown in: like beside like, so that what could be mistaken is side by side.
 const LOG_LEN = LOG.half * 2;
-const PILES: Mat[] = ['logs', 'wood', 'stone', 'gravel', 'ore', 'brim', 'iron', 'rope', 'flax', 'glass'];
+const PILES: Mat[] = ['logs', 'wood', 'stone', 'gravel', 'ore', 'brim', 'iron', 'parts', 'rope', 'flax'];
 
 /** One stockpile: its base, the kerb in the material's colour if it is kept for one, and the goods at a level. */
 function stockpile(kind: Mat | null, level: number, x: number, z: number, ry = 0, kept = false): void {
@@ -481,19 +572,22 @@ scenes.arms = {
       m.material = (m.material as THREE.MeshStandardMaterial).clone();
       (m.material as THREE.MeshStandardMaterial).color.setHex(hex);
     };
-    // Racks: an empty one, then one to four blades, then one to four bows.
+    // Racks: an empty one, then one to four of each of the four kinds of arms.
+    const ARMS: ResKind[] = ['halberd', 'sword', 'crossbow', 'bow'];
+    const FLAGS: Partial<Record<ResKind, number>> = { halberd: 0x3f72b8, sword: 0xb5404c, crossbow: 0x9a9a3c, bow: 0x8f5fb8 };
     const rack = (x: number, z: number, kind: ResKind | null, n: number): void => {
       add(deviceObject(BT.Rack), x, 0, z);
-      flag(x, z, kind === 'blade' ? 0x3f72b8 : kind === 'bow' ? 0x8f5fb8 : 0xd8d2c0);
+      flag(x, z, (kind && FLAGS[kind]) ?? 0xd8d2c0);
       if (kind && n > 0) put(keptGoods(kind, n), x, 0, z);
     };
     rack(-6.6, 3.2, null, 0);
-    for (let n = 1; n <= 4; n++) rack(-6.6 + n * 1.4, 3.2, 'blade', n);
-    for (let n = 1; n <= 4; n++) rack(0.6 + n * 1.4, 3.2, 'bow', n);
+    ARMS.forEach((kind, i) => {
+      for (let n = 1; n <= 4; n++) rack((i % 2 ? 0.6 : -6.6) + n * 1.4, i < 2 ? 3.2 : 5.6, kind, n);
+    });
     // Seen from behind too: a rack stands whichever way its place turns it.
-    for (const [i, kind] of (['blade', 'bow'] as ResKind[]).entries()) {
-      add(deviceObject(BT.Rack), -1.2 + i * 2.2, 0, 6, Math.PI);
-      put(keptGoods(kind, 4), -1.2 + i * 2.2, 0, 6, Math.PI);
+    for (const [i, kind] of ARMS.entries()) {
+      add(deviceObject(BT.Rack), -3.3 + i * 2.2, 0, 8, Math.PI);
+      put(keptGoods(kind, 4), -3.3 + i * 2.2, 0, 8, Math.PI);
     }
     // Lamps on stockpiles: a row for each, one to four standing on the deck.
     (['relay', 'sear', 'spark', 'mend', 'kindle'] as ResKind[]).forEach((k, row) => {
@@ -505,16 +599,17 @@ scenes.arms = {
       // And lying loose, at its three sizes.
       for (let level = 0; level < 3; level++) put(lyingGoods(k, level), 7 + level * 1.8, 0, z);
     });
-    for (const [i, k] of (['blade', 'bow'] as ResKind[]).entries()) for (let level = 0; level < 3; level++) put(lyingGoods(k, level), 7.4 + level * 1.2, 0, 5 + i * 1.4);
-    const a = unit('worker', 'guard', -8.2, 3.4, Math.PI / 2);
-    a.armed = true;
-    unit('worker', 'guard', -8.2, 4.6, Math.PI / 2);
-    const b = unit('worker', 'archer', 8, 3.4, -Math.PI / 2);
-    b.armed = true;
-    unit('worker', 'archer', 8, 2.2, -Math.PI / 2);
-    // On the way: a blade, a bow and a lamp, each on someone's back.
-    (['blade', 'bow', 'relay', 'spark'] as ResKind[]).forEach((k, i) => {
-      const u = unit('worker', i % 2 ? 'crafter' : 'builder', -3.4 + i * 1.6, 8, 0);
+    for (const [i, k] of ARMS.entries()) for (let level = 0; level < 3; level++) put(lyingGoods(k, level), 8.4 + level * 1.4, 0, 3 + i * 1.5);
+    // One of each trade under arms, and beside them one who has not fetched their arms yet.
+    (['halberdier', 'knight', 'arbalist', 'archer'] as Role[]).forEach((role, i) => {
+      const a = unit('worker', role, -8.4, 3.2 + i * 1.3, Math.PI / 2);
+      a.armed = true;
+      a.garb = i === 0 ? 1 : i === 1 ? 3 : i === 2 ? 4 : 2;
+      unit('worker', role, -9.6, 3.2 + i * 1.3, Math.PI / 2);
+    });
+    // On the way: each of the arms and two lamps, each on someone's back.
+    ([...ARMS, 'relay', 'spark'] as ResKind[]).forEach((k, i) => {
+      const u = unit('worker', i % 2 ? 'crafter' : 'builder', -4.4 + i * 1.6, 10, 0);
       holds.set(u, [k, 1]);
     });
   },
@@ -523,7 +618,7 @@ scenes.arms = {
 scenes.loads = {
   view: [0, 0.8, 0, 8],
   build() {
-    const kinds: [Mat, number][] = [['logs', 1], ['wood', 3], ['stone', 2], ['gravel', 3], ['ore', 2], ['brim', 2], ['iron', 2], ['rope', 2], ['flax', 2], ['glass', 2]];
+    const kinds: [Mat, number][] = [['logs', 1], ['wood', 3], ['stone', 2], ['gravel', 3], ['ore', 2], ['brim', 2], ['iron', 2], ['rope', 2], ['flax', 2], ['parts', 2]];
     kinds.forEach(([k, n], i) => {
       const u = unit('worker', ROLES[i % ROLES.length], -5.4 + i * 1.2, 0, 0);
       u.seed = 0;
@@ -691,7 +786,7 @@ scenes.raiders = {
     unit('lobber', 'builder', -1.2, 0);
     unit('breaker', 'builder', 0.4, 0);
     unit('maw', 'builder', 3, 0);
-    unit('worker', 'guard', 1.5, 1.2, Math.PI);
+    unit('worker', 'knight', 1.5, 1.2, Math.PI);
     unit('worker', 'builder', -2, 1.4, Math.PI);
     const stone = [0, 1, 2].map((v) => build.stoneBlock(v));
     for (let i = -5; i <= 5; i++) for (let y = 0; y < 3; y++) put(stone[(i + y + 9) % 3], i + 0.5, y + 0.5, -2.5);

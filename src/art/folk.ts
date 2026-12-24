@@ -157,8 +157,8 @@ function miner(): Geo[] {
   return parts;
 }
 
-function guard(): Geo[] {
-  const c = TRADE.guard;
+function halberdier(): Geo[] {
+  const c = TRADE.halberdier;
   // A blue surcoat over everything, a steel helm with a nose bar, and a crest from brow to nape.
   const parts = [...figure({ c: [0x2f5a94, c], rough: 1, smooth: true }, P.hair)];
   parts.push(torus(0.1, 0.04, 10, 6, cloth(P.cream)).scale(1, 0.8, 0.95).translate(0, 0.655, 0));
@@ -192,7 +192,55 @@ function archer(): Geo[] {
   return parts;
 }
 
-const BODY: Record<Role, () => Geo[]> = { builder, woodcutter, forager, quarrier, miner, crafter, guard, archer };
+/** Mail under a crimson surcoat, steel on the shoulders, and a closed helm: a barrel of steel with a slit to see through and a brass comb over the top. */
+function knight(): Geo[] {
+  const c = TRADE.knight;
+  const mail: Skin = { c: [0x6a727b, 0x98a1a9], rough: 0.55, metal: 0.5, smooth: true };
+  const parts = [...figure(mail, P.hair)];
+  // The surcoat: a panel before and behind, the mail showing at the sides.
+  parts.push(lathe([[0.213, 0.25], [0.198, 0.34], [0.18, 0.44], [0.188, 0.53], [0.158, 0.612]], 10, cloth(c), 'none').scale(0.8, 1, 0.9));
+  // Steel on the shoulders.
+  for (const sx of [-1, 1]) parts.push(ball(0.088, { ...STEEL, smooth: true }, 8, 5).scale(1, 0.68, 1).translate(sx * 0.196, 0.606, 0));
+  // The helm, flat-topped and closed all round.
+  parts.push(lathe([[0.158, 0.7], [0.174, 0.775], [0.174, 0.935], [0.15, 0.992], [0.06, 1.012], [0, 1.014]], 10, { ...STEEL, smooth: true }, 'none'));
+  parts.push(torus(0.175, 0.012, 10, 4, BRASS).translate(0, 0.905, 0));
+  // The sight: a dark slit, and a brass bar down the face that makes a cross of it.
+  parts.push(box(0.21, 0.024, 0.03, { c: 0x16130f, rough: 1 }).translate(0, 0.842, 0.156));
+  parts.push(box(0.026, 0.19, 0.022, BRASS).translate(0, 0.83, 0.172));
+  const comb: [number, number][] = [];
+  for (let i = 0; i <= 6; i++) {
+    const a = (i / 6) * Math.PI;
+    comb.push([Math.cos(a) * 0.15, Math.sin(a) * 0.06]);
+  }
+  parts.push(prism(comb, 0.024, BRASS).rotateY(X90).translate(0, 0.985, 0));
+  return parts;
+}
+
+/** A quilted jack in olive, a padded cap with flaps over the ears, and a case of bolts slung on the back. */
+function arbalist(): Geo[] {
+  const c = TRADE.arbalist;
+  const dark = 0x66662c;
+  const parts = [...figure({ c: [dark, c], rough: 1, smooth: true }, P.hair)];
+  // The quilting: cords round the body.
+  for (const [y, rr] of [[0.3, 0.2], [0.365, 0.19], [0.49, 0.181], [0.555, 0.172]] as const) parts.push(torus(rr, 0.011, 10, 4, cloth(dark, false)).scale(1, 1, 0.86).translate(0, y, 0));
+  // The cap: a padded roll round the brow, a low crown, and a flap over each ear.
+  parts.push(ball(0.152, cloth(dark), 10, 6).scale(1, 0.62, 0.97).translate(0, 0.925, -0.02));
+  parts.push(torus(0.156, 0.04, 10, 6, cloth(c)).scale(1, 0.75, 0.97).translate(0, 0.9, -0.012));
+  for (const sx of [-1, 1]) parts.push(box(0.034, 0.16, 0.115, cloth(c, false), 0.012).translate(sx * 0.153, 0.8, -0.02));
+  // The bolt case: a square box of hide, the butts of the bolts standing out of it.
+  const kit = [
+    box(0.135, 0.25, 0.085, LEATHER, 0.012),
+    box(0.145, 0.03, 0.095, LEATHER_D).translate(0, 0.085, 0),
+    ...[-1, 0, 1].map((i) => cyl(0.009, 0.009, 0.1, 5, HANDLE).translate(i * 0.036, 0.165, (i & 1) * 0.016 - 0.008)),
+    ...[-1, 0, 1].map((i) => box(0.01, 0.05, 0.034, cloth(P.cream, false)).translate(i * 0.036, 0.19, (i & 1) * 0.016 - 0.008)),
+  ];
+  for (const g of kit) parts.push(g.rotateZ(-0.38).translate(0.05, 0.5, -0.215));
+  // And a strap for it, across the chest.
+  parts.push(box(0.045, 0.31, 0.02, LEATHER_D).rotateZ(-0.6).translate(0, 0.5, 0.156));
+  return parts;
+}
+
+const BODY: Record<Role, () => Geo[]> = { builder, woodcutter, forager, quarrier, miner, crafter, halberdier, knight, arbalist, archer };
 
 export function crewBody(role: Role): Geo {
   return model(BODY[role](), { dist: 0.22, strength: 0.7, ground: null });
@@ -277,8 +325,35 @@ export const TOOL: Record<Role, () => Geo> = {
       ],
       false,
     ),
+  // Halberd: a long shaft with an axe blade under a spike, and a hook behind.
+  halberdier: () =>
+    model(
+      [
+        cyl(0.016, 0.016, 1.0, 6, HANDLE).rotateX(X90).translate(0, 0, 0.2),
+        cyl(0.023, 0.023, 0.09, 6, IRON).rotateX(X90).translate(0, 0, 0.6),
+        prism([[0.52, 0.016], [0.66, 0.016], [0.7, -0.17], [0.5, -0.17], [0.56, -0.05]].map(([z, y]) => [-z, y] as [number, number]).reverse(), 0.02, STEEL).rotateY(X90),
+        prism([[0.55, 0.0], [0.64, 0.0], [0.62, 0.1], [0.58, 0.075]].map(([z, y]) => [-z, y] as [number, number]).reverse(), 0.016, STEEL).rotateY(X90),
+        cone(0.024, 0.22, 5, STEEL).rotateX(X90).translate(0, 0, 0.8),
+      ],
+      false,
+    ),
+  // Crossbow, held by the stock behind the lock: the bow across the nose, a stirrup in front of it, a bolt in the groove.
+  arbalist: () =>
+    model(
+      [
+        box(0.04, 0.05, 0.46, HANDLE, 0.008).translate(0, 0, 0.14),
+        box(0.034, 0.075, 0.13, HANDLE, 0.008).translate(0, -0.02, -0.06),
+        tube([[-0.25, 0.006, 0.26], [-0.14, 0.006, 0.325], [0, 0.006, 0.35], [0.14, 0.006, 0.325], [0.25, 0.006, 0.26]], (t) => 0.008 + 0.01 * Math.sin(t * Math.PI), 5, STEEL),
+        tube([[-0.25, 0.012, 0.26], [0, 0.03, 0.1], [0.25, 0.012, 0.26]], 0.0045, 3, { c: P.cream, rough: 1 }, 1),
+        torus(0.036, 0.008, 8, 4, IRON).rotateX(X90).translate(0, 0, 0.395),
+        box(0.03, 0.03, 0.05, IRON).translate(0, 0.03, 0.1),
+        cyl(0.007, 0.007, 0.3, 5, HANDLE).rotateX(X90).translate(0, 0.036, 0.25),
+        cone(0.014, 0.04, 4, STEEL).rotateX(X90).translate(0, 0.036, 0.415),
+      ],
+      false,
+    ),
   // Short sword.
-  guard: () =>
+  knight: () =>
     model(
       [
         cyl(0.018, 0.018, 0.1, 6, LEATHER_D).rotateX(X90).translate(0, 0, -0.01),
@@ -300,9 +375,9 @@ export const TOOL: Record<Role, () => Geo> = {
     ),
 };
 
-/** The guard's round shield. Its back is at the origin and it faces +x. */
+/** The knight's round shield. Its back is at the origin and it faces +x. */
 export function shield(): Geo {
-  const c = TRADE.guard;
+  const c = TRADE.knight;
   return model(
     [
       lathe([[0, 0.05], [0.1, 0.04], [0.19, 0.012], [0.19, -0.012], [0, -0.012]], 12, { c, rough: 0.8, smooth: false, vary: 0.05 }, 'none').rotateZ(-X90),
@@ -379,7 +454,7 @@ export const LOAD = {
       [0, 1, 2].map((i) => torus(0.082 - i * 0.004, 0.022, 9, 5, { c: i === 1 ? P.linen : P.rope, rough: 1 }).translate(0, -0.03 + i * 0.038, 0)),
       false,
     ),
-  // Brimstone: yellow crystals, bright even in a basket.
+  // Brimglass: yellow crystals, bright even in a basket.
   brim: (): Geo =>
     model(
       [
@@ -390,15 +465,20 @@ export const LOAD = {
       ],
       false,
     ),
-  // Brimglass: two pale cast lenses bound in iron, lit from inside. The only load that shines.
-  glass: (): Geo => {
-    const lens = (): Geo[] => [
-      lathe([[0, 0.034], [0.04, 0.026], [0.062, 0.0], [0.04, -0.026], [0, -0.034]], 8, { c: P.wardLight, rough: 0.25, glow: 1.5, smooth: false }, 'none'),
-      torus(0.064, 0.011, 8, 4, { c: P.ironDark, rough: 0.5, metal: 0.6 }),
-    ];
-    const a = lens().map((g) => g.rotateZ(0.5).translate(-0.035, 0.0, 0.01));
-    const b = lens().map((g) => g.rotateX(1.2).rotateY(0.6).translate(0.045, 0.03, -0.01));
-    return model([...a, ...b], false);
+  // Metal parts: a toothed wheel, a strap and a pin or two - the fitter's work, on its way to a machine.
+  parts: (): Geo => {
+    const iron: Skin = { c: P.ironDark, rough: 0.5, metal: 0.6, vary: 0.05 };
+    const wheel: Geo[] = [torus(0.062, 0.016, 10, 4, IRON).scale(1, 0.8, 1), cyl(0.02, 0.02, 0.03, 6, iron)];
+    for (let k = 0; k < 8; k++) wheel.push(box(0.022, 0.024, 0.018, IRON).translate(0.08, 0, 0).rotateY((k / 8) * Math.PI * 2));
+    for (const turn of [0, X90]) wheel.push(box(0.12, 0.014, 0.014, iron).rotateY(turn));
+    return model(
+      [
+        ...wheel.map((g) => g.rotateX(1.1).rotateY(0.4).translate(-0.01, 0.03, 0)),
+        box(0.03, 0.012, 0.15, iron).rotateY(0.9).rotateZ(0.5).translate(0.06, 0.0, -0.02),
+        cyl(0.01, 0.01, 0.12, 5, STEEL).rotateZ(1.2).translate(-0.05, -0.02, 0.04),
+      ],
+      false,
+    );
   },
   // Gravel: a basket heaped with broken rock - dark, sharp and many, nothing in it square.
   gravel: (): Geo => {
@@ -422,8 +502,20 @@ export const LOAD = {
     parts.push(cyl(0.05, 0.05, 0.03, 7, { c: P.rope, rough: 1 }, true).translate(0, 0.06, 0));
     return model(parts, false);
   },
-  // A blade on its way to a rack or to the one who will bear it: point down in the basket, hilt up.
-  blade: (): Geo => model([TOOL.guard().rotateX(X90).rotateZ(0.14).translate(0.02, 0.3, 0), box(0.07, 0.2, 0.03, LEATHER_D, 0.008).translate(0.045, -0.02, 0)], false),
+  // A halberd on its way to a rack or to the one who will bear it: standing in the basket, head up.
+  halberd: (): Geo => model([TOOL.halberdier().rotateX(-X90).rotateZ(0.08).translate(0.02, 0.24, 0)], false),
+  // A knight's arms: the sword point down in the basket, hilt up, and the shield hung on the back of it.
+  sword: (): Geo =>
+    model(
+      [
+        TOOL.knight().rotateX(X90).rotateZ(0.14).translate(0.03, 0.3, 0.02),
+        box(0.07, 0.2, 0.03, LEATHER_D, 0.008).translate(0.055, -0.02, 0.02),
+        shield().rotateY(X90).scale(0.9, 0.9, 0.9).translate(-0.02, 0.06, -0.11),
+      ],
+      false,
+    ),
+  // A crossbow, nose down in the basket, the bow across its mouth.
+  crossbow: (): Geo => model([TOOL.arbalist().rotateX(X90).translate(0, 0.33, 0.0)], false),
   // A bow, unstrung from nobody's shoulder yet: standing in the basket, its curve to the back.
   bow: (): Geo => model([TOOL.archer().rotateX(X90).rotateZ(-0.1).translate(0, 0.24, 0.02)], false),
   // The parts of a machine, crated up.

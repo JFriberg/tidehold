@@ -366,7 +366,7 @@ export class Physics implements PhysHooks {
     this.make(body, DK_BLOCK, type, half, 8 + this.rnd.next() * 3, 0, this.rnd.next(), 0, res);
   }
 
-  /** A burst of small rubble. tint: 0 stone, 1 wood, 2 ore, 3 dark (raider), 4 earth, 5 brimstone. */
+  /** A burst of small rubble. tint: 0 stone, 1 wood, 2 ore, 3 dark (raider), 4 earth, 5 brimglass. */
   spawnChunks(x: number, y: number, z: number, n: number, speed: number, tint: number, size = 0.13): void {
     for (let i = 0; i < n; i++) {
       const a = this.rnd.next() * Math.PI * 2;
@@ -414,7 +414,7 @@ export class Physics implements PhysHooks {
 
   /**
    * A boulder, or a piece of one, that has lost its footing: a body of its own, worth `worth` of `res`
-   * to whoever fetches it. `r` is its radius; `tint` as for chunks (0 stone, 2 ore, 5 brimstone).
+   * to whoever fetches it. `r` is its radius; `tint` as for chunks (0 stone, 2 ore, 5 brimglass).
    */
   spawnRock(x: number, y: number, z: number, vx: number, vy: number, vz: number, r: number, res: ResKind, worth: number, tint: number, seed: number): Debris {
     const body = this.world.createRigidBody(

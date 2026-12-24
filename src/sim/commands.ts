@@ -6,7 +6,7 @@
 // keeps their games the same game. A command may come from another machine, so it is checked before
 // it is trusted: anything malformed is dropped, by everyone alike.
 
-import { ALL_RES, AREA0, BLOCKS, BT, DIG_DEPTH, GATHER_ALL, GRID_N, LIMITED, LIMIT_MAX, MAP, MAXY, MAX_WORKERS, MINE, WORK, type ResKind } from './config';
+import { ALL_RES, AREA0, BLOCKS, BT, DIG_DEPTH, GATHER_ALL, GRID_N, LIMITED, LIMIT_MAX, MAP, MAXY, MAX_WORKERS, MINE, WORK, isFighter, type Fighter, type ResKind, type Role } from './config';
 import type { Game } from './game';
 import type { PlanCell } from './world';
 
@@ -29,8 +29,8 @@ export type Command =
   | { k: 'moveLamp'; block: number; x: number; y: number; z: number }
   /** Withdraw a blueprint, or mark a finished block to be taken down (and again to keep it). */
   | { k: 'erase'; block: number }
-  /** Call one of the fallen back with the light the beacon has gathered. */
-  | { k: 'revive' }
+  /** Call out of the lamp the souls that are ready: the new ones, the fallen made again, or (with no `which`) all of them. */
+  | { k: 'revive'; which?: 'new' | 'fallen' }
   /** Ask for a tree, boulder, outcrop or stand of flax to be worked before anything else (or withdraw that). */
   | { k: 'want'; node: number; on: boolean }
   /** Ask for a fallen block, log or rock to be fetched before anything else (or withdraw that). */
@@ -40,8 +40,10 @@ export type Command =
   | { k: 'move'; ids: number[]; cell: number }
   | { k: 'attack'; ids: number[]; target: number }
   | { k: 'gather'; ids: number[]; node: number }
-  /** Put `delta` more of the crew under arms as guards or archers (or fewer). All other work is divided by the game. */
-  | { k: 'role'; role: 'guard' | 'archer'; delta: number }
+  /** Put `delta` more of the crew under arms in one of the four fighting trades (or fewer). All other work is divided by the game. */
+  | { k: 'role'; role: Fighter; delta: number }
+  /** Ask a bench for one more of something it makes (`delta` +1), or take back the last asking for it (-1). */
+  | { k: 'order'; block: number; out: ResKind; delta: number }
   | { k: 'opt'; shelter?: boolean; rebuild?: boolean }
   | { k: 'bell' }
   /** Level these columns to the height `y`: dug down where they are higher, filled up where they are lower. */
@@ -126,10 +128,13 @@ export function saneCommand(c: unknown): c is Command {
     case 'gather':
       return ids(o.ids) && int(o.node, 1, 1e9);
     case 'role':
-      return (o.role === 'guard' || o.role === 'archer') && int(o.delta, -30, 30) && o.delta !== 0;
+      return typeof o.role === 'string' && isFighter(o.role as Role) && int(o.delta, -30, 30) && o.delta !== 0;
+    case 'order':
+      return int(o.block, 1, 1e7) && ALL_RES.includes(o.out as ResKind) && (o.delta === 1 || o.delta === -1);
     case 'opt':
       return (o.shelter === undefined || typeof o.shelter === 'boolean') && (o.rebuild === undefined || typeof o.rebuild === 'boolean');
     case 'revive':
+      return o.which === undefined || o.which === 'new' || o.which === 'fallen';
     case 'bell':
     case 'endless':
       return true;
@@ -191,8 +196,14 @@ export function applyCommand(g: Game, c: Command): CmdResult {
     case 'eraseCols':
       return { n: g.eraseColumns(c.cols), refused: 0 };
     case 'revive': {
-      const n = g.callSouls();
+      const n = g.callSouls(c.which);
       return { n, refused: n ? 0 : 1 };
+    }
+    case 'order': {
+      const b = w.blocks[c.block];
+      if (!b) return NONE;
+      const ok = g.order(b, c.out, c.delta);
+      return { n: ok ? 1 : 0, refused: ok ? 0 : 1 };
     }
     case 'want': {
       const node = w.nodes[c.node];
@@ -237,7 +248,7 @@ export function applyCommand(g: Game, c: Command): CmdResult {
       // Heard at once, paused or not: the crew turns on the very next tick.
       g.takeShelter();
       w.ev({ t: 'bell', n: g.bell ? 1 : 0 });
-      g.note(g.bell ? 'The bell rings: all hands drop what they are at and come to the beacon. Guards and archers hold their posts.' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
+      g.note(g.bell ? 'The bell rings: all hands drop what they are at and come to the beacon. Those under arms hold their posts.' : 'All clear. Back to work.', g.bell ? 'warn' : 'info');
       return { n: 1, refused: 0 };
     case 'endless':
       if (g.state !== 'won') return NONE;

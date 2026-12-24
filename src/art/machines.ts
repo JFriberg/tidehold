@@ -6,9 +6,9 @@
 // light, hot, cold, lamp, beams).
 import * as THREE from 'three';
 import { BT } from '../sim/config';
-import { type Geo, type Skin, artMaterial, ball, boulder, box, cone, cyl, ico, jitter, lathe, model, prism, taper, tint, topTint, torus, tube } from './kit';
+import { type Geo, type Skin, artMaterial, ball, boulder, box, cone, cyl, ico, jitter, lathe, merge, model, prism, rnd, taper, tint, topTint, torus, tube } from './kit';
 import { P } from './palette';
-import { pileBase } from './goods';
+import { cog, hopperGoods, pileBase } from './goods';
 
 const WOOD: Skin = { c: P.wood, vary: 0.1, rough: 0.9 };
 const WOOD_L: Skin = { c: P.woodLight, vary: 0.1, rough: 0.9 };
@@ -197,7 +197,8 @@ function brazier(root: THREE.Group): void {
  * length along x) stand 1.8 times their model; the furnace and the two engines, on two cells by two, twice.
  */
 export const WORK_SIZE: Partial<Record<number, number>> = {
-  [BT.Sawhorse]: 1.8, [BT.Rack]: 1.8, [BT.Loom]: 1.8, [BT.Bench]: 1.8, [BT.Furnace]: 2, [BT.Ballista]: 2, [BT.Catapult]: 2,
+  [BT.Sawhorse]: 1.8, [BT.Rack]: 1.8, [BT.Loom]: 1.8, [BT.Bench]: 1.8, [BT.Armoury]: 1.8, [BT.Bowyer]: 1.8, [BT.Fitter]: 1.8,
+  [BT.Furnace]: 2, [BT.Ballista]: 2, [BT.Catapult]: 2,
 };
 
 /** The saw of the sawhorse: where it rests, how far it swings, and how far it sinks for every unit of work done. */
@@ -327,18 +328,27 @@ function loom(root: THREE.Group): void {
 /** The furnace's bellows: in the back corner of its footprint, turned so that the nozzle points at the stack. */
 const BELLOWS = { x: 0.4, z: -0.4, turn: 2.356 } as const;
 
+/**
+ * Where the furnace keeps things, in the measures of its model (it stands at twice that, on two
+ * cells by two). The stack is set back; before its mouth lies a stone plate, where the bars it has
+ * made are set down, and either side of the plate stands a timber bin - ore on the left as one
+ * faces the mouth, brimglass on the right.
+ */
+export const FURNACE_AT = { stackZ: -0.13, plateY: 0.05, plateZ: 0.385, binX: 0.38, binZ: 0.35 } as const;
+
 function furnace(root: THREE.Group): void {
   const parts: Geo[] = [];
+  const F = FURNACE_AT;
   const rough: Skin = { c: [P.stoneDark, P.stone], rough: 0.98, smooth: false, vary: 0.12 };
   // The stack: three courses, each a little narrower, each turned against the one below.
-  const courses: [number, number, number, number][] = [[0.45, 0.42, 0.0, 0.3], [0.41, 0.36, 0.3, 0.27], [0.35, 0.29, 0.57, 0.23]];
+  const courses: [number, number, number, number][] = [[0.37, 0.345, 0.0, 0.34], [0.335, 0.295, 0.34, 0.3], [0.285, 0.235, 0.64, 0.26]];
   courses.forEach(([r0, r1, y, h], i) => {
     const g = lathe([[r0, 0], [r0 + 0.012, h * 0.45], [r1, h]], 9, rough, 'none').rotateY(i * 0.35);
-    parts.push(jitter(g, 0.012, 61 + i).translate(0, y, 0));
+    parts.push(jitter(g, 0.012, 61 + i).translate(0, y, F.stackZ));
   });
   // A collar of clay round the throat, and the black of the throat itself.
-  parts.push(lathe([[0.3, 0.8], [0.31, 0.86], [0.2, 0.875]], 9, { c: P.clay, rough: 0.95, smooth: false, vary: 0.08 }, 'none'));
-  parts.push(cyl(0.2, 0.2, 0.012, 9, { c: P.soot, rough: 1 }).translate(0, 0.868, 0));
+  parts.push(lathe([[0.245, 0.9], [0.255, 0.96], [0.165, 0.975]], 9, { c: P.clay, rough: 0.95, smooth: false, vary: 0.08 }, 'none').translate(0, 0, F.stackZ));
+  parts.push(cyl(0.165, 0.165, 0.012, 9, { c: P.soot, rough: 1 }).translate(0, 0.968, F.stackZ));
   // The mouth: a stone arch standing proud of the stack, black inside.
   const arch = (w: number, h: number): [number, number][] => {
     const pts: [number, number][] = [[-w / 2, 0], [w / 2, 0], [w / 2, h - w / 2]];
@@ -349,23 +359,32 @@ function furnace(root: THREE.Group): void {
     pts.push([-w / 2, h - w / 2]);
     return pts;
   };
-  parts.push(prism(arch(0.36, 0.36), 0.16, { c: P.stoneLight, vary: 0.08, rough: 0.97 }).translate(0, 0.0, 0.35));
-  parts.push(prism(arch(0.24, 0.27), 0.05, { c: P.soot, rough: 1 }).translate(0, 0.0, 0.412));
+  parts.push(prism(arch(0.34, 0.38), 0.16, { c: P.stoneLight, vary: 0.08, rough: 0.97 }).translate(0, 0.0, 0.18));
+  parts.push(prism(arch(0.22, 0.26), 0.05, { c: P.soot, rough: 1 }).translate(0, F.plateY, 0.242));
   // Soot licking up the stone above the mouth.
-  parts.push(box(0.2, 0.2, 0.01, { c: P.soot, rough: 1 }).rotateX(-0.2).translate(0, 0.46, 0.404));
-  // Bellows on the side: two boards, a leather bag, an iron nozzle into the stack.
+  parts.push(prism([[-0.085, 0], [0.085, 0], [0.06, 0.1], [0.012, 0.21], [-0.03, 0.15], [-0.07, 0.07]], 0.008, { c: P.soot, rough: 1 }).rotateX(-0.2).translate(0, 0.385, 0.232));
+  // The plate before the mouth: three flags of pale stone, laid close. The bars are set down on it.
+  for (const [x, w, d] of [[-0.165, 0.15, 0.29], [0, 0.17, 0.3], [0.165, 0.15, 0.285]] as const) {
+    parts.push(box(w - 0.006, F.plateY, d, { c: [P.stoneLight, P.stone], rough: 0.95, vary: 0.07 }, 0.01).translate(x, F.plateY / 2, 0.5 - d / 2 - 0.004));
+  }
+  // A bin either side of the plate: boards on edge between four tarred posts, and a dab of paint
+  // on the front board that says what goes in - rust for ore, yellow for brimglass.
+  for (const sd of [-1, 1]) {
+    const bx = sd * F.binX;
+    for (const e of [-1, 1]) {
+      parts.push(box(0.24, 0.11, 0.014, WOOD, 0.004).translate(bx, 0.065, F.binZ + e * 0.143));
+      parts.push(box(0.014, 0.11, 0.272, WOOD_D, 0.004).translate(bx + e * 0.113, 0.065, F.binZ));
+      for (const e2 of [-1, 1]) parts.push(box(0.03, 0.15, 0.03, TAR).translate(bx + e * 0.105, 0.075, F.binZ + e2 * 0.135));
+    }
+    parts.push(box(0.09, 0.05, 0.004, { c: sd < 0 ? P.ore : P.brim, rough: 0.9, vary: 0.05 }).translate(bx, 0.07, F.binZ + 0.152));
+  }
+  // Bellows in the back corner: two boards, a leather bag, an iron nozzle into the stack.
   const side: Geo[] = [
     box(0.16, 0.02, 0.3, WOOD_D).translate(0, 0.0, 0),
     lathe([[0.005, 0], [0.085, 0.04], [0.085, 0.09], [0.005, 0.12]], 7, { c: P.leatherDark, rough: 0.9, smooth: false }, 'none').scale(0.9, 1, 1.6).translate(0, 0.005, 0),
     cyl(0.018, 0.026, 0.14, 6, IRON_D).rotateX(X90).translate(0, 0.02, -0.2),
   ];
-  // (In the back corner of the two cells by two it stands on, the nozzle towards the stack.)
   for (const g of side) parts.push(g.rotateY(BELLOWS.turn).translate(BELLOWS.x, 0.14, BELLOWS.z));
-  // What it is fed with: a heap of ore, and a few lumps of brimstone.
-  for (const [x, z, sz] of [[-0.4, 0.34, 0.07], [-0.31, 0.41, 0.055], [-0.43, 0.43, 0.045]] as const) {
-    parts.push(ico(sz, 0, { c: P.ore, rough: 0.7, metal: 0.3, vary: 0.16 }).scale(1, 0.75, 1).translate(x, sz * 0.6, z));
-  }
-  parts.push(ico(0.04, 0, { c: P.brim, rough: 0.6, vary: 0.14, glow: 0.3 }).translate(-0.37, 0.1, 0.39));
   const body = model(parts, { dist: 0.32, strength: 0.75 });
   // Soot gathers towards the top.
   topTint(body, P.soot, 0.16, 1);
@@ -373,10 +392,10 @@ function furnace(root: THREE.Group): void {
 
   // The fire: a bed of embers in the mouth and a glow in the throat.
   const fire: Geo[] = [
-    prism(arch(0.2, 0.2), 0.02, { c: [P.ember, 0xffd27a], glow: 3.4, rough: 1 }).translate(0, 0.01, 0.418),
-    cyl(0.17, 0.17, 0.01, 9, { c: P.ember, glow: 2.6, rough: 1 }).translate(0, 0.876, 0),
+    prism(arch(0.18, 0.19), 0.02, { c: [P.ember, 0xffd27a], glow: 3.4, rough: 1 }).translate(0, F.plateY + 0.004, 0.274),
+    cyl(0.14, 0.14, 0.01, 9, { c: P.ember, glow: 2.6, rough: 1 }).translate(0, 0.976, F.stackZ),
   ];
-  for (const [x, y] of [[-0.05, 0.03], [0.04, 0.045], [0.0, 0.085]] as const) fire.push(ico(0.036, 0, { c: 0xffc46a, glow: 4, rough: 1 }).translate(x, y, 0.435));
+  for (const [x, y] of [[-0.05, 0.03], [0.04, 0.045], [0.0, 0.085]] as const) fire.push(ico(0.034, 0, { c: 0xffc46a, glow: 4, rough: 1 }).translate(x, F.plateY + y, 0.286));
   const firePart = part(model(fire, false), 'fire', false);
   root.add(firePart);
 
@@ -387,7 +406,28 @@ function furnace(root: THREE.Group): void {
 }
 
 /**
- * Ward: a standing stone crusted with brimstone, crowned by an iron cage in which a lump of it
+ * What lies in one of the furnace's bins - ore or brimglass, at one of four levels, a load to each -
+ * in the furnace's own frame, so that it is drawn with the furnace's own turn and size.
+ */
+export function furnaceStock(kind: 'ore' | 'brim', level: number): Geo {
+  return hopperGoods(kind, level).scale(0.122, 0.125, 0.156).translate(kind === 'ore' ? -FURNACE_AT.binX : FURNACE_AT.binX, 0.004, FURNACE_AT.binZ);
+}
+
+/** The bars on the furnace's plate, `n` of them (1 to 8): four to a course, cast with a taper. In the furnace's own frame. */
+export function furnaceBars(n: number): Geo {
+  const F = FURNACE_AT;
+  const r = rnd(331);
+  const parts: Geo[] = [];
+  for (let k = 0; k < Math.max(1, Math.min(8, n)); k++) {
+    const course = k >> 2, i = k & 3;
+    const bar = taper(box(0.098, 0.062, 0.2, IRON, 0.007), 0.8, 0.94);
+    parts.push(bar.rotateY((r() - 0.5) * 0.07 + (course ? Math.PI : 0)).translate((i - 1.5) * 0.115 + (r() - 0.5) * 0.008, F.plateY + 0.031 + course * 0.063, F.plateZ + (r() - 0.5) * 0.014));
+  }
+  return model(parts, { dist: 0.1, strength: 0.5 });
+}
+
+/**
+ * Ward: a standing stone crusted with brimglass, crowned by an iron cage in which a lump of it
  * burns with a pale light like daybreak. Tall, thin and pale where a brazier is squat and orange.
  * The light is its own part, so the game can make it pulse.
  */
@@ -408,7 +448,7 @@ function ward(root: THREE.Group): void {
   parts.push(body.rotateZ(0.035).translate(0, 0.46, 0));
   // A groove cut round it, picked out in yellow.
   parts.push(box(0.262, 0.03, 0.232, { c: P.brim, rough: 0.7, glow: 0.5 }).rotateZ(0.035).translate(0.004, 0.5, 0));
-  // Brimstone crusting the foot and one shoulder.
+  // Brimglass crusting the foot and one shoulder.
   for (const [x, y, z, sz] of [[0.15, 0.1, 0.1, 0.06], [-0.13, 0.08, 0.13, 0.05], [0.05, 0.07, -0.16, 0.055], [-0.16, 0.16, -0.04, 0.04], [0.11, 0.27, 0.1, 0.035]] as const) {
     parts.push(ico(sz, 0, { c: sz > 0.05 ? P.brim : P.brimLight, rough: 0.6, vary: 0.14, glow: 0.3 }).scale(0.9, 1.35, 0.9).translate(x, y, z));
   }
@@ -489,6 +529,138 @@ function bench(root: THREE.Group): void {
   const fire = part(model([cyl(0.083, 0.083, 0.02, 9, { c: [P.ember, P.flame], glow: 2.4, rough: 1 })], false), 'fire', false);
   fire.position.set(-0.26, 0.765, 0.06);
   root.add(fire);
+}
+
+const STEEL: Skin = { c: P.steel, rough: 0.35, metal: 0.7, vary: 0.04 };
+
+/**
+ * The armourer's bench: an anvil on a stump, a grindstone in its frame, and between them a stake
+ * with a finished helm on it. Low, round and one thin upright: an anvil's horn and a wheel are read
+ * from any side. The iron on the anvil is its own part, and glows while the bench is worked.
+ */
+function armoury(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  // The stump, banded so it does not split, and the anvil on it: waist, face, horn and heel.
+  const ax = -0.31, az = 0.05;
+  parts.push(cyl(0.15, 0.17, 0.3, 9, { c: [P.trunk, P.trunkLight], rough: 1, vary: 0.1 }, true).translate(ax, 0.15, az));
+  parts.push(cyl(0.151, 0.151, 0.006, 9, { c: P.endGrain, rough: 1, vary: 0.08 }).translate(ax, 0.302, az));
+  parts.push(torus(0.158, 0.014, 9, 4, IRON_D).rotateX(X90).translate(ax, 0.24, az));
+  parts.push(taper(box(0.2, 0.035, 0.13, IRON_D, 0.006), 0.9).translate(ax, 0.322, az));
+  parts.push(box(0.11, 0.085, 0.08, IRON_D, 0.006).translate(ax, 0.38, az));
+  parts.push(box(0.26, 0.065, 0.11, IRON, 0.01).translate(ax + 0.025, 0.452, az));
+  parts.push(cone(0.05, 0.17, 7, IRON).scale(1, 1, 0.9).rotateZ(X90).translate(ax - 0.185, 0.455, az));
+  // A hammer lying against the stump.
+  parts.push(box(0.032, 0.3, 0.032, WOOD_L).rotateZ(0.5).translate(ax + 0.2, 0.135, az + 0.1));
+  parts.push(box(0.1, 0.055, 0.055, IRON_D, 0.005).rotateZ(0.5).translate(ax + 0.265, 0.255, az + 0.1));
+  // The stake, and the helm on it: a round skull with a brim and a bar down over the nose.
+  parts.push(box(0.045, 0.6, 0.045, TAR).translate(0.0, 0.3, -0.19));
+  parts.push(box(0.2, 0.04, 0.04, TAR).translate(0.0, 0.03, -0.19));
+  parts.push(box(0.04, 0.04, 0.2, TAR).translate(0.0, 0.03, -0.19));
+  parts.push(lathe([[0.104, 0.0], [0.1, 0.03], [0.09, 0.075], [0.062, 0.115], [0, 0.13]], 9, STEEL, 'none').translate(0.0, 0.59, -0.19));
+  parts.push(lathe([[0.104, 0.0], [0.128, -0.014], [0.128, -0.022], [0.1, -0.012]], 9, IRON, 'none').translate(0.0, 0.592, -0.19));
+  parts.push(box(0.022, 0.1, 0.014, IRON).translate(0.0, 0.565, -0.088));
+  // The grindstone: a wheel of pale stone on an axle between two trestles, a trough under it, a crank.
+  const gx = 0.31;
+  parts.push(cyl(0.21, 0.21, 0.065, 14, { c: [P.stoneLight, P.stone], rough: 0.98, vary: 0.06 }).rotateX(X90).translate(gx, 0.34, 0.02));
+  parts.push(cyl(0.032, 0.032, 0.22, 6, IRON_D).rotateX(X90).translate(gx, 0.34, 0.02));
+  for (const z of [-0.075, 0.115]) {
+    parts.push(leg(0.4, 0.045, 0.3, X90, WOOD_D).translate(gx, 0.365, z));
+    parts.push(leg(0.4, 0.045, 0.3, -X90, WOOD_D).translate(gx, 0.365, z));
+  }
+  parts.push(box(0.44, 0.08, 0.12, TAR, 0.008).translate(gx, 0.08, 0.02));
+  parts.push(box(0.4, 0.006, 0.09, { c: 0x2d4654, rough: 0.3 }).translate(gx, 0.122, 0.02));
+  parts.push(box(0.018, 0.12, 0.018, IRON_D).translate(gx, 0.4, 0.15));
+  parts.push(cyl(0.013, 0.013, 0.07, 5, WOOD_L).rotateX(X90).translate(gx, 0.46, 0.18));
+  root.add(part(model(parts, { dist: 0.26, strength: 0.7 })));
+
+  // The iron in work, lying on the anvil's face: glows while somebody is at the bench.
+  const fire = part(model([box(0.2, 0.022, 0.034, { c: [P.ember, P.flame], glow: 2.8, rough: 1 })], false), 'fire', false);
+  fire.position.set(-0.28, 0.4955, 0.05);
+  root.add(fire);
+}
+
+/**
+ * The bowyer's bench: a shaving horse - a long low beam on splayed legs with a sloping rest and a
+ * clamp that a foot holds shut - with a stave in work on it, and at its end a stand of staves and
+ * one strung bow. Long and low, with a sheaf of thin uprights at one end.
+ */
+function bowyer(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  const pale: Skin = { c: [P.woodLight, P.endGrain], rough: 0.85, vary: 0.08 };
+  // The horse.
+  parts.push(box(0.74, 0.05, 0.13, WOOD_L, 0.01).translate(0.1, 0.3, 0.06));
+  for (const [x, turn] of [[-0.2, -X90], [0.4, X90]] as const) {
+    for (const sz of [-1, 1]) parts.push(leg(0.33, 0.045, 0.24, turn + sz * 0.5, WOOD_D).translate(x, 0.3, 0.06 + sz * 0.035));
+  }
+  // The rest, sloping up to the clamp, and the clamp itself: an arm through the beam with a
+  // block of a head above and a bar for the foot below.
+  parts.push(box(0.34, 0.03, 0.11, WOOD, 0.006).rotateZ(0.2).translate(0.03, 0.375, 0.06));
+  parts.push(box(0.04, 0.05, 0.11, WOOD_D).translate(0.17, 0.35, 0.06));
+  parts.push(box(0.04, 0.46, 0.04, WOOD_D).rotateZ(-0.12).translate(0.2, 0.3, 0.06));
+  parts.push(box(0.1, 0.075, 0.13, WOOD, 0.01).translate(0.172, 0.5, 0.06));
+  parts.push(box(0.04, 0.035, 0.2, WOOD_D).translate(0.228, 0.085, 0.06));
+  // The stave in work, held under the head, and what has come off it.
+  parts.push(box(0.6, 0.02, 0.03, pale).rotateZ(0.2).translate(-0.06, 0.4, 0.06));
+  const r = rnd(417);
+  for (let i = 0; i < 6; i++) parts.push(torus(0.02, 0.006, 5, 3, pale).rotateX(r() * 2).rotateY(r() * 6).translate(-0.25 + r() * 0.3, 0.012, 0.16 + r() * 0.08));
+  // The stand at the end: two posts and two rails, staves leaning in it, and one bow strung.
+  const sx = -0.44;
+  for (const z of [-0.2, 0.0]) parts.push(box(0.04, 0.72, 0.04, TAR).translate(sx, 0.36, z));
+  for (const y of [0.3, 0.68]) parts.push(box(0.035, 0.035, 0.26, TAR).translate(sx, y, -0.1));
+  for (const [z, lean, len] of [[-0.17, 0.05, 1.02], [-0.12, -0.04, 0.98], [-0.03, 0.07, 1.0]] as const) {
+    parts.push(box(0.022, len, 0.03, pale).rotateX(lean).translate(sx + 0.04, len / 2, z));
+  }
+  // (The bow: a stave bent to its string.)
+  parts.push(tube([[sx + 0.045, 0.02, -0.075], [sx + 0.135, 0.27, -0.075], [sx + 0.15, 0.5, -0.075], [sx + 0.135, 0.73, -0.075], [sx + 0.045, 0.98, -0.075]], 0.013, 5, { c: P.wood, rough: 0.8, vary: 0.06 }, 10));
+  parts.push(box(0.004, 0.96, 0.004, ROPE).translate(sx + 0.045, 0.5, -0.075));
+  // A tub of shafts, fletched and waiting for their heads.
+  parts.push(lathe([[0.06, 0], [0.075, 0.16], [0.066, 0.16], [0.054, 0.012]], 8, TAR, 'bottom').translate(0.43, 0, -0.16));
+  for (let i = 0; i < 5; i++) {
+    const a = i * 1.3, lean = 0.1 + r() * 0.1;
+    const shaft: Geo[] = [box(0.008, 0.36, 0.008, pale).translate(0, 0.18, 0), box(0.03, 0.07, 0.003, CANVAS).translate(0, 0.31, 0), box(0.003, 0.07, 0.03, CANVAS).translate(0, 0.31, 0)];
+    for (const g of shaft) parts.push(g.rotateX(lean).rotateY(a).translate(0.43, 0.03, -0.16));
+  }
+  root.add(part(model(parts, { dist: 0.26, strength: 0.7 })));
+}
+
+/**
+ * The fitter's bench: a heavy bench with a leg vice at its corner and, behind it, a broad board
+ * on two posts with toothed wheels hung on its pegs. A wall of wheels over a table: nothing else
+ * in the yard is as broad up there.
+ */
+function fitter(root: THREE.Group): void {
+  const parts: Geo[] = [];
+  // The bench: a thick top on two trestle ends, tied by a stretcher.
+  parts.push(box(0.92, 0.07, 0.36, WOOD_L, 0.012).translate(0, 0.465, 0.06));
+  for (const x of [-0.36, 0.36]) {
+    parts.push(box(0.06, 0.43, 0.06, WOOD_D).translate(x, 0.215, -0.07));
+    parts.push(box(0.06, 0.43, 0.06, WOOD_D).translate(x, 0.215, 0.19));
+    parts.push(box(0.05, 0.05, 0.3, WOOD_D).translate(x, 0.1, 0.06));
+  }
+  parts.push(box(0.72, 0.045, 0.045, WOOD_D).translate(0, 0.1, 0.06));
+  // The leg vice, at the right-hand corner: two jaws, a screw through them, a bar to turn it.
+  parts.push(box(0.05, 0.56, 0.09, IRON_D, 0.006).translate(0.4, 0.3, 0.25));
+  parts.push(box(0.05, 0.2, 0.09, IRON, 0.006).translate(0.4, 0.46, 0.3));
+  parts.push(cyl(0.016, 0.016, 0.16, 6, IRON).rotateX(X90).translate(0.4, 0.44, 0.31));
+  parts.push(cyl(0.008, 0.008, 0.15, 5, IRON_D).rotateZ(X90).translate(0.4, 0.44, 0.39));
+  // On the top: a wheel half filed, the file, a hammer.
+  for (const g of cog(0.07, 0.028, 9)) parts.push(g.translate(-0.05, 0.515, 0.08));
+  parts.push(box(0.2, 0.01, 0.022, IRON).rotateY(0.5).translate(0.14, 0.506, 0.14));
+  parts.push(box(0.05, 0.022, 0.022, WOOD_D).rotateY(0.5).translate(0.235, 0.512, 0.087));
+  parts.push(box(0.16, 0.022, 0.022, WOOD_L).rotateY(-0.4).translate(-0.27, 0.512, 0.14));
+  parts.push(box(0.06, 0.04, 0.04, IRON_D, 0.005).rotateY(-0.4).translate(-0.34, 0.522, 0.11));
+  // The board behind, on two posts, and the wheels hung on it: three sizes, so it reads as made things.
+  for (const x of [-0.4, 0.4]) parts.push(box(0.05, 1.1, 0.05, TAR).translate(x, 0.55, -0.2));
+  // (The board is of pale planks, so the dark wheels read against it - and is left out of the
+  // shading among the parts: a plank has corners only at its ends, and would come out dark all along.)
+  const board: Geo[] = [];
+  for (let i = 0; i < 6; i++) board.push(box(0.14, 0.5, 0.025, { c: [P.woodLight, P.endGrain], rough: 0.9, vary: 0.09 }, 0.006).translate(-0.3575 + i * 0.143, 0.83, -0.2));
+  parts.push(box(0.9, 0.04, 0.06, TAR).translate(0, 1.09, -0.2));
+  for (const [x, y, R, teeth] of [[-0.24, 0.84, 0.125, 11], [0.03, 0.9, 0.085, 9], [0.03, 0.7, 0.06, 8], [0.25, 0.8, 0.105, 10]] as const) {
+    for (const g of cog(R, 0.028, teeth)) parts.push(g.rotateX(X90).rotateZ(x * 7).translate(x, y, -0.172));
+    parts.push(cyl(0.012, 0.012, 0.05, 5, WOOD_L).rotateX(X90).translate(x, y, -0.165));
+  }
+  root.add(part(merge([model(parts, { dist: 0.28, strength: 0.7 }), model(board, false)])));
 }
 
 /**
@@ -766,6 +938,15 @@ export function deviceObject(type: BT): THREE.Group {
       break;
     case BT.Bench:
       bench(root);
+      break;
+    case BT.Armoury:
+      armoury(root);
+      break;
+    case BT.Bowyer:
+      bowyer(root);
+      break;
+    case BT.Fitter:
+      fitter(root);
       break;
     case BT.Relay:
       relay(root);

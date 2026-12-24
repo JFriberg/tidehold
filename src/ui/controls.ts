@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ALL_ROUND, BT, BLOCKS, BEACON, BUILD_CATS, BUILD_ORDER, QUICK_START, GATHERED, GATHER_ALL, GATHER_NODE, MAX_WORKERS, WORK, DIG_DEPTH, DIR4X, DIR4Z, DROWNED, F_STRUCT, KINDLE, LEVEL_MAX, LIGHT, LIT_BY_LIGHT, M_BRIM, M_ORE, M_ROCK, MAP, MAXY, MINE, MOVABLE, NODE_RES, NODE_YIELD, PILE_CAPS, RECIPES, RES_NAME, SEA, SPEND, TREE, UNITS, YIELD, TURNS_FLAT, colOf, costText, extent, catOf, idx, isShaped, isStore, isWide, resText, sizeOf, type ResKind, type Role } from '../sim/config';
+import { ALL_ROUND, BT, BLOCKS, BEACON, BUILD_CATS, BUILD_ORDER, QUICK_START, GATHERED, GATHER_ALL, GATHER_NODE, MAX_WORKERS, WORK, DIG_DEPTH, DIR4X, DIR4Z, DROWNED, F_STRUCT, KINDLE, LEVEL_MAX, LIGHT, LIT_BY_LIGHT, M_BRIM, M_ORE, M_ROCK, MAP, MAXY, MINE, MOVABLE, NODE_RES, NODE_YIELD, PILE_CAPS, RECIPES, RES_NAME, SEA, SPEND, TREE, UNITS, LOAD, FACES, FURNACE, ORDERS_MOST, WORK_CAT, WORKS_CAT, TURNS_FLAT, colOf, costText, extent, catOf, idx, isBench, isFighter, isShaped, isStore, isWide, resText, sizeOf, type ResKind, type Role, type WorkTool } from '../sim/config';
 import type { CmdResult, Command } from '../sim/commands';
 import type { Game } from '../sim/game';
 import type { Block, Cairn, PlanCell, ResNode } from '../sim/world';
@@ -9,9 +9,16 @@ import { groundLift, type Unit } from '../sim/units';
 import type { Stage } from '../render/stage';
 import type { CameraRig } from '../render/camera';
 import type { GhostCell, WorldView } from '../render/worldView';
+import { setWhole } from '../art/pieces';
 import type { Overlay } from '../render/fx';
 
 export type Tool = { kind: 'select' } | { kind: 'build'; type: BT } | { kind: 'dig' } | { kind: 'level' } | { kind: 'mine' } | { kind: 'area' } | { kind: 'erase' } | { kind: 'move'; block: number };
+/** The tool that marks out each kind of work (the ninth section of the menu). */
+export const toolOfWork = (w: WorkTool): Tool =>
+  w === 'area' ? { kind: 'area' } : w === 'dig' ? { kind: 'dig' } : w === 'mine' ? { kind: 'mine' } : w === 'level' ? { kind: 'level' } : { kind: 'build', type: BT.Earth };
+/** Which kind of work a tool marks out, if any. */
+export const workOf = (t: Tool): WorkTool | null =>
+  t.kind === 'area' ? 'area' : t.kind === 'dig' ? 'dig' : t.kind === 'mine' ? 'mine' : t.kind === 'level' ? 'level' : t.kind === 'build' && t.type === BT.Earth ? 'fill' : null;
 /** The tallest wall one drag draws. */
 export const MAX_HEIGHT = 12;
 
@@ -80,6 +87,12 @@ export interface ControlHost {
   note(text: string, kind: 'info' | 'warn' | 'good' | 'bad'): void;
   /** Open the ring of materials for these stockpiles, at a point on screen. */
   pileMenu(ids: number[], x: number, y: number): void;
+  /** Open the panel of a bench (the work asked of it) or of the furnace (what is in it) at a point on screen. */
+  blockPanel(id: number, x: number, y: number): void;
+  /** Open the beacon's panel at a point on screen: the souls by its lamp, and the calling of them. */
+  beaconPanel(x: number, y: number): void;
+  /** Is the panel of a bench, the furnace or the beacon open? (Then it says what a hover tip would, and more.) */
+  thingOpen(): boolean;
   /** Open a ring of choices at a point on screen: what to do with the thing that was clicked (`about`: the block it is about, if any). */
   ringMenu(title: string, items: readonly RingItem[], x: number, y: number, about?: number): void;
   /** Did this very press of the pointer close a ring that was open? (Then it does nothing more.) */
@@ -126,7 +139,7 @@ const MAX_PLAN = 900;
 /** The most columns one drag of the dig or take-down tool takes in. */
 const MAX_COLS = 6000;
 /** What a stockpile can be set aside for, in the order R / F step through (null = whatever is brought first). */
-export const PILE_KINDS: readonly (ResKind | null)[] = [null, 'logs', 'wood', 'stone', 'ore', 'iron', 'flax', 'rope', 'brim', 'glass'];
+export const PILE_KINDS: readonly (ResKind | null)[] = [null, 'logs', 'wood', 'stone', 'ore', 'brim', 'flax', 'iron', 'rope', 'parts'];
 /** The longest staircase one drag lays out. */
 const MAX_FLIGHT = 12;
 /** The keys of the nine sections of the building menu, in order. Tab opens the palette with all of them. */
@@ -186,7 +199,7 @@ function rectCols(x0: number, z0: number, x1: number, z1: number, ring: boolean)
 }
 
 const ROLE_NAME: Record<Role, string> = {
-  builder: 'builder', woodcutter: 'woodcutter', forager: 'forager', quarrier: 'quarrier', miner: 'miner', crafter: 'crafter', guard: 'guard', archer: 'archer',
+  builder: 'builder', woodcutter: 'woodcutter', forager: 'forager', quarrier: 'quarrier', miner: 'miner', crafter: 'crafter', halberdier: 'halberdier', knight: 'knight', arbalist: 'arbalist', archer: 'archer',
 };
 
 /** Mouse and keyboard: the camera, selecting and ordering the crew, and the building tools. */
@@ -203,7 +216,7 @@ export class Controls {
   private cornerHeld = false;
   /** Corner stairs: the way in at the foot (index into DIR4X / DIR4Z), +4 when they turn to the right. */
   winderDir = 0;
-  /** A long stone or a gate: 0 when it lies along x, 1 along z. */
+  /** A long stone, a door or a gate: 0 when it lies along x, 1 along z. A workshop: the way it faces, one of four. */
   flatDir = 0;
   /** How many levels one drag of the dig tool marks. */
   digDepth = 1;
@@ -221,6 +234,10 @@ export class Controls {
   cat = 0;
   /** The piece each of the nine sections has on its key (1-9): the one of that section taken up last. */
   quick: BT[] = [...QUICK_START];
+  /** ...and of the ninth, which holds no pieces but the tools that mark out work: the one used last. */
+  workTool: WorkTool = 'area';
+  /** The game put the sawhorse in the keeper's hand (a new hold): once it is set down, the hand is empty again. */
+  private handed = false;
   /** How a tunnel runs once it is under a roof: -1 down a level every cell, 0 level, 1 up. */
   pitch = 0;
   /** The level the view is cut open at (everything from there up is left out), or null when it is whole. */
@@ -292,7 +309,11 @@ export class Controls {
     this.hoverUnit = 0;
     this.drag = null;
     this.overlay.box = null;
-    this.tool = { kind: 'select' };
+    // A new hold begins with its sawhorse in hand: it is the first thing to set down.
+    let saw = false;
+    for (const b of game.world.blocks) if (b && b.type === BT.Sawhorse) saw = true;
+    this.handed = !saw;
+    this.tool = saw ? { kind: 'select' } : { kind: 'build', type: BT.Sawhorse };
     this.height = 3;
     this.stairDir = 0;
     this.stairHeld = '';
@@ -307,8 +328,9 @@ export class Controls {
     this.faceDir = 1;
     this.faceHeld = false;
     this.paletteOpen = false;
-    this.cat = 0;
+    this.cat = saw ? 0 : WORKS_CAT;
     this.quick = [...QUICK_START];
+    this.workTool = 'area';
     this.pitch = 0;
     this.cut = null;
     this.host.setCut(null);
@@ -321,8 +343,15 @@ export class Controls {
   setTool(tool: Tool): void {
     const same = tool.kind === this.tool.kind && (tool.kind !== 'build' || (this.tool.kind === 'build' && this.tool.type === tool.type));
     this.tool = same && tool.kind !== 'select' ? { kind: 'select' } : tool;
+    this.handed = false;
     this.cornerHeld = false;
     this.faceHeld = false;
+    const work = workOf(this.tool);
+    if (work) {
+      // The tool in hand is the one the ninth section keeps on its key from now on.
+      this.workTool = work;
+      this.cat = WORK_CAT;
+    }
     if (this.tool.kind === 'build' && this.tool.type !== BT.Earth) {
       // The piece in hand is the one its section keeps on its key from now on.
       this.cat = catOf(this.tool.type);
@@ -339,6 +368,12 @@ export class Controls {
   takePiece(type: BT): void {
     if (this.tool.kind === 'build' && this.tool.type === type) return;
     this.setTool({ kind: 'build', type });
+  }
+
+  /** Take up one of the tools that mark out work. Choosing the one already in hand keeps it. */
+  takeWork(work: WorkTool): void {
+    if (workOf(this.tool) === work) return;
+    this.setTool(toolOfWork(work));
   }
 
   /** Open the palette (or shut it), at the kind of the piece in hand. */
@@ -364,6 +399,13 @@ export class Controls {
   sectionKey(at: number): void {
     const cat = BUILD_CATS[at];
     if (!cat) return;
+    if (cat.work) {
+      // The tools that mark out work: the one used last - and with that in hand already, the next.
+      const now = workOf(this.tool);
+      this.setTool(toolOfWork(now === this.workTool ? cat.work[(cat.work.indexOf(now) + 1) % cat.work.length] : this.workTool));
+      this.host.showSection(at, true);
+      return;
+    }
     let type = this.quick[at];
     if (this.tool.kind === 'build' && this.tool.type === type && cat.pieces.length > 1) type = cat.pieces[(cat.pieces.indexOf(type) + 1) % cat.pieces.length];
     else if (this.tool.kind === 'build' && this.tool.type === type) return;
@@ -395,8 +437,9 @@ export class Controls {
     } else if (b.type === BT.Corner) {
       this.cornerDir = b.dir & 3;
       this.cornerHeld = true;
-    } else if (b.type === BT.Stairs) this.stairDir = b.dir & 3;
+    } else if (b.type === BT.Stairs || b.type === BT.LongStairs) this.stairDir = b.dir & 3;
     else if (b.type === BT.Winder) this.winderDir = b.dir & 7;
+    else if (FACES.includes(b.type)) this.flatDir = b.dir & 3;
     else if (TURNS_FLAT.includes(b.type) || this.wide(b.type)) this.flatDir = b.dir & 1;
     this.ghostKey = '';
     this.host.toolChanged();
@@ -663,19 +706,29 @@ export class Controls {
    * dragged, one level up for every cell, with stone laid under each flight to carry it. It stops
    * where it meets the hill or something built.
    */
-  private stairCells(s: Cell, cx: number, cz: number): PlanCell[] {
+  private stairCells(s: Cell, cx: number, cz: number, type: BT = BT.Stairs): PlanCell[] {
     const w = this.game.world;
     const dx = cx - s.x, dz = cz - s.z;
-    if (dx === 0 && dz === 0) return [{ x: s.x, y: s.y, z: s.z, type: BT.Stairs, dir: this.stairDirAt(s) }];
+    if (dx === 0 && dz === 0) return [{ x: s.x, y: s.y, z: s.z, type, dir: this.stairDirAt(s) }];
     const dir = Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 0 : 2) : dz > 0 ? 1 : 3;
     const n = Math.min(MAX_FLIGHT, Math.max(Math.abs(dx), Math.abs(dz)) + 1);
+    // A long flight takes the cell beside this one as well (the one after it across the climb).
+    const wide = type === BT.LongStairs ? 2 : 1;
+    const ax = dir & 1 ? 1 : 0, az = dir & 1 ? 0 : 1;
     const out: PlanCell[] = [];
     for (let i = 0; i < n; i++) {
       const x = s.x + DIR4X[dir] * i, z = s.z + DIR4Z[dir] * i, y = s.y + i;
-      if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || y > MAXY - 5) break;
-      if (w.terrain.h[colOf(x, z)] > y || w.cellBlock[idx(x, y, z)]) break;
-      for (let yy = this.baseOf(x, z); yy < y; yy++) out.push({ x, y: yy, z, type: BT.Stone });
-      out.push({ x, y, z, type: BT.Stairs, dir });
+      let free = y <= MAXY - 5;
+      for (let k = 0; k < wide && free; k++) {
+        const kx = x + ax * k, kz = z + az * k;
+        if (kx < 1 || kz < 1 || kx >= MAP - 1 || kz >= MAP - 1 || w.terrain.h[colOf(kx, kz)] > y || w.cellBlock[idx(kx, y, kz)]) free = false;
+      }
+      if (!free) break;
+      for (let k = 0; k < wide; k++) {
+        const kx = x + ax * k, kz = z + az * k;
+        for (let yy = this.baseOf(kx, kz); yy < y; yy++) out.push({ x: kx, y: yy, z: kz, type: BT.Stone });
+      }
+      out.push({ x, y, z, type, dir });
     }
     return out;
   }
@@ -765,7 +818,7 @@ export class Controls {
   private buildCells(type: BT, s: Cell, cx: number, cz: number): PlanCell[] {
     const def = BLOCKS[type];
     const out: PlanCell[] = [];
-    if (type === BT.Stairs) return this.stairCells(s, cx, cz);
+    if (type === BT.Stairs || type === BT.LongStairs) return this.stairCells(s, cx, cz, type);
     if (type === BT.Earth) return this.fillCells(s, cx, cz);
     if (type === BT.Winder) return [{ x: cx, y: s.y, z: cz, type, dir: this.winderDir }];
     if (!def.drag) {
@@ -906,10 +959,12 @@ export class Controls {
           cells = [];
           plan.forEach((c, i) => {
             const ok = this.lastPlanOk[i];
-            const n = sizeOf(c.type);
-            if (n > 1) {
-              // A stockpile: every cell of the cube it keeps for itself.
-              for (let dy = 0; dy < n; dy++) for (let dz = 0; dz < n; dz++) for (let dx = 0; dx < n; dx++) cells.push({ x: c.x + dx, y: c.y + dy, z: c.z + dz, ok });
+            if (setWhole(c.type)) {
+              // A store, a workshop, an engine, a lamp, a door, a gate: the thing itself as it will stand,
+              // on a plate that shows the cells it takes.
+              const [ex, , ez] = extent(c.type, c.dir ?? 0);
+              cells.push({ x: c.x, y: c.y, z: c.z, ok, whole: c.type, turn: c.dir ?? 0 });
+              if (c.type !== BT.Span) cells.push({ x: c.x, y: c.y, z: c.z, ok, box: [ex, 0.05, ez] });
               return;
             }
             if (isShaped(c.type)) {
@@ -917,7 +972,7 @@ export class Controls {
               return;
             }
             if (isWide(c.type)) {
-              // A long stone or a gate: one box over all the cells it fills.
+              // A long stone: one box over the two cells it fills.
               cells.push({ x: c.x, y: c.y, z: c.z, ok, box: extent(c.type, c.dir ?? 0) });
               return;
             }
@@ -934,8 +989,8 @@ export class Controls {
           const res = this.game.res;
           const short = SPEND.some((k) => (cost[k] ?? 0) > res[k]);
           tip = costText(cost).replace(/, /g, ' · ');
-          if (tool.type === BT.Stairs) {
-            const flights = good.filter((c) => c.type === BT.Stairs).length;
+          if (tool.type === BT.Stairs || tool.type === BT.LongStairs) {
+            const flights = good.filter((c) => c.type === tool.type).length;
             if (flights > 1) tip += ` · ${flights} levels up`;
           } else if (tool.type === BT.Winder) tip += `${tip ? ' · ' : ''}turns ${this.winderDir & 4 ? 'right' : 'left'}`;
           else if (tool.type === BT.Depot) tip += `${tip ? ' · ' : ''}${this.pileKind ? `for ${PILE_CAPS[this.pileKind]} ${RES_NAME[this.pileKind]}` : 'for whatever is brought first'}`;
@@ -947,7 +1002,9 @@ export class Controls {
           } else if (refused > 0) {
             tip += tool.type === BT.Earth ? ` · ${refused} cannot be filled` : tool.type === BT.Span ? ` · ${refused} out of reach of a post: raise posts higher, or closer` : ` · ${refused} will not hold`;
           }
-          if (short && good.length) tip += ' · more than you have';
+          // The two things a hold begins with are made from what lies on the ground, not from the stores.
+          const fromGround = this.game.groundBuilt(tool.type);
+          if (short && good.length) tip += !fromGround ? ' · more than you have' : tool.type === BT.Sawhorse ? ' · from the first log the crew fells' : ' · from planks as the sawhorse saws them';
           if (good.length && tool.type === BT.Span) tip += ` · ${good.length} ${good.length === 1 ? 'span' : 'spans'}`;
           if (good.length && LIT_BY_LIGHT.includes(tool.type) && !w.inLight(good[0].x, good[0].z)) {
             tip += tool.type === BT.Relay ? ' · no light reaches here to pass on' : ' · no light reaches here: it will stand dark';
@@ -959,7 +1016,7 @@ export class Controls {
               bad = true;
             } else if (cairn.foe) tip += ' · a drowned light: it will fight back';
           }
-          this.setTip(tip, bad || short);
+          this.setTip(tip, bad || (short && !fromGround));
           this.view.setGhost(cells);
           this.ghostKey = key;
           this.ghostAge = 0;
@@ -1002,8 +1059,7 @@ export class Controls {
           else {
             const len = path.length;
             // Deep rock gives more: say what this one will give at its deepest.
-            const bonus = Math.min(YIELD.extra, Math.floor(deepest / YIELD.per));
-            const gives = `${deepest} below the ground at its deepest: rock there gives ${YIELD.min + bonus} to ${YIELD.max + bonus} a cell`;
+            const gives = `${deepest} below the ground at its deepest: every cube of rock is a load of ${LOAD}, and the lodes lie thicker the deeper it goes`;
             if (gallery) this.setTip(`Gallery of ${len} ${len === 1 ? 'cell' : 'cells'} · ${gives}`, false);
             else this.setTip(`Drift ${len} ${len === 1 ? 'cell' : 'cells'}, ${PITCH_NAME[this.pitch + 1]} (R / F)${open ? ` · ${open} open to the sky` : ''} · ${gives}`, false);
           }
@@ -1103,7 +1159,7 @@ export class Controls {
             if (!n || !n.alive || n.amount <= 0 || n.x < box[0] || n.x > box[2] || n.z < box[1] || n.z > box[3]) continue;
             found[GATHER_NODE.indexOf(n.kind)]++;
           }
-          const what = ['trees', 'flax', 'boulders', 'ore outcrops', 'brimstone vents'];
+          const what = ['trees', 'flax', 'boulders', 'ore outcrops', 'brimglass vents'];
           const list = found.map((n, i) => (n && this.areaRes & (1 << i) ? `${n} ${what[i]}` : '')).filter(Boolean).join(', ');
           const drawn = !!drag && drag.kind === 'area';
           this.setTip(!drawn ? 'Gather area: drag over the ground' : `${box[2] - box[0] + 1} by ${box[3] - box[1] + 1} cells · ${list || 'nothing of what is chosen grows or lies here now'} · ${this.hands} ${this.hands === 1 ? 'hand' : 'hands'} at most`, false);
@@ -1310,27 +1366,20 @@ export class Controls {
       if (cx * cx + cy * cy + cz * cz - tc * tc > 0.3) continue;
       return `${h.n} ${RES_NAME[h.kind]} lying loose · ${g.roomFor(h.kind) > 0 ? 'the crew will carry it in' : 'no store has room for it: lay out a stockpile'}`;
     }
-    if (onBeacon) {
-      const making = g.making.length;
-      if (g.souls <= 0 && !making) return `The beacon · wards work within ${LIGHT.beacon} cells of it. Its lamp makes a new soul every morning`;
-      const made = making ? `${making} in the making` : '';
-      if (g.souls <= 0) return `The beacon · ${made}: the lamp finishes a soul in the morning, two full days after it fell`;
-      const who = `${g.souls} ${g.souls === 1 ? 'soul dances' : 'souls dance'} by the lamp${made ? `, ${made}` : ''}`;
-      const bar = g.soulBar();
-      return bar === '' ? `The beacon · ${who}. Click to call ${g.souls === 1 ? 'it' : 'them'} out` : `The beacon · ${who}. ${bar}`;
-    }
+    // (How many souls wait and how far the next has come is told in the beacon's own panel, not here.)
+    if (onBeacon) return `The beacon · wards work within ${LIGHT.beacon} cells of it. Click it for the souls by its lamp`;
     const b = p?.block;
     if (!b) return '';
     if (b.type === BT.Rack) {
       const aside = b.want ? ` · kept for ${RES_NAME[b.want]}` : '';
       if (!b.built) return `Weapon rack, not yet built${aside}`;
-      if (b.stock > 0 && b.store) return `Weapon rack · ${resText(b.store, b.stock)} of ${PILE_CAPS[b.store]}${aside}. Guards and archers fetch their weapons here. Click to choose what it holds`;
-      return `Weapon rack · empty${b.want ? aside : ': it takes whichever weapon is brought first'}. Blades are forged at a furnace, bows made at a sawhorse. Click to choose what it holds`;
+      if (b.stock > 0 && b.store) return `Weapon rack · ${resText(b.store, b.stock)} of ${PILE_CAPS[b.store]}${aside}. Those under arms fetch theirs here. Click to choose what it holds`;
+      return `Weapon rack · empty${b.want ? aside : ': it takes whichever arms are brought first'}. Halberds, swords and crossbows come from the armourer's bench, bows from the bowyer's. Click to choose what it holds`;
     }
     if (b.type === BT.Depot) {
       const aside = b.want ? ` · kept for ${RES_NAME[b.want]}` : '';
       if (!b.built) return `Stockpile, not yet built${aside}. Click to choose what it holds`;
-      if (b.stock > 0 && b.store === 'gravel') return `Stockpile · ${b.stock} of ${PILE_CAPS.gravel} gravel: ten are set into four blocks of stone${aside}. Click to choose what it holds`;
+      if (b.stock > 0 && b.store === 'gravel') return `Stockpile · ${b.stock} of ${PILE_CAPS.gravel} gravel: full, it is set into four long stones${aside}. Click to choose what it holds`;
       if (b.stock > 0 && b.store) {
         // Kept for something else now: what is in it is carried off - if anything else has room for it.
         const clearing = b.want && b.want !== b.store ? ` · being cleared for ${RES_NAME[b.want]}` : '';
@@ -1340,6 +1389,15 @@ export class Controls {
       return `Stockpile · empty${b.want ? aside : ': it takes whatever is brought first'}. Click to choose what it holds`;
     }
     if (!b.built) return '';
+    if (b.type === BT.Furnace) {
+      const ore = b.got?.ore ?? 0, brim = b.got?.brim ?? 0;
+      const state = b.stock >= FURNACE.plate ? 'its plate is full: take the iron away' : ore >= FURNACE.ore && brim >= FURNACE.brim ? `smelting: a bar every ${FURNACE.time} s` : 'cold: it wants ore and brimglass';
+      return `Furnace · ${ore} ore and ${brim} brimglass in it (it holds ${FURNACE.holds} of each) · ${b.stock} of ${FURNACE.plate} bars on the plate · ${state}`;
+    }
+    if (isBench(b.type)) {
+      const q = b.orders?.length ?? 0;
+      return `${BLOCKS[b.type].name} · ${q ? `${q} of ${ORDERS_MOST} asked for` : 'nothing asked for'}. Click to add work`;
+    }
     // A lamp: where its light comes from, where it sends it on, and that it can be carried elsewhere.
     const moving = b.to ? ' · waiting to be carried to its new place (take the mark down to leave it here)' : MOVABLE.includes(b.type) ? ' · click to have it carried somewhere else' : '';
     if (LIT_BY_LIGHT.includes(b.type)) {
@@ -1508,6 +1566,8 @@ export class Controls {
           if (res.n > 0) {
             this.noteUsed(type);
             host.sfx('blueprint');
+            // The sawhorse a new hold begins with: set down, the hand is empty again.
+            if (this.handed && this.tool.kind === 'build' && this.tool.type === type) this.setTool({ kind: 'select' });
             if (res.refused > 0 && plan.length > 1) host.note(`${res.n} laid out. ${res.refused} ${type === BT.Earth ? 'could not be filled' : type === BT.Depot ? 'had no level, open ground two cells square' : type === BT.Span ? 'lay further out than the ropes from the posts carry: raise the posts, or set a pier with a post in mid-channel' : 'had nothing to stand on'}.`, 'info');
           } else nothing();
         });
@@ -1579,7 +1639,7 @@ export class Controls {
         }
         if (!this.areaRes) {
           host.sfx('error');
-          host.note('Choose what is to be gathered there first: logs, flax, gravel, ore or brimstone.', 'warn');
+          host.note('Choose what is to be gathered there first: logs, flax, gravel, ore or brimglass.', 'warn');
           break;
         }
         const c = this.planeCell(ray, d.planeY) ?? d.start;
@@ -1634,7 +1694,7 @@ export class Controls {
   /** Can the piece in hand be turned (Z)? */
   turns(): boolean {
     const t = this.tool;
-    return t.kind === 'build' && (t.type === BT.Stairs || t.type === BT.Winder || t.type === BT.Corner || TURNS_FLAT.includes(t.type) || this.wide(t.type) || (isShaped(t.type) && !ALL_ROUND.includes(t.type)));
+    return t.kind === 'build' && (t.type === BT.Stairs || t.type === BT.LongStairs || t.type === BT.Winder || t.type === BT.Corner || TURNS_FLAT.includes(t.type) || this.wide(t.type) || (isShaped(t.type) && !ALL_ROUND.includes(t.type)));
   }
 
   /** A piece that is longer one way than the other, and so can be laid two ways. */
@@ -1665,7 +1725,7 @@ export class Controls {
     const t = this.tool;
     if (t.kind !== 'build') return;
     const piece = t.type;
-    if (piece === BT.Stairs) {
+    if (piece === BT.Stairs || piece === BT.LongStairs) {
       // Starting from the way the flight is shown now; the choice holds for this cell.
       const s = this.pick ? this.frontCell(this.pick) : null;
       const now = s ? this.stairDirAt(s) : this.stairDir;
@@ -1684,7 +1744,8 @@ export class Controls {
       const now = this.faceHeld || !s ? this.faceDir : this.faceAt(piece, s.x, s.y, s.z, null);
       this.faceDir = (now + (dir > 0 ? 1 : 3)) & 3;
       this.faceHeld = true;
-    } else if (TURNS_FLAT.includes(piece) || this.wide(piece)) this.flatDir ^= 1;
+    } else if (FACES.includes(piece)) this.flatDir = (this.flatDir + (dir > 0 ? 1 : 3)) & 3;
+    else if (TURNS_FLAT.includes(piece) || this.wide(piece)) this.flatDir ^= 1;
     else return;
     this.ghostKey = '';
     this.host.toolChanged();
@@ -1958,20 +2019,13 @@ export class Controls {
     const host = this.host;
     const done = (r: CmdResult): void => host.sfx(r.n ? 'blueprint' : 'error');
 
-    // The beacon: the fallen who wait by its lamp, and the light it has gathered to call one back.
+    // The beacon: the souls by its lamp.
     const bc = w.beacon;
     const tb = this.rayBox(ray, bc.x + 0.3, bc.y, bc.z + 0.3, bc.x + BEACON.size - 0.3, bc.y + BEACON.tall, bc.z + BEACON.size - 0.3);
     if (tb >= 0 && tb < far) {
-      // A click on the beacon calls out every soul that is ready, there and then.
-      if (g.soulBar() === '') {
-        host.issue({ k: 'revive' }, done);
-        return true;
-      }
-      const making = g.making.length;
-      const title = g.souls > 0
-        ? `The beacon: ${g.souls} ${g.souls === 1 ? 'soul dances' : 'souls dance'} by the lamp`
-        : making ? `The beacon: ${making} ${making === 1 ? 'soul' : 'souls'} in the making` : 'The beacon: no soul by the lamp yet';
-      host.ringMenu(title, [{ icon: 'i-revive', label: 'Call the souls out', off: g.soulBar() || undefined, act: () => host.issue({ k: 'revive' }, done) }], sx, sy);
+      // Everything about the souls is here and nowhere else: how many wait, how far each in the
+      // making has come, and the calling of them out.
+      host.beaconPanel(sx, sy);
       return true;
     }
     // A cairn light.
@@ -2036,7 +2090,7 @@ export class Controls {
         tree: ['A tree', 'Fell it and bring the logs in', 'i-woodcutter', 'Dig the ground from under it: it goes over'],
         rock: ['A boulder', 'Break it up and bring the gravel in', 'i-quarrier', 'Dig the ground from under it: it falls in, and may break'],
         ore: ['An outcrop of ore', 'Mine it and bring the ore in', 'i-miner', 'Dig the ground from under it: it falls in, and may break'],
-        brim: ['A brimstone vent', 'Mine it and bring the brimstone in', 'i-miner', 'Dig the ground from under it: it falls in, and may break'],
+        brim: ['A brimglass vent', 'Mine it and bring the brimglass in', 'i-miner', 'Dig the ground from under it: it falls in, and may break'],
         flax: ['Flax', 'Cut it and bring it in', 'i-forager', 'Dig the ground from under it: it is left lying, cut'],
       };
       const [name, verb, icon, under] = NODE[node.kind];
@@ -2064,6 +2118,11 @@ export class Controls {
       const erase = (): void => host.issue({ k: 'erase', block: b.id }, done);
       if (!b.built) {
         host.ringMenu(`${name}, planned`, [{ icon: 'i-cancel', label: 'Withdraw this blueprint', act: erase }], sx, sy, b.id);
+        return true;
+      }
+      // A bench has its own panel: the work asked of it. So has the furnace: what is in it.
+      if (!b.demolish && (isBench(b.type) || b.type === BT.Furnace)) {
+        host.blockPanel(b.id, sx, sy);
         return true;
       }
       const items: RingItem[] = [];
@@ -2096,7 +2155,7 @@ export class Controls {
     const h = w.terrain.h[col];
     if (h <= SEA - 1 || w.colBlocked[col] >= 2) return false;
     const m = w.terrain.materialAt(x, z, h - 1);
-    const what = m === M_ROCK ? 'Rock: dug, it gives gravel' : m === M_ORE ? 'Rock with ore in it' : m === M_BRIM ? 'Rock with brimstone in it' : 'Soil: dug, it gives nothing';
+    const what = m === M_ROCK ? `Rock: dug, a cube gives a load of ${LOAD} gravel` : m === M_ORE ? `Rock with ore in it: a load of ${LOAD} to the cube` : m === M_BRIM ? `Rock with brimglass in it: a load of ${LOAD} to the cube` : 'Soil: dug, it gives nothing';
     const items: RingItem[] = [];
     if (w.digMark[col] > 0) items.push({ icon: 'i-cancel', label: 'Withdraw the order to dig here', act: () => host.issue({ k: 'eraseCols', cols: [{ x, z }] }, done) });
     else {
@@ -2146,8 +2205,7 @@ export class Controls {
     const foe = this.pickUnit(ray, pick ? pick.t : 400, 1);
     if (foe) {
       const fighters = ids.filter((id) => {
-        const r = game.byId.get(id)!.role;
-        return r === 'guard' || r === 'archer';
+        return isFighter(game.byId.get(id)!.role);
       });
       if (fighters.length) {
         this.host.issue({ k: 'attack', ids: fighters, target: foe.id });
@@ -2155,15 +2213,14 @@ export class Controls {
         this.host.sfx('order');
       } else {
         this.host.sfx('error');
-        this.host.note('Only guards and archers fight. Put some of the crew under arms in the Work panel.', 'warn');
+        this.host.note('Only those under arms fight: halberdiers, knights, arbalists and archers. Put some of the crew under arms in the Work panel.', 'warn');
       }
       return;
     }
     const node = this.pickNode(ray, pick);
     if (node) {
       const hands = ids.filter((id) => {
-        const r = game.byId.get(id)!.role;
-        return r !== 'guard' && r !== 'archer';
+        return !isFighter(game.byId.get(id)!.role);
       });
       if (hands.length) {
         this.host.issue({ k: 'gather', ids: hands, node: node.id });
@@ -2388,7 +2445,7 @@ export class Controls {
     this.refreshGhost(dt);
     // With nothing in hand, pointing at a store, a lamp or a cairn says how it stands.
     if (this.tool.kind === 'select') {
-      const text = this.inside && !this.drag ? this.hoverText(this.ray.ray) : '';
+      const text = this.inside && !this.drag && !this.host.thingOpen() ? this.hoverText(this.ray.ray) : '';
       if (text !== this.hoverTip) {
         this.hoverTip = text;
         this.setTip(text, false);
@@ -2423,19 +2480,24 @@ export class Controls {
     if (t.kind === 'build') {
       const def = BLOCKS[t.type];
       if (t.type === BT.Stairs) return 'Stairs: click to set one flight (Z turns it), or drag from the bottom step to run a staircase up, with stone laid under it. Right-click to finish.';
-      if (t.type === BT.Earth) return `Fill: drag over the ground to raise it one level with earth. Earth costs nothing: the crew shovels it in. Drag again to go higher. Each drag is a place of work of its own, for ${this.handsText()}. Right-click to finish.`;
+      if (t.type === BT.Earth) return `Fill: drag over the ground to raise it one level with earth, which costs nothing. Drag again to go higher. For ${this.handsText()}. Right-click to finish.`;
       if (t.type === BT.Span) return 'Bridge deck: it hangs on ropes from posts. First raise a wall or a pillar higher than the deck on each bank, beside where the bridge starts - a post carries deck twice as far as its head stands above it - then drag the deck from shore to shore. A pier with a post in mid-channel takes a bridge further. Shift-drag lays a wider deck.';
       if (t.type === BT.Depot) {
-        return `Stockpile: two cells by two, and two high; it costs two planks, which is what one log gives. Click to set one, drag for a row, Shift-drag for a yard with aisles. Each holds one kind of thing: 4 logs, 4 blocks of stone, 12 planks, 4 lamps, or 10 of anything else. Only what stands in a stockpile is built with. ${this.pileKind ? `These are kept for ${RES_NAME[this.pileKind]}` : 'These take whatever is brought first'} (R / F choose). Click one later to change it.`;
+        return `Stockpile: two cells by two, and two high; it costs two planks, which is what one log gives. Click to set one, drag for a row, Shift-drag for a yard with aisles. Each holds one kind of thing: 4 logs, 4 long stones, 12 planks, bars of iron, ropes or metal parts, 4 lamps, or ${4 * LOAD} of gravel, ore, brimglass or flax - four loads; a stockpile full of gravel is set into 4 long stones. Only what stands in a stockpile is built with. ${this.pileKind ? `These are kept for ${RES_NAME[this.pileKind]}` : 'These take whatever is brought first'} (R / F choose). Click one later to change it.`;
       }
-      if (t.type === BT.Rack) return 'Weapon rack: holds four blades or four bows. Guards and archers fetch their weapons from a rack, and hang them back when they are taken off the watch. Click a rack later to choose what it holds.';
+      if (t.type === BT.Rack) return 'Weapon rack: two cells long; it holds four of one kind of arms - halberds, swords with their shields, crossbows or bows. Those under arms fetch theirs from a rack, and hang them back when they are turned to other work. Z turns it. Click a rack later to choose what it holds.';
+      if (t.type === BT.LongStairs) return 'Long stairs: a flight two cells wide, in one piece. Click to set one (Z turns it), or drag from the bottom step to run a staircase up, with stone laid under it. Right-click to finish.';
+      if (t.type === BT.Door) return 'Door: one cell wide and two high, all of timber. Click to place it; Z turns it. Build the wall up to both posts, and on over the top if you like. Right-click to finish.';
+      if (t.type === BT.IronGate) return 'Reinforced gate: two cells wide and two high, all of iron. Click to place it; Z turns it. Build the wall up to both posts, and on over the top if you like. Right-click to finish.';
+      if (t.type === BT.Furnace) return 'Furnace: two cells square and two high. It smelts by itself; the crew keeps it fed with ore and brimglass from the stockpiles, and the bars are set down on the plate at its front. Z turns it. Right-click to finish.';
+      if (isBench(t.type)) return `${def.name}: two cells long. Nothing is made at a bench unasked: click it once it stands, and add what you want made with +. Z turns it. Right-click to finish.`;
       if (t.type === BT.Long) return `Long stone: one stone two cells long. Drag to draw a wall, ${this.height} high (R / F raise and lower it): it is laid in courses, the joints staggered, with an ordinary block wherever a course comes out a cell short. A click sets one stone; Z turns it.`;
       if (t.type === BT.Gate) return 'Gate: two cells wide and two high, in one piece. Click to place it; Z turns it. Build the wall up to both posts, and on over the top if you like. Right-click to finish.';
       if (t.type === BT.Corner) return `Rounded stone: a block with one corner rounded off, for towers and wall corners. Drag like a wall, ${this.height} high (R / F); the round side turns outwards by itself, or press Z to turn it. Shift-drag two by two for a round turret.`;
       if (t.type === BT.Pillar) return `Pillar: a slender post, ${this.height} high (R / F), that carries what is built on it. The crew walks past it and archers shoot past it. It is a bridge's post too: a deck hangs from it by rope, twice as far out as its head stands above the deck.`;
       if (t.type === BT.Winder) return `Corner stairs: one flight that turns a quarter as it climbs, ${this.winderDir & 4 ? 'to the right' : 'to the left'}. Z turns the way in, Shift+Z swaps the hand. Stack them for a winding stair in a tower one cell wide.`;
       if (t.type === BT.Relay) return 'Relay lamp: set it inside the ring of light and it throws a ring of its own. Wards only work where light reaches. Right-click to finish.';
-      if (t.type === BT.Kindler) return 'Kindling ward: set it within three cells of a cairn light on one of the other islands. A cold one wakes in under a minute. A drowned one takes twice as long and calls things out of the water to break the ward: bring guards.';
+      if (t.type === BT.Kindler) return 'Kindling ward: set it within three cells of a cairn light on one of the other islands. A cold one wakes in under a minute. A drowned one takes twice as long and calls things out of the water to break the ward: bring fighters.';
       if (isShaped(t.type)) {
         const fit = ALL_ROUND.includes(t.type) ? '' : ' It turns itself to fit what stands round it: its face out over the drop, a corner piece away from the walls it joins. Z turns it by hand.';
         if (t.type === BT.LongBay) return `Long bay stone: one curved stone two cells long. Drag to draw a wall of them, ${this.height} high (R / F), laid in courses with a bay stone wherever a course comes out a cell short. A click sets one; Z turns its curve.`;
@@ -2448,24 +2510,24 @@ export class Controls {
       if (def.drag) return `${def.name}: click or drag along the ground. Right-click to finish.`;
       return `${def.name}: click to place${this.turns() ? '; Z turns it' : ''}. Right-click to finish.`;
     }
-    if (t.kind === 'dig') return `Dig: drag over ground to lower it ${this.digDepth === 1 ? 'one level' : `${this.digDepth} levels`} (R / F set the depth, up to ${DIG_DEPTH}). A tree on it goes over, a boulder falls in and may break, flax is left lying cut, and a wall holds only by its neighbours. Soil gives nothing. Every cell of rock gives ${YIELD.min} to ${YIELD.max} gravel, and one more for every ${YIELD.per} levels down; rock with ore or brimstone in it gives that instead. Each drag is a place of work of its own, for ${this.handsText()}. Right-click to finish.`;
-    if (t.kind === 'area') return `Gather area: drag over the ground where the crew is to gather. Choose below what is gathered there - logs, flax, gravel, ore, brimstone - and how many hands it may have at most (${this.handsText()}). The Work panel lists every area: change it or close it there. Nothing is gathered anywhere else.`;
+    if (t.kind === 'dig') return `Dig: drag over ground to lower it ${this.digDepth === 1 ? 'one level' : `${this.digDepth} levels`} (R / F, up to ${DIG_DEPTH}), counted from the highest ground in the drag, so the floor comes out even. A pit too deep to walk out of gets a ladder at its edge. For ${this.handsText()}. Right-click to finish.`;
+    if (t.kind === 'area') return `Gather area: drag over the ground to gather from, then choose below what is gathered there, for ${this.handsText()}. Nothing is gathered anywhere else.`;
     if (t.kind === 'mine') {
-      return `Mine: point at a bank or a pit wall and drag into it for a drift, or drag across open ground to cut a way down; R / F slope it. Shift-drag from a wall opens a gallery, a level room. The deeper, the more every cell gives, and the lodes lie in clusters down there. Away from the shore a mine may go below the tide line. C cuts the view open so you can see inside (, and . move the cut). Each mine is a place of work of its own, for ${this.handsText()}.`;
+      return `Mine: drag into a bank or a pit wall for a drift, or across open ground to cut a way down (R / F slope it). Shift-drag from a wall opens a gallery. C cuts the view open. For ${this.handsText()}.`;
     }
     if (t.kind === 'move') {
       const lamp = game.world.blocks[t.block];
       return `Move ${lamp ? `the ${BLOCKS[lamp.type].name.toLowerCase()}` : 'the lamp'}: click where it should stand. One of the crew takes it up and carries it there; it costs nothing. Right-click to leave it where it is.`;
     }
-    if (t.kind === 'level') return `Level: drag over uneven ground. All of it is brought to the height of the cell the drag starts on: what stands higher is dug down, what lies lower is filled up with spoil (by ${LEVEL_MAX} levels at most). A tree or a boulder on ground that is dug comes down. Each drag is a place of work of its own, for ${this.handsText()}.`;
+    if (t.kind === 'level') return `Level: drag over uneven ground. All of it is brought to the height of the cell the drag starts on, dug down or filled up by ${LEVEL_MAX} levels at most. For ${this.handsText()}.`;
     if (t.kind === 'erase') return 'Take down: click a block or drag over an area. Blueprints are withdrawn at once, built blocks are salvaged by builders.';
     if (this.cut !== null && !this.selected.size) return `The view is cut open at level ${this.cut}: everything from there up is left out. , and . move the cut, C closes it.`;
     if (this.selected.size) {
       const hov = this.hoverUnit ? game.byId.get(this.hoverUnit) : undefined;
-      if (hov && hov.team === 1) return 'Right-click: attack (guards and archers).';
+      if (hov && hov.team === 1) return 'Right-click: attack (those under arms).';
       if (this.hoverNode) {
         const k = this.hoverNode.kind;
-        const what = k === 'tree' ? 'fell this tree' : k === 'rock' ? 'break up this boulder' : k === 'flax' ? 'cut this flax' : k === 'ore' ? 'work this outcrop of ore' : 'work this brimstone vent';
+        const what = k === 'tree' ? 'fell this tree' : k === 'rock' ? 'break up this boulder' : k === 'flax' ? 'cut this flax' : k === 'ore' ? 'work this outcrop of ore' : 'work this brimglass vent';
         return `Right-click: ${what}, there and then. Afterwards they go back to the work they had.`;
       }
       return 'Right-click the ground to send them there. Fighters hold the spot you give them.';

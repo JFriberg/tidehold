@@ -1,17 +1,18 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, BEACON, F_STRUCT, MAP, TURNS_FLAT, extent, isShaped, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
+import { BT, BLOCKS, BEACON, DIR4X, DIR4Z, F_STRUCT, FURNACE, LADDER, LOAD, MAP, TURNS_FLAT, extent, isBench, isGate, isShaped, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
-import { PK_ARROW, PK_BOLT, PK_SPARK } from '../sim/game';
+import { PK_ARROW, PK_BOLT, PK_QUARREL, PK_SPARK } from '../sim/game';
 import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG, DK_ROCK } from '../sim/physics';
 import { hash2 } from '../sim/rng';
 import { isLamp } from '../sim/world';
 import type { Block, Cairn, Ev } from '../sim/world';
-import { GATE_HINGE, cornerBlock, gateFrame, gateLeaf, longStone, planGate, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, lampBracket, ropeCleat, ropeLine, RAIL_TOP, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
+import { DOOR_HINGE, GATE_HINGE, cornerBlock, doorFrame, doorLeaf, gateFrame, gateLeaf, ladder, longStone, planLong, pillarBlock, planBlock, planCorner, planPillar, planStairs, planWinder, lampBracket, ropeCleat, ropeLine, RAIL_TOP, shard, spanBlock, spanRail, stairsBlock, stoneBlock, stoneBroken, timberBlock, winderBlock } from '../art/build';
 import { masonryBlock, planMasonry } from '../art/masonry';
+import { planShape, setWhole } from '../art/pieces';
 import { isMat, keptGoods, keptLevel, lyingGoods, lyingLevel, rackFlag } from '../art/arms';
 import { type Mat, fillLevel, goods, logPiece, pileKerb } from '../art/goods';
 import { artMaterial, modelMaterial } from '../art/kit';
-import { SAW, WORK_SIZE, beaconObject, cairnObject, deviceObject } from '../art/machines';
+import { SAW, WORK_SIZE, beaconObject, cairnObject, deviceObject, furnaceBars, furnaceStock } from '../art/machines';
 import { areaPeg, arrow, brimCrystals, fallenRock, flaxPlant, orderMark, oreLumps, oreRock, pebbles, pine, pineFar, pineShade, rock, rowan, rowanFar, rowanShade, shotStone, sparkMote, spiritWisp, tarBall, tuft, vent } from '../art/nature';
 import { PAL, TRADE } from '../art/palette';
 
@@ -245,23 +246,22 @@ const WHITE = new THREE.Color(1, 1, 1);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const CHUNK_TINT = [PAL.stone, PAL.wood, PAL.ore, PAL.tar, PAL.dirt, PAL.brim];
-/** What a fallen rock is tinted by, on its own pale stone: grey for a boulder, rust for ore, yellow for brimstone (indexed like CHUNK_TINT). */
+/** What a fallen rock is tinted by, on its own pale stone: grey for a boulder, rust for ore, yellow for brimglass (indexed like CHUNK_TINT). */
 const ROCK_TINT: Record<number, THREE.Color> = { 0: new THREE.Color(0.86, 0.86, 0.85), 2: new THREE.Color(0.95, 0.62, 0.5), 5: new THREE.Color(1.0, 0.86, 0.38) };
 /** What a loose block is drawn as once it has come down: built of stone, or of timber. */
-const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+const STONE_BUILT = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.LongStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
 for (let t = BT.Loop; t <= BT.Bollard; t++) STONE_BUILT.add(t);
 /** The paint on the kerb of a stockpile kept for one material: one colour each, told apart from above. */
 const KERB: Record<ResKind, number> = {
-  logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, glass: 0xf4f0dc, gravel: 0x8d857a,
+  logs: 0x7a5033, wood: 0xe9c98a, stone: 0xbfc4ca, ore: 0xb24a32, iron: 0x4f7fb5, flax: 0x8fb24a, rope: 0xd9903a, brim: 0xe8d23a, parts: 0x7a6fa8, gravel: 0x8d857a,
   // The lamps share the light's own pale blue-green, one shade each; a rack shows the colour of the trade it arms.
-  relay: 0x9fe3d2, sear: 0x6fcfc0, spark: 0x58b4d8, mend: 0xf0a9b8, kindle: 0xc9a2ee, blade: TRADE.guard, bow: TRADE.archer,
+  relay: 0x9fe3d2, sear: 0x6fcfc0, spark: 0x58b4d8, mend: 0xf0a9b8, kindle: 0xc9a2ee,
+  halberd: TRADE.halberdier, sword: TRADE.knight, crossbow: TRADE.arbalist, bow: TRADE.archer,
 };
 /** The cloth on a rack that is kept for nothing in particular. */
 const FLAG_PLAIN = 0xd8d2c0;
 /** Lamps with no front: each is turned a little, so a row of them is not a row of copies. */
 const TURNED = new Set<number>([BT.Keg, BT.Spikes, BT.Brazier, BT.Ward, BT.Relay, BT.Spark, BT.Mend, BT.Kindler]);
-/** Workshops and pallets: turned by quarters, so they still sit square in their cell. */
-const SQUARED = new Set<number>([BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Depot, BT.Rack]);
 const DX4 = [1, 0, -1, 0];
 const DZ4 = [0, 1, 0, -1];
 const PLAN_BLUE = new THREE.Color(0.5, 0.78, 1.0);
@@ -275,9 +275,74 @@ const midOf = (b: Block): [number, number] => {
   const [ex, , ez] = extent(b.type, b.dir);
   return [b.x + ex / 2, b.z + ez / 2];
 };
-/** How a device is turned: a piece two cells long lies the way it was laid (either way round), a lamp any way, a pallet by quarters. */
-const deviceTurn = (b: Block): number =>
-  TURNS_FLAT.includes(b.type) ? (b.dir & 1 ? QUARTER : 0) + (b.seed > 0.5 ? Math.PI : 0) : TURNED.has(b.type) ? b.seed * Math.PI * 2 : SQUARED.has(b.type) ? pileTurn(b.seed) : 0;
+/**
+ * How a piece that is set down whole is turned: a long flight the way it climbs; a door or a gate
+ * along its wall; a workshop the way its keeper faced it (one of four); a lamp any way; a pallet by
+ * quarters, so that it still sits square on its cells.
+ */
+/** How full one of a furnace's bins looks: 0 empty, then a level for every load in it, up to four. */
+const hopperLevel = (n: number | undefined): number => (!n || n <= 0 ? 0 : Math.max(1, Math.min(4, Math.ceil(n / LOAD))));
+
+export const turnOf = (type: BT, dir: number, seed: number): number =>
+  type === BT.LongStairs ? -(dir & 3) * QUARTER
+    : isGate(type) || type === BT.Long ? (dir & 1 ? QUARTER : 0)
+      : TURNS_FLAT.includes(type) ? (dir & 1 ? QUARTER : 0) + (dir & 2 ? Math.PI : 0)
+        : TURNED.has(type) ? seed * Math.PI * 2 : type === BT.Depot ? pileTurn(seed) : 0;
+const deviceTurn = (b: Block): number => turnOf(b.type, b.dir, b.seed);
+
+/**
+ * A piece shown whole and see-through - a blueprint, or the placing cursor. It is drawn twice: first
+ * only where it is (nothing is seen of that), then its colour on the nearest of its faces. So it reads
+ * as one thing standing there, and not as every part of it through every other.
+ */
+class Whole {
+  private readonly mask: Pool;
+  private readonly tint: Pool;
+
+  constructor(geo: THREE.BufferGeometry, maskMat: THREE.Material, tintMat: THREE.Material, order: number, parent: THREE.Object3D) {
+    this.mask = new Pool(geo, maskMat, 4, parent, false);
+    this.tint = new Pool(geo, tintMat, 4, parent, false);
+    this.mask.mesh.renderOrder = order - 0.2;
+    this.tint.mesh.renderOrder = order - 0.1;
+  }
+
+  begin(): void {
+    this.mask.begin();
+    this.tint.begin();
+  }
+
+  push(matrix: THREE.Matrix4, color: THREE.Color): void {
+    this.mask.push(matrix);
+    this.tint.push(matrix, color);
+  }
+
+  end(): void {
+    this.mask.end();
+    this.tint.end();
+  }
+}
+
+/**
+ * The placing cursor's material: one colour, a little lighter or darker by which way each face
+ * looks - the same by day and by night - so that the shape of what is about to be set down can be read.
+ */
+function cursorMaterial(): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, fog: false });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vFace;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vec3 faceN = normal;
+        #ifdef USE_INSTANCING
+          faceN = mat3(instanceMatrix) * faceN;
+        #endif
+        vFace = 0.64 + 0.36 * dot(normalize(mat3(modelMatrix) * faceN), vec3(0.38, 0.84, 0.38));`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vFace;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\n  diffuseColor.rgb *= vFace;');
+  };
+  return mat;
+}
 
 /** One thread of light, from where it comes to where it goes; a mote runs along it that way. */
 interface Thread {
@@ -311,6 +376,8 @@ export interface GhostCell {
   /** Set when the cell is a shaped stone: which, and the way it is turned. */
   shaped?: BT;
   turn?: number;
+  /** Set when a piece that is set down whole stands here (its lowest corner): which; `turn` is its `dir`. */
+  whole?: BT;
 }
 
 /** The shaped stones, in the order of their numbers. */
@@ -352,7 +419,7 @@ const treeTurn = (seed: number): number => 0.6 + (((seed * 13.7) % 1) - 0.5) * 0
 
 interface GateCell {
   id: number;
-  /** The middle of the gate's four cells. */
+  /** The middle of the cells the gate (or the door) fills. */
   x: number;
   y: number;
   z: number;
@@ -361,6 +428,8 @@ interface GateCell {
   tone: number;
   /** Hard hit: one of its doors hangs broken. */
   hurt: boolean;
+  /** 0: the timber gate; 1: the reinforced gate; 2: a plank door, with its one leaf. */
+  kind: number;
 }
 
 /** Everything in the world that is not terrain and not a unit. */
@@ -373,11 +442,19 @@ export class WorldView {
   private readonly stone: Pool[];
   private readonly timber: Pool[];
   private readonly longs: Pool[];
-  private readonly gateFrames: Pool;
-  private readonly gateLeaves: Pool[];
+  /** Gates and doors, by kind (see GateCell): the frame of each, and its leaf whole and broken. */
+  private readonly gateFrames: Pool[];
+  private readonly gateLeaves: Pool[][];
   private readonly bpLong: Pool;
-  private readonly bpGate: Pool;
+  /** Pieces that are set down whole, as blueprints and under the cursor: one shape each, made when first wanted. */
+  private readonly bpWhole = new Map<BT, Whole>();
+  private readonly ghostWhole = new Map<BT, Whole>();
+  private readonly maskMat = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
+  private readonly bpWholeMat: THREE.Material;
+  private readonly ghostWholeMat: THREE.Material;
   private readonly stairs: Pool[];
+  /** The long flights, two cells wide: whole, broken. */
+  private readonly longStairs: Pool[];
   /** Rounded stone: whole, broken. */
   private readonly corners: Pool[];
   /** Pillar pieces: alone, foot, middle, head; then the same four cracked. */
@@ -438,6 +515,12 @@ export class WorldView {
   /** The brackets under lamps that hang on a wall. */
   private readonly brackets: Pool;
   private readonly heaps = new Map<string, Pool>();
+  /** The pit ladders that stand, by how many cells they climb; and the ghost of one that is planned but has no pit yet. */
+  private readonly ladders = new Map<number, Pool>();
+  private ladderGhost: Pool | null = null;
+  private laddersDirty = true;
+  /** What the furnaces hold: ore and brimglass in their bins, bars on their plates. */
+  private readonly furnaceGoods = new Map<string, Pool>();
   /** What lies on the stockpiles: one model for each material at each of its levels, made when first needed. */
   private readonly piles = new Map<string, Pool>();
   private readonly heapMat = artMaterial();
@@ -510,6 +593,7 @@ export class WorldView {
     this.stone = [stoneBlock(0), stoneBlock(1), stoneBlock(2), stoneBroken(1), stoneBroken(2)].map((geo, i) => new Pool(geo, art, i < 3 ? 512 : 64, g));
     this.timber = [timberBlock(0), timberBlock(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
     this.stairs = [stairsBlock(0), stairsBlock(1)].map((geo, i) => new Pool(geo, art, i ? 16 : 64, g));
+    this.longStairs = [stairsBlock(0, 2), stairsBlock(1, 2)].map((geo) => new Pool(geo, art, 16, g));
     this.corners = [cornerBlock(0), cornerBlock(1)].map((geo) => new Pool(geo, art, 32, g));
     this.pillars = [0, 1, 2, 3, 0, 1, 2, 3].map((piece, i) => new Pool(pillarBlock(piece, i < 4 ? 0 : 1), art, i < 4 ? 32 : 8, g));
     this.winders = [winderBlock(1, 0), winderBlock(-1, 0), winderBlock(1, 1), winderBlock(-1, 1)].map((geo) => new Pool(geo, art, 16, g));
@@ -521,8 +605,8 @@ export class WorldView {
     this.cleats = new Pool(ropeCleat(), art, 16, g);
     this.brackets = new Pool(lampBracket(), art, 16, g);
     this.longs = [longStone(0), longStone(1)].map((geo, i) => new Pool(geo, art, i ? 32 : 256, g));
-    this.gateFrames = new Pool(gateFrame(), art, 8, g);
-    this.gateLeaves = [gateLeaf(0), gateLeaf(1)].map((geo) => new Pool(geo, art, 16, g));
+    this.gateFrames = [gateFrame(0), gateFrame(1), doorFrame()].map((geo) => new Pool(geo, art, 8, g));
+    this.gateLeaves = [[gateLeaf(0, 0), gateLeaf(1, 0)], [gateLeaf(0, 1), gateLeaf(1, 1)], [doorLeaf(0), doorLeaf(1)]].map((pair) => pair.map((geo) => new Pool(geo, art, 8, g)));
     const plan = planBlock();
     const bpMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false, roughness: 1 });
     this.bpPool = new Pool(plan, bpMat, 512, g, false);
@@ -534,8 +618,10 @@ export class WorldView {
     this.bpCorner = new Pool(planRound, bpMat, 16, g, false);
     this.bpPillar = new Pool(planPost, bpMat, 16, g, false);
     this.bpLong = new Pool(planLong(), bpMat, 64, g, false);
-    this.bpGate = new Pool(planGate(), bpMat, 8, g, false);
-    for (const pool of [this.bpLong, this.bpGate]) pool.mesh.renderOrder = 6;
+    this.bpLong.mesh.renderOrder = 6;
+    // (Drawn after its own unseen first pass, a hair nearer, so that the two never fight.)
+    this.bpWholeMat = bpMat.clone();
+    Object.assign(this.bpWholeMat, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
     this.bpWinder = planTurn.map((geo) => new Pool(geo, bpMat, 8, g, false));
     for (const pool of [this.bpCorner, this.bpPillar, ...this.bpWinder]) pool.mesh.renderOrder = 6;
     const planShaped = new Map<number, THREE.BufferGeometry>();
@@ -590,7 +676,9 @@ export class WorldView {
       64, g, false,
     );
     this.bores.mesh.renderOrder = 5;
-    const ghostMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.36, depthWrite: false, fog: false });
+    const ghostMat = cursorMaterial();
+    this.ghostWholeMat = cursorMaterial();
+    Object.assign(this.ghostWholeMat, { opacity: 0.55, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
     this.ghost = new Pool(plan, ghostMat, 256, g, false);
     this.ghost.mesh.renderOrder = 7;
     this.ghostStairs = new Pool(planFlight, ghostMat, 64, g, false);
@@ -642,6 +730,62 @@ export class WorldView {
     // Where the light reaches: a ring round every source, shown while a lamp is being placed.
     this.reach.visible = false;
     g.add(this.reach);
+  }
+
+  /**
+   * The pit ladders: one for every column that has one, as tall as the wall it leans on. Where the
+   * pit is not two cells deep yet the ladder is only planned, and shows as the ghost of a short one.
+   */
+  private rebuildLadders(): void {
+    const w = this.game.world;
+    const m = this.m;
+    const used = new Set<Pool>();
+    if (!this.ladderGhost) {
+      this.ladderGhost = new Pool(ladder(2), this.bpWholeMat, 4, this.group, false);
+      this.ladderGhost.mesh.renderOrder = 6;
+    }
+    this.ladderGhost.begin();
+    for (const c of w.ladderSet) {
+      const v = w.ladder[c];
+      if (!v) continue;
+      const d = v - 1;
+      const x = c % MAP, z = (c - x) / MAP;
+      const y = w.terrain.h[c];
+      const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+      const rise = nx < 0 || nz < 0 || nx >= MAP || nz >= MAP ? 0 : w.terrain.h[nz * MAP + nx] - y;
+      m.compose(this.p.set(x + 0.5, y, z + 0.5), this.q.setFromAxisAngle(Y_AXIS, -d * QUARTER), this.s.set(1, 1, 1));
+      if (rise < 2) {
+        this.ladderGhost.push(m, this.c.copy(PLAN_BLUE).lerp(WHITE, 0.45));
+        continue;
+      }
+      const n = Math.min(LADDER.most, rise);
+      let pool = this.ladders.get(n);
+      if (!pool) {
+        pool = new Pool(ladder(n), this.heapMat, 4, this.group);
+        this.ladders.set(n, pool);
+      }
+      if (!used.has(pool)) {
+        used.add(pool);
+        pool.begin();
+      }
+      pool.push(m, WHITE);
+    }
+    this.ladderGhost.end();
+    for (const pool of this.ladders.values()) {
+      if (!used.has(pool)) pool.begin();
+      pool.end();
+    }
+  }
+
+  /** What a furnace holds, by what and how much ("o2": ore, two loads; "i5": five bars); made the first time it is needed. */
+  private furnacePool(key: string): Pool {
+    let pool = this.furnaceGoods.get(key);
+    if (!pool) {
+      const n = Number(key.slice(1));
+      pool = new Pool(key[0] === 'i' ? furnaceBars(n) : furnaceStock(key[0] === 'o' ? 'ore' : 'brim', n), this.heapMat, 2, this.group);
+      this.furnaceGoods.set(key, pool);
+    }
+    return pool;
   }
 
   /** The heap for one material at one size; made the first time it is needed. */
@@ -720,7 +864,8 @@ export class WorldView {
         this.flags.push(m, this.c.setHex(kind ? KERB[kind] : FLAG_PLAIN));
       }
       // What has been carried here and waits: beside a workshop, or in the place of the block to be.
-      if (b.got) {
+      // (A furnace that stands keeps its ore and brimglass in its own bins: see below.)
+      if (b.got && !(b.built && b.type === BT.Furnace)) {
         let i = 0;
         for (const k in b.got) {
           const kind = k as ResKind;
@@ -753,7 +898,19 @@ export class WorldView {
       m.compose(this.p.set(mx, b.y, mz), this.q.setFromAxisAngle(Y_AXIS, deviceTurn(b)), this.s.setScalar(b.type === BT.Rack ? (WORK_SIZE[BT.Rack] ?? 1) : 1));
       use(pool).push(m, WHITE);
     }
-    for (const pool of [...this.heaps.values(), ...this.piles.values()]) {
+    // A furnace: ore in the bin on one side of its plate, brimglass in the other - a load to each
+    // level - and the bars it has made on the plate itself, piece for piece.
+    for (const id of w.furnaces) {
+      const b = w.blocks[id];
+      if (!b || !b.built) continue;
+      const [mx, mz] = midOf(b);
+      m.compose(this.p.set(mx, b.y, mz), this.q.setFromAxisAngle(Y_AXIS, deviceTurn(b)), this.s.setScalar(WORK_SIZE[BT.Furnace] ?? 1));
+      const ore = hopperLevel(b.got?.ore), brim = hopperLevel(b.got?.brim);
+      if (ore) use(this.furnacePool(`o${ore}`)).push(m, WHITE);
+      if (brim) use(this.furnacePool(`b${brim}`)).push(m, WHITE);
+      if (b.stock > 0) use(this.furnacePool(`i${Math.min(FURNACE.plate, b.stock)}`)).push(m, WHITE);
+    }
+    for (const pool of [...this.heaps.values(), ...this.piles.values(), ...this.furnaceGoods.values()]) {
       if (!used.has(pool)) pool.begin();
       pool.end();
     }
@@ -768,7 +925,8 @@ export class WorldView {
       if (!b) continue;
       if (b.type === BT.Depot && b.want) sig += `k${b.id}${b.want}${b.built ? 1 : 0};`;
       else if (b.type === BT.Rack && b.built) sig += `r${b.id}${b.want ?? b.store ?? ''};`;
-      if (b.got) {
+      if (b.built && b.type === BT.Furnace) sig += `f${b.id}:${hopperLevel(b.got?.ore)}${hopperLevel(b.got?.brim)}${b.stock};`;
+      else if (b.got) {
         for (const k in b.got) {
           const n = b.got[k as ResKind] ?? 0;
           if (n > 0) sig += `g${b.id}${k}${fillLevel(n, 6)}${b.built ? 1 : 0};`;
@@ -912,7 +1070,7 @@ export class WorldView {
   private addDevice(id: number): void {
     const b = this.game.world.blocks[id];
     // Stairs are many and alike: they are drawn with the blocks, not one object each.
-    if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.Winder) return;
+    if (!b || this.devices.has(id) || b.type === BT.Stairs || b.type === BT.LongStairs || b.type === BT.Winder) return;
     const o = deviceObject(b.type);
     // A stockpile stands on two cells by two: its model's origin is the middle of them.
     const [mx, mz] = midOf(b);
@@ -952,6 +1110,10 @@ export class WorldView {
       case 'boreMark':
       case 'terrain':
         this.digDirty = true;
+        this.laddersDirty = true;
+        break;
+      case 'ladder':
+        this.laddersDirty = true;
         break;
       case 'pile':
         this.storesDirty = true;
@@ -995,9 +1157,17 @@ export class WorldView {
     const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder, ...this.ghostMasonry.values()];
     pool.begin();
     for (const sp of shaped) sp.begin();
+    for (const sp of this.ghostWhole.values()) sp.begin();
     const m = this.m;
     for (const cell of cells) {
       const c = this.c.setHex(cell.ok ? okColor : badColor);
+      if (cell.whole !== undefined) {
+        // The thing itself, as it will stand.
+        const [ex, , ez] = extent(cell.whole, cell.turn ?? 0);
+        m.compose(this.p.set(cell.x + ex / 2, cell.y, cell.z + ez / 2), this.q.setFromAxisAngle(Y_AXIS, turnOf(cell.whole, cell.turn ?? 0, 0)), this.s.set(1, 1, 1));
+        this.wholeOf(this.ghostWhole, cell.whole, this.ghostWholeMat, 7).push(m, c);
+        continue;
+      }
       if (cell.shaped !== undefined) {
         const angle = shapedPose(cell.shaped, cell.x, cell.y, cell.z, cell.turn ?? 0, this.p);
         m.compose(this.p, this.q.setFromAxisAngle(Y_AXIS, angle), this.s.set(1.02, 1.02, 1.02));
@@ -1023,6 +1193,18 @@ export class WorldView {
     }
     pool.end();
     for (const sp of shaped) sp.end();
+    for (const sp of this.ghostWhole.values()) sp.end();
+  }
+
+  /** The see-through shape of a piece that is set down whole, in one of the two sets (blueprints, cursor): made when first wanted. */
+  private wholeOf(set: Map<BT, Whole>, type: BT, mat: THREE.Material, order: number): Whole {
+    let whole = set.get(type);
+    if (!whole) {
+      whole = new Whole(planShape(type), this.maskMat, mat, order, this.group);
+      whole.begin();
+      set.set(type, whole);
+    }
+    return whole;
   }
 
   private rebuildBlocks(): void {
@@ -1032,7 +1214,7 @@ export class WorldView {
     const q = this.q;
     const p = this.p;
     const s = this.s;
-    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, this.gateFrames, this.brackets];
+    const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.longStairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, ...this.gateFrames, this.brackets];
     for (const pair of this.masonry.values()) pools.push(...pair);
     for (const pool of pools) pool.begin();
     this.gates.length = 0;
@@ -1094,13 +1276,15 @@ export class WorldView {
         p.set(b.x + (turned ? 0.5 : 1), b.y + 0.5, b.z + (turned ? 1 : 0.5));
         m.compose(p, q.setFromAxisAngle(Y_AXIS, (turned ? QUARTER : 0) + (turns & 2 ? Math.PI : 0)), s);
         this.longs[health > 0.5 ? 0 : 1].push(m, c);
-      } else if (b.type === BT.Gate) {
-        // Two cells wide and two high, in one piece: the model is centred on the middle of the four.
+      } else if (isGate(b.type)) {
+        // Two cells high and one or two wide, in one piece: the model is centred on the middle of its cells.
         const turned = (b.dir & 1) === 1;
-        const gx = b.x + (turned ? 0.5 : 1), gy = b.y + 1, gz = b.z + (turned ? 1 : 0.5);
+        const kind = b.type === BT.Door ? 2 : b.type === BT.IronGate ? 1 : 0;
+        const [ex, , ez] = extent(b.type, b.dir);
+        const gx = b.x + ex / 2, gy = b.y + 1, gz = b.z + ez / 2;
         m.compose(p.set(gx, gy, gz), q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s);
-        this.gateFrames.push(m, c);
-        this.gates.push({ id, x: gx, y: gy, z: gz, turned, tone, hurt: health <= 0.5 });
+        this.gateFrames[kind].push(m, c);
+        this.gates.push({ id, x: gx, y: gy, z: gz, turned, tone, hurt: health <= 0.5, kind });
       }
     }
     // A lamp that hangs on a wall: the bracket it stands on, turned to that wall.
@@ -1115,24 +1299,43 @@ export class WorldView {
     // Flights of stairs: a device as far as the rules go, drawn like a block. The model climbs towards +x.
     for (const id of w.devices) {
       const b = w.blocks[id]!;
-      if (b.type !== BT.Stairs && b.type !== BT.Winder) continue;
+      if (b.type !== BT.Stairs && b.type !== BT.LongStairs && b.type !== BT.Winder) continue;
       const health = Math.max(0, b.hp / b.maxHp);
       const tone = (0.94 + b.seed * 0.12) * (0.8 + 0.2 * health);
       c.setRGB(tone, tone, tone);
       if (b.demolish) c.setRGB(c.r * 0.6 + 0.5, c.g * 0.45, c.b * 0.4);
+      if (b.type === BT.LongStairs) {
+        // One flight over two cells: the model is centred on the middle of them.
+        const [ex, , ez] = extent(b.type, b.dir);
+        m.compose(p.set(b.x + ex / 2, b.y + 0.5, b.z + ez / 2), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s.set(1, 1, 1));
+        this.longStairs[health > 0.5 ? 0 : 1].push(m, c);
+        continue;
+      }
       // Both models are entered at the -x edge; a corner stair's `dir` also says which hand it turns to.
       m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -(b.dir & 3) * QUARTER), s.set(1, 1, 1));
       if (b.type === BT.Stairs) this.stairs[health > 0.5 ? 0 : 1].push(m, c);
       else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
-    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, this.bpGate, ...this.bpMasonry.values()];
+    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, ...this.bpMasonry.values()];
     this.bpPool.begin();
     for (const pool of bpShaped) pool.begin();
+    for (const whole of this.bpWhole.values()) whole.begin();
     const now = this.game.time;
     for (const id of w.blueprints) {
       const b = w.blocks[id]!;
       const bad = b.badUntil > now;
+      if (setWhole(b.type)) {
+        // A store, a workshop, an engine, a lamp, a door, a gate, a long flight, a span of deck: the thing itself, as it will stand.
+        const [ex, , ez] = extent(b.type, b.dir);
+        m.compose(p.set(b.x + ex / 2, b.y, b.z + ez / 2), q.setFromAxisAngle(Y_AXIS, deviceTurn(b)), s.set(1, 1, 1));
+        if (bad) c.setRGB(1.0, 0.42, 0.34);
+        // Where a lamp is to be carried to: the colour of its light, not of something to be built.
+        else if (b.from) c.setRGB(1.0, 0.88, 0.52);
+        else c.copy(STONE_BUILT.has(b.type) || b.type === BT.IronGate ? PAL.stone : PAL.wood).lerp(PLAN_BLUE, 0.5);
+        this.wholeOf(this.bpWhole, b.type, this.bpWholeMat, 6).push(m, c);
+        continue;
+      }
       if (b.type === BT.Stairs || b.type === BT.Winder || b.type === BT.Corner || b.type === BT.Pillar) {
         const turn = b.type === BT.Pillar ? 0 : b.dir & 3;
         m.compose(p.set(b.x + 0.5, b.y + 0.5, b.z + 0.5), q.setFromAxisAngle(Y_AXIS, -turn * QUARTER), s.set(0.95, 0.95, 0.95));
@@ -1150,37 +1353,26 @@ export class WorldView {
         this.bpMasonry.get(b.type)!.push(m, c);
         continue;
       }
-      if (b.type === BT.Long || b.type === BT.Gate) {
-        // A piece of several cells is shown whole, the way it will lie.
+      if (b.type === BT.Long) {
+        // A piece of two cells is shown whole, the way it will lie.
         const turned = (b.dir & 1) === 1;
-        const gate = b.type === BT.Gate;
-        m.compose(p.set(b.x + (turned ? 0.5 : 1), b.y + (gate ? 1 : 0.5), b.z + (turned ? 1 : 0.5)), q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s.set(0.96, 0.96, 0.96));
+        m.compose(p.set(b.x + (turned ? 0.5 : 1), b.y + 0.5, b.z + (turned ? 1 : 0.5)), q.setFromAxisAngle(Y_AXIS, turned ? QUARTER : 0), s.set(0.96, 0.96, 0.96));
         if (bad) c.setRGB(1.0, 0.42, 0.34);
-        else c.copy(gate ? PAL.wood : PAL.stone).lerp(PLAN_BLUE, 0.5);
-        (gate ? this.bpGate : this.bpLong).push(m, c);
+        else c.copy(PAL.stone).lerp(PLAN_BLUE, 0.5);
+        this.bpLong.push(m, c);
         continue;
       }
-      // Earth to be tipped in fills its cell, like a block; a device is smaller than its cell.
-      const dev = !(BLOCKS[b.type].flags & F_STRUCT) && b.type !== BT.Earth;
-      const [ex, ey, ez] = extent(b.type, b.dir);
-      if (ex > 1 || ez > 1) {
-        // A stockpile, an engine or a workshop to be: the whole of the room it will keep for itself.
-        const tall = dev && ey === 1 ? 0.8 : ey * 0.95;
-        m.makeScale(ex * 0.95, tall, ez * 0.95);
-        m.setPosition(b.x + ex / 2, b.y + tall / 2 + 0.01, b.z + ez / 2);
-      } else {
-        m.makeScale(dev ? 0.8 : 0.94, dev ? 0.7 : 0.94, dev ? 0.8 : 0.94);
-        m.setPosition(b.x + 0.5, b.y + (dev ? 0.36 : 0.5), b.z + 0.5);
-      }
+      // What is left is a plain block of stone or timber, or earth to be tipped in: each fills its cell.
+      m.makeScale(0.94, 0.94, 0.94);
+      m.setPosition(b.x + 0.5, b.y + 0.5, b.z + 0.5);
       if (bad) c.setRGB(1.0, 0.42, 0.34);
       else if (b.type === BT.Earth) c.copy(PAL.dirt).lerp(PLAN_BLUE, 0.3);
-      // Where a lamp is to be carried to: the colour of its light, not of something to be built.
-      else if (b.from) c.setRGB(1.0, 0.88, 0.52);
       else c.copy(STONE_BUILT.has(b.type) ? PAL.stone : PAL.wood).lerp(PLAN_BLUE, 0.5);
       this.bpPool.push(m, c);
     }
     this.bpPool.end();
     for (const pool of bpShaped) pool.end();
+    for (const whole of this.bpWhole.values()) whole.end();
   }
 
   /**
@@ -1272,13 +1464,15 @@ export class WorldView {
   private updateGates(dt: number): void {
     const game = this.game;
     const m = this.m;
-    for (const pool of this.gateLeaves) pool.begin();
+    for (const pair of this.gateLeaves) for (const pool of pair) pool.begin();
     for (const gate of this.gates) {
       let want = 0;
+      // (A door is opened from nearer by than a gate.)
+      const near = gate.kind === 2 ? 2.6 : 4.4;
       for (const u of game.units) {
         if (u.team !== 0 || !u.alive) continue;
         const dx = u.x - gate.x, dz = u.z - gate.z;
-        if (dx * dx + dz * dz < 4.4 && Math.abs(u.y - (gate.y - 1)) < 2.2) {
+        if (dx * dx + dz * dz < near && Math.abs(u.y - (gate.y - 1)) < 2.2) {
           want = 1;
           break;
         }
@@ -1289,16 +1483,25 @@ export class WorldView {
       const swing = open * 1.45;
       const c = this.c.setRGB(gate.tone, gate.tone, gate.tone);
       const base = gate.turned ? QUARTER : 0;
+      const leaves = this.gateLeaves[gate.kind];
+      if (gate.kind === 2) {
+        // A door has the one leaf, on the post at its left.
+        this.q.setFromAxisAngle(Y_AXIS, base - swing);
+        this.p.set(-DOOR_HINGE, 0, 0).applyAxisAngle(Y_AXIS, base).add(this.v.set(gate.x, gate.y, gate.z));
+        m.compose(this.p, this.q, this.s.set(1, 1, 1));
+        leaves[gate.hurt ? 1 : 0].push(m, c);
+        continue;
+      }
       for (const side of [-1, 1]) {
         // Each door hangs on its post and reaches to the middle; both open the same way.
         this.q.setFromAxisAngle(Y_AXIS, base + (side < 0 ? -swing : Math.PI + swing));
         this.p.set(side * GATE_HINGE, 0, 0).applyAxisAngle(Y_AXIS, base).add(this.v.set(gate.x, gate.y, gate.z));
         m.compose(this.p, this.q, this.s.set(1, 1, 1));
         // The damage shows on one door: the other still hangs true.
-        this.gateLeaves[gate.hurt && side > 0 ? 1 : 0].push(m, c);
+        leaves[gate.hurt && side > 0 ? 1 : 0].push(m, c);
       }
     }
-    for (const pool of this.gateLeaves) pool.end();
+    for (const pair of this.gateLeaves) for (const pool of pair) pool.end();
     if (this.gateOpen.size > this.gates.length + 8) this.gateOpen.clear();
   }
 
@@ -1488,6 +1691,10 @@ export class WorldView {
       this.nodesDirty = false;
       this.rebuildNodes();
     }
+    if (this.laddersDirty) {
+      this.laddersDirty = false;
+      this.rebuildLadders();
+    }
     if (this.digDirty) {
       this.digDirty = false;
       this.rebuildDigs();
@@ -1570,11 +1777,14 @@ export class WorldView {
         q.setFromUnitVectors(Z_AXIS, this.v.normalize());
         m.compose(p, q, s.setScalar(0.1 + 0.02 * Math.sin(time * 40 + pr.seed * 9)));
         this.motes.push(m);
-      } else if (pr.kind === PK_ARROW || pr.kind === PK_BOLT) {
+      } else if (pr.kind === PK_ARROW || pr.kind === PK_BOLT || pr.kind === PK_QUARREL) {
         this.v.set(pr.vx, pr.vy, pr.vz);
         if (this.v.lengthSq() < 1e-6) this.v.set(0, -1, 0);
         q.setFromUnitVectors(Z_AXIS, this.v.normalize());
-        m.compose(p, q, s.setScalar(pr.kind === PK_BOLT ? 1.7 : 1));
+        // A ballista's bolt is the longest; a crossbow's is short and stout.
+        if (pr.kind === PK_QUARREL) s.set(1.5, 1.5, 0.62);
+        else s.setScalar(pr.kind === PK_BOLT ? 1.7 : 1);
+        m.compose(p, q, s);
         this.shafts.push(m);
       } else {
         m.compose(p, q.setFromAxisAngle(Y_AXIS, time * 5 + pr.x), s.setScalar(0.2));
@@ -1721,7 +1931,8 @@ export class WorldView {
           light.scale.setScalar(f);
           light.rotation.y = time * 0.7 + id;
         }
-      } else if (b.type === BT.Bench) {
+      } else if (isBench(b.type)) {
+        // The melt in the lamp bench's crucible, the iron on the armourer's anvil.
         const fire = o.getObjectByName('fire');
         if (fire) fire.visible = game.time - b.lit < 2.5;
       } else if (b.type === BT.Relay || b.type === BT.Mend || b.type === BT.Kindler) {
@@ -1799,10 +2010,10 @@ export class WorldView {
         power = 7 * dark + (searing ? 6 + 2.5 * Math.sin(time * 31 + id) : 0);
         color = 0xfff0c2;
         lift = 1.25;
-      } else if (b.type === BT.Furnace || b.type === BT.Bench) {
+      } else if (b.type === BT.Furnace || b.type === BT.Bench || b.type === BT.Armoury) {
         if (game.time - b.lit < 2.5) power = (3 + 8 * dark) * (0.85 + 0.15 * Math.sin(time * 13 + id));
         color = 0xff7a30;
-        lift = b.type === BT.Bench ? 1.45 : 1.1;
+        lift = b.type === BT.Bench ? 1.45 : b.type === BT.Armoury ? 0.95 : 1.1;
       } else if (b.type === BT.Relay && b.on) {
         power = 6 * dark;
         color = 0xfff0c2;

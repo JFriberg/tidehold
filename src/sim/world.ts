@@ -1,6 +1,6 @@
 import {
   MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, STAIR_SHIFT, winderCode, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, sizeOf, extent, isStore, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, NODE_LOADS, sizeOf, extent, isStore, isFlight, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -36,7 +36,7 @@ export interface Block {
   lit: number;
   /** Lamps of the ward family: does the beacon's light reach it? (A kindling ward needs none.) */
   on: boolean;
-  /** A stockpile: which material lies on it (null = empty), and how much. */
+  /** A stockpile: which material lies on it (null = empty), and how much. A furnace: the bars of iron on its plate. */
   store: ResKind | null;
   stock: number;
   /** A stockpile: the one material it is set aside for (null = whatever is set down on it first). */
@@ -59,6 +59,8 @@ export interface Block {
   to: number;
   /** A load of earth to be tipped: the work area (a fill, or ground to level) it belongs to. 0 for everything else. */
   area: number;
+  /** A bench: what the keeper has asked it to make, in the order it was asked (ORDERS_MOST at most). Null when nothing is. */
+  orders: ResKind[] | null;
 }
 
 /** A source of the light wards work in. `kind`: 0 the beacon, 1 a lit cairn, 2 a lit relay lamp (`id` is the cairn's or the block's). */
@@ -200,6 +202,13 @@ export class World {
   readonly digSet = new Set<number>();
   /** The work area each marked column belongs to. */
   readonly digArea = new Uint16Array(MAP * MAP);
+  /**
+   * Pit ladders: for every column, 0 or 1 + the side (0-3, as DIR4X/DIR4Z) of the neighbouring column
+   * the ladder in it leans against. A ladder stands on the ground of its column and reaches the top of
+   * that neighbour - once the column has been dug two cells or more below it.
+   */
+  readonly ladder = new Uint8Array(MAP * MAP);
+  readonly ladderSet = new Set<number>();
   /** Game time until which the crew leaves a marked column alone (digging it would leave no way out). */
   readonly digBad = new Float32Array(MAP * MAP);
   /** Marked columns the diggers have left standing as steps: digging one would shut somebody in the pit. (Tried again now and then.) */
@@ -212,6 +221,8 @@ export class World {
   readonly depots = new Set<number>();
   /** Sawhorses, looms and furnaces. */
   readonly workshops = new Set<number>();
+  /** The furnaces: they smelt by themselves, and are kept fed by the crew. */
+  readonly furnaces = new Set<number>();
   /** Sear wards. */
   readonly wards = new Set<number>();
   /** Every lamp of the ward family: relays, sear, spark and mend wards, kindling wards. */
@@ -374,7 +385,7 @@ export class World {
     const b: Block = {
       id: this.blocks.length, type, x, y, z, hp: def.hp, maxHp: def.hp, built: false, stress: UNSUPPORTED,
       claimed: 0, badUntil: 0, waitUntil: 0, demolish: false, uses: 0, seed: this.rng.next(), dir: type === BT.Winder ? dir & 7 : dir & 3, work: 0, lit: -100,
-      on: false, store: null, stock: 0, want: null, deep: false, got: null, heat: 0, coolUntil: 0, from: 0, to: 0, area: 0,
+      on: false, store: null, stock: 0, want: null, deep: false, got: null, heat: 0, coolUntil: 0, from: 0, to: 0, area: 0, orders: null,
     };
     this.blocks.push(b);
     for (const i of this.cellsOf(type, x, y, z, b.dir)) this.cellBlock[i] = b.id;
@@ -396,7 +407,7 @@ export class World {
     b.got = null; // what was brought for it is built into it now
     this.blueprints.delete(b.id);
     // Stairs carry the way they are walked: in at the foot, out at the top (a straight flight goes out the way it came in).
-    const walk = b.type === BT.Stairs ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
+    const walk = isFlight(b.type) ? b.dir | (b.dir << 2) : b.type === BT.Winder ? winderCode(b.dir) : 0;
     for (const i of this.cellsOf(b.type, b.x, b.y, b.z, b.dir)) this.flags[i] = def.flags | (walk << STAIR_SHIFT);
     const [ex, ey, ez] = extent(b.type, b.dir);
     for (let dz = 0; dz < ez; dz++) {
@@ -417,6 +428,7 @@ export class World {
       this.storeVersion++;
     }
     if (RECIPES[b.type]) this.workshops.add(b.id);
+    if (b.type === BT.Furnace) this.furnaces.add(b.id);
     if (b.type === BT.Ward) this.wards.add(b.id);
     if (isLamp(b.type)) {
       this.lamps.add(b.id);
@@ -474,9 +486,14 @@ export class World {
       this.devices.delete(b.id);
       this.depots.delete(b.id);
       this.workshops.delete(b.id);
+      this.furnaces.delete(b.id);
       this.wards.delete(b.id);
       if (this.lamps.delete(b.id)) this.lightDirty = true;
       if (isStore(b.type)) {
+        this.storeVersion++;
+        if (b.stock > 0) this.onPileGone?.(b, how);
+      } else if (b.type === BT.Furnace) {
+        // The bars on its plate lie on the ground now.
         this.storeVersion++;
         if (b.stock > 0) this.onPileGone?.(b, how);
       }
@@ -502,8 +519,9 @@ export class World {
           this.phys?.spawnDebris(b.type, b.x + n - 0.5, b.y + 0.5, b.z + n - 0.5, ix, iy, iz);
         } else {
           // A long stone breaks into its two halves, a gate into its timbers: one piece from every cell.
-          const piece = BLOCKS[b.type].density >= 1.5 ? BT.Stone : BT.Wood;
-          for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) this.phys?.spawnDebris(piece, b.x + dx + 0.5, b.y + dy + 0.5, b.z + dz + 0.5, ix, iy, iz);
+          // (A gate of iron is bent scrap: nothing of it is worth carrying back.)
+          const piece = b.type === BT.IronGate ? BT.None : BLOCKS[b.type].density >= 1.5 ? BT.Stone : BT.Wood;
+          if (piece !== BT.None) for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) this.phys?.spawnDebris(piece, b.x + dx + 0.5, b.y + dy + 0.5, b.z + dz + 0.5, ix, iy, iz);
         }
       }
       this.navVersion++;
@@ -946,6 +964,18 @@ export class World {
     this.ev({ t: 'digMark', x, z, n });
   }
 
+  /** Lean a ladder in a column against its neighbour on side `dir` (0-3), or with -1 take it away. */
+  setLadder(x: number, z: number, dir: number): void {
+    const c = colOf(x, z);
+    const v = dir < 0 ? 0 : (dir & 3) + 1;
+    if (this.ladder[c] === v) return;
+    this.ladder[c] = v;
+    if (v) this.ladderSet.add(c);
+    else this.ladderSet.delete(c);
+    this.navVersion++;
+    this.ev({ t: 'ladder', x, z, n: dir });
+  }
+
   canDig(x: number, z: number): boolean {
     if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1) return false;
     const c = colOf(x, z);
@@ -1248,10 +1278,11 @@ export class World {
       return n;
     };
     for (const isle of t.isles) {
-      const want = isle.id === 1 ? 5 : isle.ring === 2 ? 3 : 1;
+      // (Home is broad now: a few more of them, and still most of the land open.)
+      const want = isle.id === 1 ? 7 : isle.ring === 2 ? 3 : 1;
       const rad: [number, number] = isle.ring === 1 ? [3, 4.2] : [5.5, 8];
       let made = 0;
-      for (let tries = 0; made < want && tries < 3000; tries++) {
+      for (let tries = 0; made < want && tries < 6000; tries++) {
         const a = rng.range(0, Math.PI * 2);
         // On home the first two woods stand near the plain; the rest lie anywhere.
         const d = isle.id === 1 ? (made < 2 ? rng.range(21, 28) : rng.range(21, isle.r * 0.95)) : rng.range(0, isle.r * 0.85);
@@ -1279,7 +1310,7 @@ export class World {
         let cliff = false;
         for (const [dx, dz] of NEIGH4) if (t.height(x + dx, z + dz) - t.h[c] >= 2) cliff = true;
         const p = cliff ? 0.2 : t.mat[c] === M_ROCK ? 0.07 : 0.004;
-        if (rng.next() < p && this.nodeFree(x, z)) this.addNode('rock', x, z, rng.int(18, 28));
+        if (rng.next() < p && this.nodeFree(x, z)) this.addNode('rock', x, z, rng.int(NODE_LOADS.rock[0], NODE_LOADS.rock[1]));
       }
     }
     // (And always some within a short walk of the beacon, whatever the land did.)
@@ -1292,13 +1323,13 @@ export class World {
       if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) continue;
       const c = colOf(x, z);
       if (!t.reach[c] || t.mat[c] === M_SAND || open(x, z) || !this.nodeFree(x, z)) continue;
-      if (this.addNode('rock', x, z, rng.int(20, 28))) near++;
+      if (this.addNode('rock', x, z, rng.int(NODE_LOADS.rock[0], NODE_LOADS.rock[1]))) near++;
     }
 
     // Flax: stands on open turf, in plenty. The first three are near the beacon; the rest lie anywhere,
     // the other islands included.
     let stands = 0;
-    for (let tries = 0; stands < 36 && tries < 30000; tries++) {
+    for (let tries = 0; stands < 48 && tries < 40000; tries++) {
       const x = rng.int(4, MAP - 5);
       const z = rng.int(4, MAP - 5);
       const d = dist(x, z);
@@ -1313,12 +1344,12 @@ export class World {
         const x2 = x + (k === 0 ? 0 : rng.int(-3, 3));
         const z2 = z + (k === 0 ? 0 : rng.int(-3, 3));
         if (!turf(x2, z2) || !this.nodeFree(x2, z2)) continue;
-        if (this.addNode('flax', x2, z2, rng.int(4, 6))) placed++;
+        if (this.addNode('flax', x2, z2, rng.int(NODE_LOADS.flax[0], NODE_LOADS.flax[1]))) placed++;
       }
       if (placed) stands++;
     }
 
-    // Ore and brimstone lie in the rock. What shows on top is only a marker: an outcrop of ore, or
+    // Ore and brimglass lie in the rock. What shows on top is only a marker: an outcrop of ore, or
     // a vent crusted with yellow. The lode itself has to be dug for. The clusters in the deep rock
     // have no marker at all.
     for (const lode of t.lodes) {
@@ -1332,7 +1363,7 @@ export class World {
           if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) continue;
           const c = colOf(x, z);
           if (!t.reach[c] || t.mat[c] === M_SAND || !this.nodeFree(x, z)) continue;
-          done = this.addNode(kind, x, z, kind === 'ore' ? rng.int(5, 8) : rng.int(5, 7)) !== null;
+          done = this.addNode(kind, x, z, rng.int(NODE_LOADS[kind][0], NODE_LOADS[kind][1])) !== null;
         }
       }
       // No luck by chance (trees or boulders in the way): take the nearest free ground, ring by ring,
@@ -1345,7 +1376,7 @@ export class World {
             if (x < 2 || z < 2 || x >= MAP - 2 || z >= MAP - 2) continue;
             const c = colOf(x, z);
             if (!t.reach[c] || t.mat[c] === M_SAND || !this.nodeFree(x, z)) continue;
-            done = this.addNode(kind, x, z, kind === 'ore' ? rng.int(5, 8) : rng.int(5, 7)) !== null;
+            done = this.addNode(kind, x, z, rng.int(NODE_LOADS[kind][0], NODE_LOADS[kind][1])) !== null;
           }
         }
       }

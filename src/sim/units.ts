@@ -1,4 +1,4 @@
-import { BT, BUMP, MAP, UNITS, JUMP, stairLift, loadPace, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
+import { BT, BUMP, MAP, UNITS, JUMP, LADDER, stairLift, loadPace, isFighter, cellX, cellY, cellZ, type ResKind, type Role, type UnitKind } from './config';
 import type { Nav } from './nav';
 import type { Terrain } from './terrain';
 
@@ -21,13 +21,18 @@ export type Task =
    * it fell (`piece`, or `loose` for a heap of them), for a sawhorse when no stockpile has one.
    */
   | { t: 'craft'; block: number; phase: number; timer: number; out: ResKind | null; piece?: number; loose?: number; tries?: number }
-  /** A fighter without a weapon going to a weapon rack for one. */
+  /**
+   * Feeding a furnace: a load of ore or brimglass from a stockpile (phase 0: to the stockpile for it;
+   * 1: to the furnace with it).
+   */
+  | { t: 'stoke'; block: number; kind: ResKind; phase: number }
+  /** A fighter without arms going to a weapon rack for them. */
   | { t: 'arm' }
   /** Fetching goods that lie loose on the ground (`loose`), or on a stockpile now set aside for something else (`block`). */
   | { t: 'haul'; loose: number; block: number }
   /** Fetching one thing that lies where it fell: a log, or a block that came off a wall (`piece` is its id in the physics). */
   | { t: 'collect'; piece: number; timer: number; tries: number }
-  | { t: 'goto'; cell: number; hold: number; shelter: boolean }
+  | { t: 'goto'; cell: number; hold: number; shelter: boolean; order?: boolean }
   /**
    * Getting out of a place there is no walking out of - up on a wall whose way down was built up,
    * shut in a yard that has no gate yet: along `way`, cell by cell, climbing where that is the only
@@ -40,6 +45,8 @@ export const SEG_CLIMB = 1;
 export const SEG_DROP = 2;
 export const SEG_JUMP = 3;
 export const SEG_HOP = 4;
+/** Up or down a pit ladder. */
+export const SEG_LADDER = 5;
 
 /** One move between two neighbouring cells. */
 export interface Seg {
@@ -152,8 +159,8 @@ export interface Unit {
   name: string;
 }
 
-/** Does this one fight? A guard or an archer with a weapon in hand. Without one they work, and shelter, like the rest. */
-export const fights = (u: Unit): boolean => u.armed && (u.role === 'guard' || u.role === 'archer');
+/** Does this one fight? One of a fighting trade with their arms in hand. Without them they work, and shelter, like the rest. */
+export const fights = (u: Unit): boolean => u.armed && isFighter(u.role);
 
 export function makeUnit(id: number, kind: UnitKind, team: number, cell: number, rand: () => number): Unit {
   const def = UNITS[kind];
@@ -206,6 +213,7 @@ export function stepInto(nav: Nav, u: Unit, to: number, kind = SEG_WALK, speedMu
   const crew = u.team === 0;
   let dur = flat / speed;
   if (kind === SEG_CLIMB) dur += Math.abs(rise) * 0.85;
+  else if (kind === SEG_LADDER) dur += Math.abs(rise) * LADDER.pace * (u.carryN > 0 || u.kit ? 1.3 : 1) + 0.25;
   else if (kind === SEG_DROP) dur += Math.sqrt(Math.abs(rise)) * 0.22 + (crew ? 0.2 : 0);
   else if (kind === SEG_JUMP) dur += crew ? JUMP.time * (u.carryN > 0 || u.kit ? JUMP.loaded : 1) : 0.1;
   else if (kind === SEG_HOP) dur += crew ? JUMP.down : 0.1;
@@ -230,8 +238,8 @@ export function advanceSeg(u: Unit, dt: number): boolean {
   const k = s.t >= s.dur ? 1 : s.t / s.dur;
   let hx = k; // horizontal progress
   let y: number;
-  if (s.kind === SEG_CLIMB) {
-    // scale a rock face: up to the wall, straight up, then over the edge (and the same the other way round, coming down)
+  if (s.kind === SEG_CLIMB || s.kind === SEG_LADDER) {
+    // scale a rock face, or a ladder: up to the wall, straight up, then over the edge (and the same the other way round, coming down)
     const edge = s.ty >= s.fy ? 0.3 : 0.7;
     hx = k < 0.15 ? (k / 0.15) * edge : k < 0.85 ? edge : edge + ((k - 0.85) / 0.15) * (1 - edge);
     y = s.fy + (s.ty - s.fy) * smooth(0.12, 0.88, k);
@@ -351,7 +359,8 @@ export function walk(nav: Nav, u: Unit, dt: number, lane?: (u: Unit, to: number,
   }
   // Whoever carries something walks slower, and slower still under a heavy load.
   const pace = loadPace(u.carry, u.carryN, u.kit !== BT.None);
-  stepInto(nav, u, next, SEG_WALK, lane && u.careful ? Math.min(pace, BUMP.pace / u.speed) : pace);
+  if (nav.ladderMove(u.cell, next)) stepInto(nav, u, next, SEG_LADDER, pace);
+  else stepInto(nav, u, next, SEG_WALK, lane && u.careful ? Math.min(pace, BUMP.pace / u.speed) : pace);
   u.pi++;
   return WALKING;
 }

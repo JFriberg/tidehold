@@ -299,6 +299,9 @@ async function boot(): Promise<void> {
     issue,
     note: (text: string, kind: 'info' | 'warn' | 'good' | 'bad'): void => hud.note(text, kind),
     pileMenu: (ids: number[], x: number, y: number): void => hud.pileMenu(ids, x, y),
+    blockPanel: (id: number, x: number, y: number): void => hud.blockPanel(id, x, y),
+    beaconPanel: (x: number, y: number): void => hud.beaconPanel(x, y),
+    thingOpen: (): boolean => hud.thingOpen,
     ringMenu: (title: string, items: readonly RingItem[], x: number, y: number, about = 0): void => hud.ringMenu(title, items, x, y, about),
     ringDismissed: (stamp: number): boolean => hud.ringDismissed(stamp),
     mark: (x: number, y: number, z: number): void => {
@@ -309,7 +312,7 @@ async function boot(): Promise<void> {
     openChat: (): void => {
       if (net.active) hud.openChat();
     },
-    closePopups: (): boolean => hud.closeSection() || hud.closePileMenu(),
+    closePopups: (): boolean => hud.closeSection() || hud.closePileMenu() || hud.closeThing(),
     showSection: (at: number, brief: boolean): void => hud.showSection(at, brief),
     say: (text: string): void => net.say(text),
     lookAt: (x: number, z: number): void => rig.lookAt(x, z, false),
@@ -387,13 +390,13 @@ async function boot(): Promise<void> {
 
   // ---- events from the simulation -------------------------------------------------------------
 
-  const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
+  const STONY = new Set<number>([BT.Stone, BT.Long, BT.Corner, BT.Pillar, BT.Stairs, BT.LongStairs, BT.Winder, BT.Furnace, BT.Ward, BT.Relay, BT.Spark, BT.Mend]);
   for (let t = BT.Loop; t <= BT.Bollard; t++) STONY.add(t);
-  const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Span ? PAL.wood : PAL.device);
+  const tintOf = (type: number): THREE.Color => (STONY.has(type) ? PAL.stone : type === BT.Wood || type === BT.Gate || type === BT.Door || type === BT.Span ? PAL.wood : PAL.device);
   /** The colour a material's floating number is written in. */
   const RES_INK: Record<ResKind, string> = {
-    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', glass: '#fff3c0', gravel: '#bdb6ab', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
-    blade: '#c4d2e2', bow: '#e8c48c', relay: '#bff0e4', sear: '#bff0e4', spark: '#bff0e4', mend: '#bff0e4', kindle: '#bff0e4',
+    wood: '#e8c48c', stone: '#d7d9dd', iron: '#c4d2e2', rope: '#e6d6a6', brim: '#f2de5c', parts: '#c9c2e8', gravel: '#bdb6ab', logs: '#c99a6a', ore: '#e08a66', flax: '#a9c2f2',
+    halberd: '#c4d2e2', sword: '#c4d2e2', crossbow: '#e8c48c', bow: '#e8c48c', relay: '#bff0e4', sear: '#bff0e4', spark: '#bff0e4', mend: '#bff0e4', kindle: '#bff0e4',
   };
 
   function onEvent(ev: Ev, quiet = false): void {
@@ -501,7 +504,7 @@ async function boot(): Promise<void> {
         break;
       }
       case 'stoneSet':
-        // Ten gravel in one store, set into four blocks of stone.
+        // A stockpile full of gravel, set into four long stones.
         overlay.text(x, y + 0.4, z, `+${ev.n ?? 4} stone`, RES_INK.stone);
         effects.dust(x, y, z, 5, 0.5, 0.6, 0.7);
         sfxAt('place', x, z, 0.55, 0.1);
@@ -558,6 +561,17 @@ async function boot(): Promise<void> {
         else if (ev.n === BT.Bench) {
           effects.sparks(x, y + 0.25, z, 2, 1.0, 0.9, 0.6, 1.2);
           sfxAt('bellows', x, z, 0.45, 0.1);
+        } else if (ev.n === BT.Armoury) {
+          // The hammer on the iron.
+          effects.sparks(x, y - 0.05, z, 4, 1.0, 0.72, 0.36, 1.9);
+          sfxAt('anvil', x, z, 0.6, 0.12);
+        } else if (ev.n === BT.Bowyer) {
+          // Shavings off the stave.
+          effects.chips(x, y - 0.1, z, 2, 0.9, 0.8, 0.58, 0.9);
+          sfxAt('cut', x, z, 0.4, 0.14);
+        } else if (ev.n === BT.Fitter) {
+          effects.sparks(x, y, z, 2, 1.0, 0.85, 0.55, 1.1);
+          sfxAt('anvil', x, z, 0.3, 0.2);
         } else {
           effects.sparks(x, y + 0.3, z, 3, 1.0, 0.55, 0.2, 1.5);
           effects.smoke(x, y + 0.45, z, 1);
@@ -573,6 +587,9 @@ async function boot(): Promise<void> {
         } else if (ev.a === BT.Bench) {
           effects.sparks(x, y - 0.3, z, 8, 1.0, 0.95, 0.7, 2.4);
           sfxAt('lampOn', x, z, 0.8);
+        } else if (ev.a === BT.Armoury || ev.a === BT.Fitter) {
+          effects.sparks(x, y - 0.4, z, 6, 1.0, 0.78, 0.42, 2.2);
+          sfxAt('anvil', x, z, 0.75, 0.05);
         } else sfxAt('deposit', x, z, 0.45, 0.12);
         break;
       }
@@ -634,7 +651,7 @@ async function boot(): Promise<void> {
           sfxAt('spark', x, z, 0.6, 0.12);
           break;
         }
-        sfxAt(ev.kind === 'arrow' ? 'arrow' : ev.kind === 'ballista' ? 'ballista' : ev.kind === 'catapult' ? 'catapult' : 'lob', x, z, ev.kind === 'arrow' ? 0.6 : 0.9, 0.1);
+        sfxAt(ev.kind === 'arrow' ? 'arrow' : ev.kind === 'quarrel' ? 'quarrel' : ev.kind === 'ballista' ? 'ballista' : ev.kind === 'catapult' ? 'catapult' : 'lob', x, z, ev.kind === 'arrow' ? 0.6 : ev.kind === 'quarrel' ? 0.7 : 0.9, 0.1);
         break;
       case 'hurt':
         if (ev.a === 1) effects.chips(x, y, z, 4, 0.2, 0.12, 0.26, 2.2);
@@ -793,10 +810,10 @@ async function boot(): Promise<void> {
     else if (g.peaceful) g.note('Build only: nothing comes out of the sea, no light is drowned, and there is no seventh night to hold out for. Build what you like, for as long as you like.', 'good');
     else g.note('The hold is the lighthouse and eight pairs of hands. The first night is quiet; from the second on the sea sends its own. Seven nights to hold.', 'info');
     if (!g.sandbox) {
-      g.note('A hold begins with a sawhorse: lay one out (it takes one log), then press J and drag out an area over trees to say where to fell them. The crew brings the first log and builds it.', 'info');
-      g.note('Then stockpiles: each takes two planks, which is what one log gives. Nothing but timber is gathered until one stands - after that, stone, flax, ore and brimstone come in from the areas you mark.', 'info');
+      g.note('A hold begins with a sawhorse, and it is in your hand: click to lay it out (it takes one log), then press J and drag out an area over trees to say where to fell them. The crew brings the first log and builds it.', 'info');
+      g.note('Then stockpiles: each takes two planks, which is what one log gives. Nothing but timber is gathered until one stands - after that, gravel, flax, ore and brimglass come in from the areas you mark.', 'info');
     }
-    g.note('A new soul comes to the lamp every morning. Click the lighthouse to call out those that wait there. Click anything else - a tree, a boulder, a block, the ground - for what can be done with it.', 'info');
+    g.note('A new soul comes to the lamp every morning. Click the lighthouse to see them and call them out. Click anything else - a tree, a boulder, a block, the ground - for what can be done with it.', 'info');
     if (shared) g.note('You share this hold: everyone commands the same crew. Enter writes to the others, V points at whatever is under your cursor.', 'good');
   }
 

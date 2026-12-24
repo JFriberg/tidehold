@@ -1,6 +1,6 @@
 // What the crew builds with: stone, timber and gate blocks, whole and damaged, and the rubble they
 // leave. Every block fills a 1 x 1 x 1 cell and is modelled centred on the origin.
-import { Convex, type Geo, type Skin, box, cyl, mesh, model, rnd, tint, topTint } from './kit';
+import { Convex, type Geo, type Skin, box, cyl, merge, mesh, model, rnd, tint, topTint } from './kit';
 import { P } from './palette';
 
 const STONE: Skin = { c: P.stone, vary: 0.06, rough: 0.96 };
@@ -202,16 +202,18 @@ const STEPS = 4;
 /**
  * A flight of stone steps filling one cell, climbing towards +x: its foot is at the -x edge on the
  * floor, its top at the +x edge level with the top of the cell. `level` 0 is whole; 1 has a
- * tread split and a corner gone.
+ * tread split and a corner gone. `wide` 2 is the long flight: the same steps, each one slab two
+ * cells across, centred on the middle of its two cells.
  */
-export function stairsBlock(level: number): Geo {
-  const r = rnd(431 + level * 19);
+export function stairsBlock(level: number, wide = 1): Geo {
+  const r = rnd(431 + level * 19 + (wide - 1) * 7);
   const parts: Geo[] = [];
   const run = 1 / STEPS;
+  const more = wide - 1;
   for (let i = 0; i < STEPS; i++) {
     const h = (i + 0.5) / STEPS; // tread height above the floor
     const xc = -0.5 + (i + 0.5) * run;
-    const w = 0.972 - (i % 2) * 0.014;
+    const w = more + 0.972 - (i % 2) * 0.014;
     const body = Convex.box(run - 0.006, h, w);
     // Take the sharp edge off the nose and the two ends of the tread.
     const hh = h / 2, hw = w / 2, hr = (run - 0.006) / 2;
@@ -219,7 +221,7 @@ export function stairsBlock(level: number): Geo {
     body.cut(-1, 1, 0, (hr + hh) / Math.SQRT2 - cut);
     body.cut(0, 1, 1, (hh + hw) / Math.SQRT2 - cut);
     body.cut(0, 1, -1, (hh + hw) / Math.SQRT2 - cut);
-    if (level === 1 && i === 2) body.cut(-0.55, 0.6, 0.58, 0.2); // a corner knocked off
+    if (level === 1 && i === 2) body.cut(-0.55, 0.6, 0.58, 0.2 + 0.58 * more * 0.5); // a corner knocked off
     if (level === 1 && i === 1) {
       // Split across, the two halves a hair apart and one settled.
       const a = body.clone().cut(0.2, 0, 1, -0.012);
@@ -236,18 +238,61 @@ export function stairsBlock(level: number): Geo {
   // Mortar in the joints between the steps, so they read as dark lines and not as gaps.
   for (let i = 1; i < STEPS; i++) {
     const h = (i - 0.5) / STEPS;
-    parts.push(box(0.02, h - 0.03, 0.93, { c: 0x7d776d, rough: 1 }).translate(-0.5 + i * run, -0.5 + (h - 0.03) / 2, 0));
+    parts.push(box(0.02, h - 0.03, more + 0.93, { c: 0x7d776d, rough: 1 }).translate(-0.5 + i * run, -0.5 + (h - 0.03) / 2, 0));
   }
-  return model(parts, { ground: null, dist: 0.24, strength: 0.8 });
+  // (The steps are shaded among themselves. The cheeks stand apart from that: a slab that runs
+  // from one to the other has no corners but at its ends, and would come out dark all along.)
+  const cheeks: Geo[] = [];
+  if (more > 0) {
+    // A long flight has a cheek stone at either end: a low sloping wall a finger proud of the noses
+    // of the steps, which is what tells it from two single flights set side by side.
+    for (const sz of [-1, 1]) {
+      const cheek = Convex.box(0.996, 0.996, 0.085).cut(-1, 1, 0, 0.2 / Math.SQRT2);
+      // Its top edges are eased like every other dressed stone.
+      cheek.cut(-1, 1, 1.4, (0.2 + 0.042 * 1.4 - 0.02) / Math.hypot(1, 1, 1.4));
+      cheek.cut(-1, 1, -1.4, (0.2 + 0.042 * 1.4 - 0.02) / Math.hypot(1, 1, 1.4));
+      const g = cheek.geo({ c: [P.stoneDark, P.stone], vary: 0.08, rough: 0.97 });
+      topTint(g, P.stoneLight, 0.35, 3);
+      cheeks.push(g.translate(0, 0, sz * (wide / 2 - 0.045)));
+    }
+  }
+  const steps = model(parts, { ground: null, dist: 0.24, strength: 0.8 });
+  return cheeks.length ? merge([steps, model(cheeks, false)]) : steps;
+}
+
+/**
+ * A pit ladder for a wall `rise` cells high: two dark rails and pale rungs, its feet a third of a
+ * cell out from the wall and its head leaning on the edge, with half a cell of rail above that to
+ * hold on to. Origin: the middle of the cell it stands in, on the pit's floor; the wall is at +x.
+ */
+export function ladder(rise: number): Geo {
+  const parts: Geo[] = [];
+  const over = 0.5;
+  const x0 = 0.16, x1 = 0.47;
+  const top = rise + over;
+  const run = ((x1 - x0) * top) / rise;
+  const len = Math.hypot(run, top);
+  const a = Math.atan2(run, top);
+  for (const z of [-0.2, 0.2]) {
+    parts.push(box(0.05, len, 0.055, { c: P.woodDark, vary: 0.08, rough: 0.9 }, 0.008).rotateZ(-a).translate(x0 + run / 2, top / 2, z));
+    // An iron shoe on each foot, so it does not sink.
+    parts.push(box(0.075, 0.07, 0.08, { c: P.ironDark, rough: 0.5, metal: 0.55 }).rotateZ(-a).translate(x0 + 0.004, 0.035, z));
+  }
+  const rungs = Math.max(2, Math.round((top - 0.3) / 0.32));
+  for (let i = 0; i < rungs; i++) {
+    const y = 0.28 + (i * (top - 0.5)) / Math.max(1, rungs - 1);
+    parts.push(cyl(0.024, 0.024, 0.47, 5, { c: [P.woodLight, P.endGrain], vary: 0.08, rough: 0.9 }).rotateX(Math.PI / 2).translate(x0 + (run * y) / top, y, 0));
+  }
+  return model(parts, false);
 }
 
 /** The plain shape of a flight of stairs, for plans and the placing cursor. Climbs towards +x. */
-export function planStairs(): Geo {
+export function planStairs(wide = 1): Geo {
   const parts: Geo[] = [];
   const run = 1 / STEPS;
   for (let i = 0; i < STEPS; i++) {
     const h = (i + 0.5) / STEPS;
-    parts.push(box(run - 0.004, h, 0.98, { c: 0xffffff }, 0.02).translate(-0.5 + (i + 0.5) * run, -0.5 + h / 2, 0));
+    parts.push(box(run - 0.004, h, wide - 0.02, { c: 0xffffff }, 0.02).translate(-0.5 + (i + 0.5) * run, -0.5 + h / 2, 0));
   }
   return model(parts, false);
 }
@@ -696,12 +741,94 @@ const IRON: Skin = { c: P.ironDark, rough: 0.5, metal: 0.55, vary: 0.05 };
 /** How far out from the middle the gate's posts stand, and where its doors hang: the opening is 1.6 wide. */
 export const GATE_HINGE = 0.8;
 
+/** Plate and bar of the reinforced gate: black from the forge, worn bright where hands and weather reach. */
+const PLATE: Skin = { c: [P.ironDark, P.iron], rough: 0.55, metal: 0.6, vary: 0.07 };
+const BAR: Skin = { c: P.iron, rough: 0.42, metal: 0.65, vary: 0.05 };
+const RIVET: Skin = { c: P.steel, rough: 0.35, metal: 0.7 };
+
+/** A row of rivet heads along x, from x0 to x1. */
+function rivets(x0: number, x1: number, y: number, z: number, n: number, size = 0.034): Geo[] {
+  const out: Geo[] = [];
+  for (let i = 0; i < n; i++) out.push(box(size, size, size * 0.8, RIVET).translate(x0 + ((x1 - x0) * (i + 0.5)) / n, y, z));
+  return out;
+}
+
+/**
+ * The fixed part of the reinforced gate: the same opening as the timber gate, but posts, lintel and
+ * sill all of iron - box posts of riveted plate, and along the lintel a row of short spikes, which
+ * from above is the line that says "the iron gate".
+ */
+function ironFrame(): Geo {
+  const parts: Geo[] = [];
+  const plates: Geo[] = [];
+  for (const sx of [-1, 1]) {
+    plates.push(box(0.2, 2, 0.4, PLATE, 0.018).translate(sx * 0.9, 0, 0));
+    // A foot plate, a band at the head and one at the middle, with their rivets on both faces.
+    parts.push(box(0.25, 0.1, 0.45, BAR).translate(sx * 0.9, -0.94, 0));
+    for (const y of [0.78, -0.1]) {
+      parts.push(box(0.225, 0.11, 0.425, BAR).translate(sx * 0.9, y, 0));
+      for (const fz of [-1, 1]) parts.push(...rivets(sx * 0.9 - 0.08, sx * 0.9 + 0.08, y, fz * 0.215, 2));
+    }
+  }
+  plates.push(box(2, 0.22, 0.46, PLATE, 0.02).translate(0, 0.89, 0));
+  for (const fz of [-1, 1]) parts.push(...rivets(-0.92, 0.92, 0.89, fz * 0.232, 11));
+  // The crest of spikes.
+  for (let i = 0; i < 9; i++) parts.push(taperSpike(0.045, 0.1).translate(-0.8 + i * 0.2, 0.985, 0));
+  parts.push(box(1.6, 0.05, 0.3, BAR).translate(0, -0.975, 0));
+  return merge([model(parts, { ground: null, dist: 0.24, strength: 0.6 }), model(plates, false)]);
+}
+
+/** A short four-sided spike, its foot on y = 0. */
+function taperSpike(half: number, h: number): Geo {
+  return Convex.box(half * 2, h, half * 2).cut(1, 0.45, 0, half * 0.45).cut(-1, 0.45, 0, half * 0.45).cut(0, 0.45, 1, half * 0.45).cut(0, 0.45, -1, half * 0.45).geo(RIVET).translate(0, h / 2 - 0.004, 0);
+}
+
+/**
+ * One door of the reinforced gate: a plate on a frame of flat bar, riveted all round, with a middle
+ * rail and a cross of bar. Hinged on its left edge like the timber door. Hard hit (level 1) the
+ * plate has buckled below the rail and the cross hangs by one rivet.
+ */
+function ironLeaf(level: number): Geo {
+  const parts: Geo[] = [];
+  // (The plates are left out of the shading among the parts: a plate has corners only where the
+  // bars lie on it, and would come out black all over.)
+  const plates: Geo[] = [];
+  const w = GATE_HINGE - 0.012;
+  const top = 0.775, foot = -0.945;
+  const mid = -0.12;
+  if (level === 1) {
+    // Buckled: the lower half of the plate is pushed in at the meeting edge.
+    plates.push(box(w, top - mid, 0.045, PLATE).translate(w / 2, (top + mid) / 2, 0));
+    plates.push(box(w, mid - foot, 0.045, PLATE).translate(-w / 2, 0, 0).rotateY(0.2).translate(w, (mid + foot) / 2, 0));
+  } else plates.push(box(w, top - foot, 0.045, PLATE).translate(w / 2, (top + foot) / 2, 0));
+  // The frame: a bar along every edge, on the outer face, and the rail across the middle.
+  for (const y of [top - 0.045, foot + 0.045, mid]) {
+    parts.push(box(w * 0.98, 0.09, 0.075, BAR).translate(w / 2, y, 0));
+    for (const fz of [-1, 1]) parts.push(...rivets(0.04, w - 0.04, y, fz * 0.04, 5));
+  }
+  for (const x of [0.045, w - 0.045]) parts.push(box(0.09, top - foot - 0.02, 0.07, BAR).translate(x, (top + foot) / 2, 0));
+  // A cross of bar in the upper panel: the gate's one flourish, and what tells it from a bare plate at a distance.
+  const ph = top - mid - 0.2, pw = w - 0.2;
+  for (const sgn of [-1, 1]) {
+    const bar = box(Math.hypot(ph, pw) - 0.02, 0.06, 0.06, BAR).rotateZ(sgn * Math.atan2(ph, pw));
+    if (level === 1 && sgn > 0) bar.rotateZ(-0.5).translate(w / 2 + 0.06, (top + mid) / 2 - 0.12, 0.05);
+    else bar.translate(w / 2, (top + mid) / 2, 0);
+    parts.push(bar);
+  }
+  // Three hinge knuckles on the post side, and a ring handle near the meeting edge.
+  for (const y of [0.6, -0.1, -0.78]) parts.push(box(0.07, 0.15, 0.13, BAR).translate(0.02, y, 0));
+  parts.push(box(0.06, 0.16, 0.15, RIVET).translate(w - 0.1, -0.42, 0));
+  return merge([model(parts, { ground: null, dist: 0.18, strength: 0.7 }), model(plates, false)]);
+}
+
 /**
  * The fixed part of the gate: two cells wide and two high, centred on the middle of its four cells.
  * Two stout posts, a lintel beam strapped to them with iron and braced at both corners, and a sill.
- * The opening runs along x; the doors (gateLeaf) hang between the posts.
+ * The opening runs along x; the doors (gateLeaf) hang between the posts. `kind` 1 is the reinforced
+ * gate, all of iron.
  */
-export function gateFrame(): Geo {
+export function gateFrame(kind = 0): Geo {
+  if (kind === 1) return ironFrame();
   const parts: Geo[] = [];
   for (const sx of [-1, 1]) {
     // The posts stand a hand proud of the wall on both faces, so the gate reads as a frame set into it.
@@ -724,7 +851,8 @@ export function gateFrame(): Geo {
  * opening. Upright boards on two iron straps, with a brace between them; the second door is the same
  * piece turned half round. Hard hit (level 1) a board has been stove in and the lower strap hangs loose.
  */
-export function gateLeaf(level: number): Geo {
+export function gateLeaf(level: number, kind = 0): Geo {
+  if (kind === 1) return ironLeaf(level);
   const parts: Geo[] = [];
   const w = GATE_HINGE - 0.012;
   const top = 0.775, foot = -0.945;
@@ -758,9 +886,62 @@ export function gateLeaf(level: number): Geo {
   return model(parts, { ground: null, dist: 0.18, strength: 0.7 });
 }
 
-/** The plain box used for the plan of a gate. */
-export function planGate(): Geo {
-  return model([box(2, 2, 0.46, { c: 0xffffff }, 0.05)], false);
+// ---- door -------------------------------------------------------------------------------------------
+
+/** Where the plank door hangs: its one leaf swings on the post at -x. The opening is 0.74 wide. */
+export const DOOR_HINGE = 0.37;
+const DOOR_WOOD: Skin = { c: [P.wood, P.woodLight], vary: 0.1, rough: 0.92 };
+
+/**
+ * The fixed part of the door: one cell wide and two high, centred on the middle of its two cells.
+ * Two slim posts and a lintel, all of timber and pegged, with a pale drip board over the lintel as
+ * the gate has. The opening runs along x.
+ */
+export function doorFrame(): Geo {
+  const parts: Geo[] = [];
+  for (const sx of [-1, 1]) {
+    parts.push(box(0.12, 2, 0.34, GATE_POST, 0.018).translate(sx * 0.44, 0, 0));
+    // Pegs through the joint with the lintel, on both faces.
+    for (const fz of [-1, 1]) parts.push(cyl(0.022, 0.022, 0.03, 6, { c: P.woodLight, rough: 0.9 }).rotateX(Math.PI / 2).translate(sx * 0.44, 0.9, fz * 0.172));
+  }
+  parts.push(box(1, 0.18, 0.38, GATE_POST, 0.02).translate(0, 0.91, 0));
+  parts.push(box(0.98, 0.028, 0.44, { c: P.woodLight, vary: 0.08, rough: 0.9 }).translate(0, 0.984, 0));
+  parts.push(box(0.76, 0.045, 0.26, GATE_POST).translate(0, -0.9775, 0));
+  return model(parts, { ground: null, dist: 0.24, strength: 0.6 });
+}
+
+/**
+ * The door itself, hinged on its left edge (x = 0): four upright planks on two ledges with a brace
+ * between them, a wooden latch and a pull - no iron in it. Hard hit (level 1) a plank is stove in
+ * and the brace has sprung.
+ */
+export function doorLeaf(level: number): Geo {
+  const parts: Geo[] = [];
+  const w = DOOR_HINGE * 2 - 0.02;
+  const top = 0.79, foot = -0.945;
+  const n = 4;
+  for (let i = 0; i < n; i++) {
+    const short = level === 1 && i === 2;
+    const hi = short ? -0.2 : top - (i === 0 || i === n - 1 ? 0 : 0.01);
+    const skin: Skin = { c: i % 2 ? P.woodLight : P.wood, vary: 0.1, rough: 0.92 };
+    parts.push(box(w / n - 0.008, hi - foot, 0.06, skin).translate(w / (2 * n) + (i * w) / n, (hi + foot) / 2, 0));
+    if (short) parts.push(box(w / n - 0.02, 0.22, 0.05, skin).rotateZ(-0.45).translate(w / (2 * n) + (i * w) / n - 0.02, -0.08, 0.03));
+  }
+  // Two ledges, on the inner face, with their pegs showing on the outer.
+  for (const y of [0.5, -0.62]) {
+    parts.push(box(w * 0.96, 0.11, 0.045, DOOR_WOOD).translate(w / 2, y, -0.05));
+    for (let i = 0; i < n; i++) parts.push(cyl(0.016, 0.016, 0.02, 6, { c: P.woodDark, rough: 0.9 }).rotateX(Math.PI / 2).translate(w / (2 * n) + (i * w) / n, y, 0.034));
+  }
+  const rise = 0.5 - -0.62, run = w * 0.8;
+  const brace = box(Math.hypot(rise, run) - 0.12, 0.1, 0.045, DOOR_WOOD).rotateZ(Math.atan2(rise, run));
+  if (level === 1) brace.rotateZ(0.2).translate(w * 0.5 - 0.04, -0.12, -0.07);
+  else brace.translate(w * 0.5, -0.06, -0.05);
+  parts.push(brace);
+  // Wooden hinge blocks on the post side; a latch bar and a pull on the other.
+  for (const y of [0.5, -0.62]) parts.push(box(0.06, 0.15, 0.1, { c: P.woodDark, vary: 0.06, rough: 0.9 }).translate(0.015, y, 0));
+  parts.push(box(0.24, 0.05, 0.03, { c: P.woodDark, rough: 0.9 }).translate(w - 0.13, -0.02, 0.045));
+  parts.push(box(0.04, 0.16, 0.05, { c: P.woodDark, rough: 0.9 }).translate(w - 0.1, -0.22, 0.05));
+  return model(parts, { ground: null, dist: 0.18, strength: 0.7 });
 }
 
 // ---- rubble and plans ------------------------------------------------------------------------------

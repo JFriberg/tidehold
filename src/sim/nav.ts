@@ -1,5 +1,5 @@
 import {
-  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, extent, idx, cellX, cellY, cellZ, BEACON,
+  MAP, MAXY, SEA, GRID_N, F_SOLID_P, F_SOLID_E, F_SUPPORT, F_STAIR, STAIR_SHIFT, DIR4X, DIR4Z, stairLift, BLOCKS, BT, FALL, LADDER, extent, idx, cellX, cellY, cellZ, BEACON,
 } from './config';
 import { World } from './world';
 
@@ -207,7 +207,46 @@ export class Nav {
 
   /** Can one of the crew go straight from cell a to the neighbouring cell b? */
   canStep(a: number, b: number): boolean {
-    return this.stepCost(cellX(a), cellY(a), cellZ(a), cellX(b), cellY(b), cellZ(b)) >= 0;
+    return this.stepCost(cellX(a), cellY(a), cellZ(a), cellX(b), cellY(b), cellZ(b)) >= 0 || this.ladderMove(a, b);
+  }
+
+  // ---- pit ladders ----------------------------------------------------------------------------
+
+  /**
+   * The head of the ladder whose foot is the cell (x, y, z): the cell on top of the column it leans
+   * against, or -1 if no ladder stands here that can be climbed - there is none, the pit is not two
+   * cells deep here yet, it is deeper than a ladder reaches, something is built over it, or nobody
+   * could stand at its head.
+   */
+  ladderTop(x: number, y: number, z: number): number {
+    const w = this.w;
+    const c = z * MAP + x;
+    const v = w.ladder[c];
+    if (!v || y !== w.terrain.h[c]) return -1;
+    const nx = x + DIR4X[v - 1], nz = z + DIR4Z[v - 1];
+    const top = w.terrain.h[nz * MAP + nx];
+    const rise = top - y;
+    if (rise < 2 || rise > LADDER.most || !this.standable(x, y, z) || !this.standable(nx, top, nz)) return -1;
+    for (let yy = y + 2; yy <= top + 1; yy++) if (w.solid(x, yy, z, F_SOLID_P)) return -1;
+    return idx(nx, top, nz);
+  }
+
+  /** The foot of the ladder that comes up to the cell (x, y, z) from the neighbouring column on side `d`, or -1. */
+  ladderFoot(x: number, y: number, z: number, d: number): number {
+    const w = this.w;
+    const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+    if (nx < 1 || nz < 1 || nx >= MAP - 1 || nz >= MAP - 1) return -1;
+    const c = nz * MAP + nx;
+    // (It leans back this way: against the side opposite to the one we look out on.)
+    if (w.ladder[c] !== ((d + 2) & 3) + 1) return -1;
+    const fy = w.terrain.h[c];
+    return this.ladderTop(nx, fy, nz) === idx(x, y, z) ? idx(nx, fy, nz) : -1;
+  }
+
+  /** Is the move between two cells a climb up or down a pit ladder? */
+  ladderMove(a: number, b: number): boolean {
+    if (this.w.ladderSet.size === 0) return false;
+    return this.ladderTop(cellX(a), cellY(a), cellZ(a)) === b || this.ladderTop(cellX(b), cellY(b), cellZ(b)) === a;
   }
 
   /**
@@ -508,6 +547,7 @@ export class Nav {
     parent[start] = -1;
     heap.push(hfun(cellX(start), cellZ(start)), start);
     let expanded = 0;
+    const ladders = this.w.ladderSet.size > 0;
     while (heap.size > 0) {
       const cur = heap.pop();
       if (closedStamp[cur] === gen) continue;
@@ -542,7 +582,22 @@ export class Nav {
             heap.push(ng + hfun(nx, nz), n);
           }
         }
-        if (!climb || diag) continue;
+        if (diag) continue;
+        // A pit ladder: up from its foot, or down from its head.
+        if (ladders) {
+          for (let k = 0; k < 2; k++) {
+            const n = k === 0 ? (d === 0 ? this.ladderTop(cx, cy, cz) : -1) : this.ladderFoot(cx, cy, cz, d);
+            if (n < 0 || closedStamp[n] === gen || n === avoid) continue;
+            const ng = Math.fround(cg + LADDER.cost + Math.abs(cellY(n) - cy));
+            if (openStamp[n] !== gen || ng < g[n]) {
+              g[n] = ng;
+              parent[n] = cur;
+              openStamp[n] = gen;
+              heap.push(ng + hfun(cellX(n), cellZ(n)), n);
+            }
+          }
+        }
+        if (!climb) continue;
         // Asked for a way out at any price: down a face or up a wall, dearly, so that it is the last thing tried.
         for (let k = 0; k < 2; k++) {
           const ny = this.climbLand(cx, cy, cz, nx, nz, k === 1);

@@ -1,16 +1,16 @@
 import {
   MAP, MAXY, SEA, DIR4X, DIR4Z, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, FIRST_DAY_BONUS, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
-  UNITS, GUARD, ARCHER, MAX_WORKERS, SOULS, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD, WEAPONS, WEAPON_OF, LAMP_ITEMS, RES_ONE, BEACON_MEND,
-  IRON_AHEAD, DIG_DEPTH, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, PILE_CAPS, GRAVEL, LOOSE_CAP, SPARK, MEND, KINDLE, MINE, isStore, sizeOf, resText, recipeFor,
+  UNITS, FIGHT, FURNACE, ORDERS_MOST, MAX_WORKERS, SOULS, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD, WEAPONS, WEAPON_OF, LAMP_ITEMS, RES_ONE, BEACON_MEND,
+  DIG_DEPTH, LADDER, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, PILE_CAPS, GRAVEL, looseCap, LOAD, SPARK, MEND, KINDLE, MINE, isStore, sizeOf, resText, recipeFor,
   DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, LIMITED, LIMIT_MAX, START_LIMITS, extent, idx, colOf, cellX, cellY, cellZ, costText,
-  loadPace, carryCap, STORE_ORDER, SAWHORSE, DIG_SPREAD, CREW_NAMES, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, GATHERED, GATHER_NODE, GATHER_ALL, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, type AreaKind, type Cost, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind, BEACON,
+  loadPace, carryCap, STORE_ORDER, SAWHORSE, DIG_SPREAD, CREW_NAMES, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, GATHERED, GATHER_NODE, GATHER_ALL, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, isFighter, isBench, FIGHTERS, type AreaKind, type Cost, type Fighter, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind, BEACON,
 } from './config';
 import { RNG, clamp, smoothstep, hash2 } from './rng';
 import { Terrain } from './terrain';
 import { World, type Block, type Cairn, type ResNode, type PlanCell } from './world';
 import { Nav } from './nav';
 import { Physics, DK_BOULDER, DK_CHUNK, DK_LOG, DK_BLOCK, DK_ROCK, type Debris, type RagState } from './physics';
-import { makeUnit, fights, SEG_WALK, type Unit } from './units';
+import { makeUnit, fights, SEG_WALK, SEG_LADDER, type Unit } from './units';
 import { tickCrew, releaseTask } from './crew';
 import { tickRaider } from './raiders';
 
@@ -19,6 +19,8 @@ export const PK_BOLT = 1;
 export const PK_TAR = 2;
 /** A spark from a spark ward: it has no weight and follows its mark. */
 export const PK_SPARK = 3;
+/** An arbalist's quarrel: short, heavy and flat in its flight. */
+export const PK_QUARREL = 4;
 
 export interface Proj {
   kind: number;
@@ -129,7 +131,7 @@ export class Game {
   readonly limits: Partial<Record<ResKind, number>> = { ...START_LIMITS };
   readonly projs: Proj[] = [];
   readonly turrets = new Map<number, Turret>();
-  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, glass: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0, revived: 0 };
+  readonly stats = { kills: 0, lost: 0, built: 0, collapsed: 0, nights: 0, dug: 0, crafted: 0, cairns: 0, spilled: 0, smelted: 0, set: 0, bumps: 0, shoves: 0, felled: 0, falls: 0, salvaged: 0, revived: 0 };
 
   time = 0;
   day = 1;
@@ -602,11 +604,13 @@ export class Game {
     for (const id of w.workshops) {
       const b = w.blocks[id]!;
       if (!b.built || b.demolish) continue;
-      const list = RECIPES[b.type]!;
-      for (let i = 0; i < list.length; i++) {
-        const out = list[i].out;
-        if (i > 0 || b.type === BT.Bench ? this.wanted(out) > 0 : !this.enough(out)) want.add(out);
+      // What a bench has been asked for wants somewhere to go; so does a staple there is not enough of.
+      if (isBench(b.type)) {
+        if (b.orders) for (const out of b.orders) want.add(out);
+        continue;
       }
+      const out = RECIPES[b.type]![0].out;
+      if (!this.enough(out)) want.add(out);
     }
     const now = ALL_RES.filter((k) => want.has(k));
     if (now.length === this.wantedKinds.length && now.every((k, i) => k === this.wantedKinds[i])) return;
@@ -789,6 +793,12 @@ export class Game {
       const b = w.blocks[id]!;
       if (b.store === kind && b.stock > 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
     }
+    if (kind === 'iron') {
+      for (const id of w.furnaces) {
+        const b = w.blocks[id]!;
+        if (b.store === kind && b.stock > 0) cands.push({ s: b, d: Math.abs(b.x - px) + Math.abs(b.z - pz) });
+      }
+    }
     cands.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
     let left = n;
     for (const c of cands) {
@@ -894,7 +904,7 @@ export class Game {
     b.store = null;
     this.res[kind] -= n;
     this.dropLoose(b.x, b.y, b.z, kind, n);
-    if (how === 'debris') this.note(`A ${b.type === BT.Rack ? 'weapon rack' : 'stockpile'} was smashed: its ${resText(kind, n)} lie scattered on the ground.`, 'bad');
+    if (how === 'debris') this.note(`A ${b.type === BT.Rack ? 'weapon rack' : b.type === BT.Furnace ? 'furnace' : 'stockpile'} was smashed: its ${resText(kind, n)} lie scattered on the ground.`, 'bad');
   }
 
   /** A blueprint or a workshop has gone that had materials lying at it: they lie on the ground there now. */
@@ -947,6 +957,13 @@ export class Game {
       if (b.stock <= 0 || !b.store || !kinds.includes(b.store)) continue;
       for (const c of this.nav.besideBlock(b)) out.push(c);
     }
+    // Iron is taken from the plate of the furnace that smelted it, too.
+    if (w.furnaces.size && kinds.includes('iron')) {
+      for (const id of w.furnaces) {
+        const b = w.blocks[id]!;
+        if (b.stock > 0 && b.store === 'iron') for (const c of this.nav.besideBlock(b)) out.push(c);
+      }
+    }
     return out;
   }
 
@@ -960,7 +977,8 @@ export class Game {
       for (let dx = -1; dx <= 1; dx++) {
         for (let dy = -1; dy <= 1; dy++) {
           const b = w.blockAt(ux + dx, uy + dy, uz + dz);
-          if (!b || !b.built || !isStore(b.type)) continue;
+          // (A furnace's plate is somewhere to take iron from, never somewhere to put anything.)
+          if (!b || !b.built || !(isStore(b.type) || (!put && kind === 'iron' && b.type === BT.Furnace))) continue;
           let score = 0;
           if (put) {
             if (!this.pileTakes(b, kind)) continue;
@@ -992,25 +1010,37 @@ export class Game {
     else this.note(`The stockpiles are full of ${RES_NAME[kind]}: the gatherers have stopped. Lay out more - each stack holds ${PILE_CAPS[kind]} ${RES_NAME[kind]}.`, 'warn');
   }
 
-  /** A guard or an archer has no weapon, and no rack has one. Say how one is come by. */
-  noWeapon(role: 'guard' | 'archer'): void {
+  /** One of a fighting trade has no arms, and no rack has them. Say how they are come by. */
+  noWeapon(role: Fighter): void {
     if (this.time - this.lastArmNote < 40) return;
     this.lastArmNote = this.time;
     const weapon = WEAPON_OF[role];
     const made = recipeFor(weapon);
     const one = RES_ONE[weapon] ?? weapon;
-    const shop = made ? BLOCKS[made.shop].name.toLowerCase() : 'workshop';
+    const shop = made ? BLOCKS[made.shop].name.toLowerCase() : 'bench';
     let why = '';
     let racks = 0;
     for (const id of this.world.depots) if (this.world.blocks[id]!.type === BT.Rack) racks++;
-    if (racks === 0) why = ' Build a weapon rack first: weapons hang there until they are fetched.';
+    let ordered = false;
+    let bench = false;
+    if (made) {
+      for (const id of this.world.workshops) {
+        const b = this.world.blocks[id]!;
+        if (b.type !== made.shop || !b.built) continue;
+        bench = true;
+        if (b.orders?.includes(weapon)) ordered = true;
+      }
+    }
+    if (racks === 0) why = ' Build a weapon rack first: arms hang there until they are fetched.';
+    else if (made && !bench) why = ` Build ${/^[aeiou]/.test(shop) ? 'an' : 'a'} ${shop}.`;
+    else if (made && !ordered) why = ' Click the bench and ask for one: nothing is made there unasked.';
     else if (this.roomFor(weapon) <= 0) why = ' No weapon rack has room for it: build another.';
-    else if (made && ![...this.world.workshops].some((id) => this.world.blocks[id]!.type === made.shop)) why = ` Build a ${shop}.`;
     else if (made) {
-      for (const k of ALL_RES) if ((made.r.in[k] ?? 0) > this.res[k]) { why = ` There is not enough ${RES_NAME[k]} on the stockpiles for it.`; break; }
+      for (const k of ALL_RES) if ((made.r.in[k] ?? 0) > this.res[k]) { why = ` There is not enough ${RES_NAME[k]} in the stores for it.`; break; }
       if (!why && this.jobMax.craft === 0) why = ' Give the workshops a hand in the Work panel.';
     }
-    this.note(`${role === 'guard' ? 'A guard' : 'An archer'} is waiting for a ${one}: it is made at a ${shop} from ${made ? costText(made.r.in) : 'what the stores hold'}, and works as a builder until then.${why}`, 'warn');
+    const who = role === 'archer' || role === 'arbalist' ? `An ${role}` : `A ${role}`;
+    this.note(`${who} is waiting for a ${one}: it is made at ${/^[aeiou]/.test(shop) ? 'an' : 'a'} ${shop} from ${made ? costText(made.r.in) : 'what the stores hold'}, and they work as a builder until then.${why}`, 'warn');
   }
 
   /** Material from a digging was tipped out because no store had room for it. */
@@ -1031,15 +1061,18 @@ export class Game {
     const lying = kind ? this.looseTotal(kind) : 0;
     let how = '';
     if (lying > 0) how = ` ${resText(kind!, lying)} lie loose on the ground: only what is on a stockpile is built with. Give it one with room.`;
-    else if (kind === 'wood') how = this.res.logs > 0 ? ' Logs are waiting for the sawhorse: put a crafter on it.' : ' Planks are sawn from logs: send woodcutters out.';
-    else if (kind === 'stone') how = this.res.gravel > 0 ? ' Stone is set from gravel: ten gravel on one stockpile make four blocks. Give the gravel a stockpile of its own.' : ' Stone is set from gravel, ten to four blocks. Quarriers break gravel from boulders; digging grey rock gives it too.';
-    else if (kind === 'iron') how = ' Iron is smelted from ore and brimstone at a furnace.';
+    else if (kind === 'wood') how = this.res.logs > 0 ? ' Logs are waiting for the sawhorse: raise "Workshops" in the Work panel.' : ' Planks are sawn from logs: mark a gather area over a wood.';
+    else if (kind === 'stone') {
+      how = this.res.gravel > 0
+        ? ` Stone is set from gravel: a stockpile full of it - ${GRAVEL.per}, four loads - is set into ${GRAVEL.makes} long stones. Give the gravel a stockpile of its own.`
+        : ` Stone is set from gravel: every cube of grey rock dug, and every load broken from a boulder, is ${LOAD} gravel, and a stockpile full of it (${GRAVEL.per}) is set into ${GRAVEL.makes} long stones.`;
+    } else if (kind === 'iron') how = ` Iron is smelted at a furnace, ${FURNACE.ore} ore and ${FURNACE.brim} brimglass to the bar: it works by itself as long as the crew keeps it fed.`;
     else if (kind === 'rope') how = ' Rope is made from flax at a loom.';
-    else if (kind === 'glass') how = ' Brimglass is cast from iron and brimstone at a lamp bench.';
-    else if (kind === 'brim') how = ' Brimstone shows yellow in the rock, and lies under the vents: dig it out, or mine for it.';
+    else if (kind === 'parts') how = ' Metal parts are filed from iron at a fitter\'s bench: click the bench and ask for them.';
+    else if (kind === 'brim') how = ' Brimglass shows yellow in the rock, and lies under the vents: dig it out, or mine for it.';
     else if (kind && LAMP_ITEMS.includes(kind)) {
       const made = recipeFor(kind);
-      how = ` A ${RES_ONE[kind]} is put together at a lamp bench from ${made ? costText(made.r.in) : 'stone and brimglass'}, and stands on a stockpile until a builder sets it up: put a crafter on the bench.`;
+      how = ` A ${RES_ONE[kind]} is put together at a lamp bench from ${made ? costText(made.r.in) : 'iron and brimglass'}, and stands on a stockpile until a builder sets it up. Nothing is made there unasked: click the bench and ask for one.`;
     }
     this.note(`Not enough ${what} on the stockpiles for the blueprints - the builders are waiting.${how}`, 'warn');
   }
@@ -1102,13 +1135,13 @@ export class Game {
   pitNote(): void {
     if (this.time - this.lastPitNote < 240) return;
     this.lastPitNote = this.time;
-    this.note('The diggers are leaving steps so they can get out of the pit. Build stairs down into it and they will dig the rest.', 'info');
+    this.note('The diggers are leaving steps so they can get out of the pit: there is no place at its edge for a ladder. Build stairs down into it and they will dig the rest.', 'info');
   }
 
   // ---- goods lying loose ----------------------------------------------------------------------
 
   /**
-   * Set goods down on the ground at or near a cell, a heap of LOOSE_CAP to a cell. Nothing is lost:
+   * Set goods down on the ground at or near a cell, a heap of so much to a cell (see looseCap). Nothing is lost:
    * what will not fit in the cells around goes on the first heap all the same. Logs are not heaped:
    * each one is a body of its own, and lies where it is dropped.
    */
@@ -1146,7 +1179,7 @@ export class Game {
             }
           }
           if (py < 0) continue;
-          const k = Math.min(left, LOOSE_CAP - (w.looseAt(px, py, pz, kind)?.n ?? 0));
+          const k = Math.min(left, looseCap(kind) - (w.looseAt(px, py, pz, kind)?.n ?? 0));
           if (k <= 0) continue;
           w.addLoose(px, py, pz, kind, k);
           left -= k;
@@ -1189,23 +1222,14 @@ export class Game {
     return n;
   }
 
-  /** How many more of something made to order are wanted than there are, are on their way, or are being made (by someone other than `but`). */
+  /**
+   * How many more of something the blueprints are waiting for than there are, are on their way, or are
+   * being made (by someone other than `but`). Arms and lamps are never wanted of themselves: a bench
+   * makes them when the keeper asks.
+   */
   wanted(kind: ResKind, but?: Unit): number {
     let want = 0;
-    if (WEAPONS.includes(kind)) {
-      // One for every fighter of the trade that has none - or as many as the player has said to keep, if that is more.
-      let bearing = 0;
-      for (const u of this.units) {
-        if (!u.alive || u.team !== 0 || (u.role !== 'guard' && u.role !== 'archer') || WEAPON_OF[u.role] !== kind) continue;
-        if (u.armed) bearing++;
-        else want++;
-      }
-      want = Math.max(want, (this.limits[kind] ?? 0) - bearing);
-    } else if (kind === 'glass') {
-      // What the blueprints ask for, and what the lamps that are still to be made are made of.
-      const need = this.blueprintNeed();
-      want = need.glass ?? 0;
-    } else if ((SPEND as readonly ResKind[]).includes(kind)) want = this.blueprintNeed()[kind as SpendKind] ?? 0;
+    if ((SPEND as readonly ResKind[]).includes(kind)) want = this.blueprintNeed()[kind as SpendKind] ?? 0;
     want -= this.res[kind] + this.afoot(kind);
     for (const u of this.units) if (u !== but && u.alive && u.team === 0 && u.task && u.task.t === 'craft' && u.task.out === kind) want--;
     return want;
@@ -1268,8 +1292,8 @@ export class Game {
         last = u.task.node;
       }
     }
-    // A weapon in a fighter's hand is still one of the weapons there are.
-    else if (WEAPONS.includes(kind)) for (const u of this.units) if (u.alive && u.team === 0 && u.armed && (u.role === 'guard' || u.role === 'archer') && WEAPON_OF[u.role] === kind) n++;
+    // Arms in a fighter's hand are still some of the arms there are.
+    else if (WEAPONS.includes(kind)) for (const u of this.units) if (u.alive && u.team === 0 && u.armed && isFighter(u.role) && WEAPON_OF[u.role] === kind) n++;
     return n;
   }
 
@@ -1290,36 +1314,32 @@ export class Game {
   }
 
   /**
-   * What a workshop should work on now, for this crafter: the first thing it makes that is wanted, that
-   * the stockpiles (with what already lies at the workshop) have the makings of, and that there is
-   * room to store. Things made to order come before the staple. Null when there is nothing to do.
+   * What a workshop should work on now, for this crafter. A bench: the first thing it has been asked
+   * for that the stores (with what already lies at the bench) have the makings of, and that there is
+   * room to keep. A sawhorse or a loom: its staple, for as long as there is not enough of it, there is
+   * something to make it from and somewhere to keep it. Null when there is nothing to do.
    */
   craftable(b: Block, by?: Unit, say = false): Recipe | null {
     const list = RECIPES[b.type];
     if (!list) return null;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const r = list[i];
-      if (i > 0 || b.type === BT.Bench) {
-        if (this.wanted(r.out, by) <= 0) continue;
-      } else {
-        if (this.enough(r.out)) continue;
-        if (b.type === BT.Furnace) {
-          // No sense in burning brimstone for iron nobody is waiting for.
-          const need = this.blueprintNeed();
-          const asked = need.iron ?? 0;
-          if (this.res.iron >= asked + IRON_AHEAD) continue;
-          if (this.res.iron >= asked && this.res.brim - (need.brim ?? 0) < (r.in.brim ?? 0)) continue;
-        }
-      }
+    const bench = isBench(b.type);
+    if (bench && !b.orders?.length) return null;
+    const tried = new Set<ResKind>();
+    const n = bench ? b.orders!.length : 1;
+    for (let i = 0; i < n; i++) {
+      const r = bench ? list.find((q) => q.out === b.orders![i]) : list[0];
+      if (!r || tried.has(r.out)) continue;
+      tried.add(r.out);
+      if (!bench && this.enough(r.out)) continue;
       // A sawhorse saws logs from where they fell as well as from a stockpile.
-      const fromGround = b.type === BT.Sawhorse && i === 0;
+      const fromGround = b.type === BT.Sawhorse;
       let have = true;
       for (const k of ALL_RES) {
         const need = r.in[k] ?? 0;
         if (need <= 0) continue;
-        let n = this.res[k] + (b.got?.[k] ?? 0) + (by && by.carry === k ? by.carryN : 0);
-        if (n < need && fromGround) n += this.lying(k);
-        if (n < need) have = false;
+        let m = this.res[k] + (b.got?.[k] ?? 0) + (by && by.carry === k ? by.carryN : 0);
+        if (m < need && fromGround) m += this.lying(k);
+        if (m < need) have = false;
       }
       if (!have) continue;
       if (this.roomFor(r.out) < r.n) {
@@ -1340,6 +1360,153 @@ export class Game {
       return r;
     }
     return null;
+  }
+
+  /**
+   * Ask a bench for one more of something it makes (+1), or take back the last asking for it (-1).
+   * Returns whether anything changed.
+   */
+  order(b: Block, out: ResKind, delta: number): boolean {
+    if (!b.built || !isBench(b.type) || !RECIPES[b.type]!.some((r) => r.out === out)) return false;
+    if (delta > 0) {
+      if ((b.orders?.length ?? 0) >= ORDERS_MOST) return false;
+      (b.orders ??= []).push(out);
+    } else {
+      const at = b.orders ? b.orders.lastIndexOf(out) : -1;
+      if (at < 0) return false;
+      b.orders!.splice(at, 1);
+      if (b.orders!.length === 0) b.orders = null;
+      // Makings that were brought for it, and that nothing still asked for is made of, are put out to be carried back.
+      if (b.got) {
+        const used = new Set<ResKind>();
+        for (const o of b.orders ?? []) {
+          const r = RECIPES[b.type]!.find((q) => q.out === o);
+          if (r) for (const k of ALL_RES) if (r.in[k]) used.add(k);
+        }
+        let any = false;
+        for (const k of ALL_RES) {
+          const n = b.got[k] ?? 0;
+          if (n <= 0 || used.has(k)) continue;
+          this.dropLoose(b.x, b.y, b.z, k, n);
+          delete b.got[k];
+          any = true;
+        }
+        if (any) {
+          if (Object.keys(b.got).length === 0) b.got = null;
+          this.world.costVersion++;
+          this.world.ev({ t: 'brought', block: b, kind: out, n: 0 });
+        }
+      }
+    }
+    this.sortedAt = -1;
+    this.workT = WORK.every;
+    this.world.ev({ t: 'orders', block: b });
+    return true;
+  }
+
+  /** A bench has made one of what it was asked for: that asking is done with. */
+  orderDone(b: Block, out: ResKind): void {
+    const at = b.orders ? b.orders.indexOf(out) : -1;
+    if (at < 0) return;
+    b.orders!.splice(at, 1);
+    if (b.orders!.length === 0) b.orders = null;
+    this.sortedAt = -1;
+    this.world.ev({ t: 'orders', block: b });
+  }
+
+  // ---- the furnace ------------------------------------------------------------------------------
+  // A furnace works by itself. What it smelts lies in its hopper (`got`: ore and brimglass, FURNACE.holds
+  // of each at most) and the bars it has made on the plate in front of it (`stock`, FURNACE.plate at
+  // most), where they count as stored: whoever needs iron takes it from there. The crew's part is to
+  // keep the hopper fed from the stockpiles, a load at a time.
+
+  private tickFurnaces(dt: number): void {
+    const w = this.world;
+    for (const id of w.furnaces) {
+      const b = w.blocks[id]!;
+      const ore = b.got?.ore ?? 0, brim = b.got?.brim ?? 0;
+      if (b.demolish || ore < FURNACE.ore || brim < FURNACE.brim || b.stock >= FURNACE.plate) {
+        // Cold, or waiting: for ore, for brimglass, or for somebody to take iron off a full plate.
+        if (b.on) {
+          b.on = false;
+          w.ev({ t: 'pile', block: b });
+        }
+        continue;
+      }
+      if (!b.on) {
+        b.on = true;
+        w.ev({ t: 'pile', block: b });
+      }
+      const before = b.work;
+      b.work += dt / FURNACE.time;
+      b.lit = this.time;
+      // A beat for the sound and the sparks, every couple of seconds.
+      if (Math.floor(b.work * 12) !== Math.floor(before * 12)) w.ev({ t: 'work', x: b.x + 1, y: b.y + 0.9, z: b.z + 1, n: b.type });
+      if (b.work < 1) continue;
+      b.work = 0;
+      const got = b.got!;
+      if (ore > FURNACE.ore) got.ore = ore - FURNACE.ore;
+      else delete got.ore;
+      if (brim > FURNACE.brim) got.brim = brim - FURNACE.brim;
+      else delete got.brim;
+      if (Object.keys(got).length === 0) b.got = null;
+      b.store = 'iron';
+      b.stock++;
+      this.res.iron++;
+      this.stats.crafted++;
+      this.stats.smelted++;
+      w.costVersion++;
+      w.storeVersion++;
+      w.ev({ t: 'crafted', x: b.x + 1, y: b.y + 1.4, z: b.z + 1, n: 1, kind: 'iron', a: b.type });
+      w.ev({ t: 'pile', block: b });
+    }
+  }
+
+  /** Is a stockpile set aside for iron, with room? Then - and only then - iron is carried there from the furnaces' plates. */
+  ironAside(): boolean {
+    for (const id of this.world.depots) {
+      const b = this.world.blocks[id]!;
+      if (b.want === 'iron' && this.pileTakes(b, 'iron')) return true;
+    }
+    return false;
+  }
+
+  /** How much of a kind is on its way to a furnace in the hands of those who feed it. */
+  private stoking(b: Block, kind: ResKind, but?: Unit): number {
+    let n = 0;
+    for (const u of this.units) {
+      if (u === but || !u.alive || u.team !== 0 || !u.task || u.task.t !== 'stoke' || u.task.block !== b.id || u.task.kind !== kind) continue;
+      n += u.task.phase === 0 ? LOAD : u.carryN;
+    }
+    return n;
+  }
+
+  /**
+   * What a furnace should be brought next, if anything: a load of ore while it has room for one and
+   * the stockpiles have ore, or a load of brimglass - but no more of that than it has ore to burn it
+   * with, so that a furnace with nothing to smelt does not sit on the brimglass the lamps are made of.
+   */
+  stokeWant(b: Block, by?: Unit): ResKind | null {
+    if (!b.built || b.demolish || b.type !== BT.Furnace) return null;
+    const ore = (b.got?.ore ?? 0) + this.stoking(b, 'ore', by);
+    const brim = (b.got?.brim ?? 0) + this.stoking(b, 'brim', by);
+    const oreRoom = ore + LOAD <= FURNACE.holds && this.res.ore > 0;
+    const brimRoom = brim + LOAD <= FURNACE.holds && brim < ore && this.res.brim > 0;
+    // Whichever it has less of comes first: it smelts with both or not at all.
+    if (oreRoom && brimRoom) return brim < ore ? 'brim' : 'ore';
+    return oreRoom ? 'ore' : brimRoom ? 'brim' : null;
+  }
+
+  /** How many furnaces are waiting to be fed, right now. */
+  private stokeWork(): number {
+    let n = 0;
+    const at = new Map<number, Unit>();
+    for (const u of this.units) if (u.alive && u.team === 0 && u.task && u.task.t === 'stoke') at.set(u.task.block, u);
+    for (const id of this.world.furnaces) {
+      const b = this.world.blocks[id]!;
+      if (at.has(id) || this.stokeWant(b)) n++;
+    }
+    return n;
   }
 
   /** Is there something for a crafter to do at a workshop of this kind right now? (For hints and for tests.) */
@@ -1403,8 +1570,8 @@ export class Game {
     return n;
   }
 
-  /** How many of a fighting trade are still without their weapon. */
-  unarmed(role: 'guard' | 'archer'): number {
+  /** How many of a fighting trade are still without their arms. */
+  unarmed(role: Fighter): number {
     let n = 0;
     for (const u of this.units) if (u.alive && u.team === 0 && u.role === role && !u.armed) n++;
     return n;
@@ -1419,8 +1586,8 @@ export class Game {
   setRole(u: Unit, role: Role): void {
     if (u.role === role) return;
     releaseTask(this, u);
-    if (u.armed && (u.role === 'guard' || u.role === 'archer')) {
-      // The weapon in hand is carried back to a weapon rack - or laid down, if their hands are full.
+    if (u.armed && isFighter(u.role)) {
+      // The arms in hand are carried back to a weapon rack - or laid down, if their hands are full.
       const weapon = WEAPON_OF[u.role];
       if (u.carryN > 0 || u.kit) this.dropLoose(cellX(u.cell), cellY(u.cell), cellZ(u.cell), weapon, 1);
       else {
@@ -1433,7 +1600,7 @@ export class Game {
     u.armed = false;
     const was = u.maxHp;
     u.role = role;
-    u.maxHp = role === 'guard' ? GUARD.hp : role === 'archer' ? ARCHER.hp : UNITS.worker.hp;
+    u.maxHp = isFighter(role) ? FIGHT[role].hp : UNITS.worker.hp;
     u.hp = Math.max(1, Math.round((u.hp / was) * u.maxHp));
     u.station = -1;
     u.posted = false;
@@ -1446,17 +1613,17 @@ export class Game {
   }
 
   /**
-   * Put one more of the crew under arms (+1), or one fewer (-1). Only the two fighting trades are set
+   * Put one more of the crew under arms (+1), or one fewer (-1). Only the four fighting trades are set
    * by hand: all other work is divided by the game. A new fighter is taken from those with nothing to
    * do first, and then from whoever has least in hand.
    */
   adjustRole(role: Role, delta: number): boolean {
-    if (role !== 'guard' && role !== 'archer') return false;
+    if (!isFighter(role)) return false;
     if (delta > 0) {
       let pick: Unit | null = null;
       let score = 1e9;
       for (const u of this.units) {
-        if (!u.alive || u.team !== 0 || u.role === 'guard' || u.role === 'archer') continue;
+        if (!u.alive || u.team !== 0 || isFighter(u.role)) continue;
         const v = (u.job === JOB_IDLE ? 0 : 4) + (u.task ? 2 : 0) + (u.carryN > 0 || u.kit ? 1 : 0);
         if (v < score) {
           score = v;
@@ -1508,8 +1675,9 @@ export class Game {
       const cx = Math.round(bc.x + BEACON.half + Math.cos(a) * r - 0.5), cz = Math.round(bc.z + BEACON.half + Math.sin(a) * r - 0.5);
       if (cx < 3 || cz < 3 || cx >= MAP - 3 || cz >= MAP - 3) continue;
       const y = this.terrain.h[colOf(cx, cz)];
-      // The middle must be open ground that can be stood on (the circle is round something, if only a patch of turf).
-      if (!this.nav.standable(cx, y, cz) || taken.has(colOf(cx, cz))) continue;
+      // The middle must be open ground that can be stood on (the circle is round something, if only a patch of turf)
+      // - and about level with the beacon's foot: nobody goes and sits at the bottom of a digging.
+      if (y < bc.y - 1 || y > bc.y + 2 || !this.nav.standable(cx, y, cz) || taken.has(colOf(cx, cz))) continue;
       const ring: number[] = [];
       for (let d = 0; d < 4; d++) {
         const x = cx + DIR4X[d], z = cz + DIR4Z[d];
@@ -1729,6 +1897,8 @@ export class Game {
       const b = w.blocks[id]!;
       if (this.misplaced(b) && b.store && has(b.store)) n++;
     }
+    // Iron on a furnace's plate is to be carried only where a stockpile is kept for it.
+    if (w.furnaces.size && this.ironAside()) for (const id of w.furnaces) if (w.blocks[id]!.stock > 0) n++;
     if (this.phys.kept > 0) for (const d of this.phys.debris) if (d.keep && d.res && !d.wet && has(d.res)) n++;
     // Whoever has a load of the hold's in hand still has to set it down.
     for (const u of this.units) if (u.alive && u.team === 0 && u.job === JOB_BUILD && (u.carryN > 0 || u.kit)) n++;
@@ -1747,6 +1917,8 @@ export class Game {
       const b = this.world.blocks[id]!;
       if (!b.demolish && this.craftable(b, at.get(id))) n++;
     }
+    // ...and a furnace that wants feeding is work for one more.
+    if (this.world.furnaces.size) n += this.stokeWork();
     return n;
   }
 
@@ -1763,13 +1935,17 @@ export class Game {
 
   /** Put a hand to a job. What it was about is let go; what it carries is taken to a store first. */
   setJob(u: Unit, job: number): void {
-    if (u.job === job || u.role === 'guard' || u.role === 'archer') return;
+    if (u.job === job || isFighter(u.role)) return;
+    // Whoever the keeper has sent somewhere goes there first, whatever work they are given meanwhile.
+    const sent = u.task && u.task.t === 'goto' && u.task.order ? u.task : null;
+    const way = sent ? u.path : null;
     releaseTask(this, u);
     u.job = job;
     u.jobT = this.time;
     u.seat = -1;
     u.sat = false;
-    u.path = null;
+    u.path = way;
+    if (sent) u.task = sent;
     u.think = Math.min(u.think, 0.1);
     u.lastNode = 0;
     const role = this.tradeOf(job);
@@ -1815,7 +1991,7 @@ export class Game {
     ];
     for (const a of this.areas.values()) jobs.push({ id: a.id, cap: Math.min(a.max, a.left), n: 0, x: (a.x0 + a.x1 + 1) / 2, z: (a.z0 + a.z1 + 1) / 2 });
     const pool: Unit[] = [];
-    for (const u of this.units) if (u.alive && u.team === 0 && u.role !== 'guard' && u.role !== 'archer') pool.push(u);
+    for (const u of this.units) if (u.alive && u.team === 0 && !isFighter(u.role)) pool.push(u);
     // Round and round: one hand to each job that can use another.
     let hands = pool.length;
     for (let any = true; any && hands > 0;) {
@@ -1887,8 +2063,11 @@ export class Game {
     }
   }
 
-  hurt(u: Unit, dmg: number, kx = 0, ky = 0, kz = 0, tumble = false): void {
+  hurt(u: Unit, dmg: number, kx = 0, ky = 0, kz = 0, tumble = false, bare = false): void {
     if (!u.alive || u.inside) return;
+    // Shield and plate turn a share of every blow that lands on one who bears them - not of a fall (`bare`),
+    // nor of what throws them off their feet.
+    if (u.team === 0 && u.armed && !tumble && !bare && isFighter(u.role) && FIGHT[u.role].ward > 0) dmg *= 1 - FIGHT[u.role].ward;
     u.hp -= dmg;
     u.hurt = 0.3;
     this.world.ev({ t: 'hurt', id: u.id, x: u.x, y: u.y + UNITS[u.kind].height * 0.6, z: u.z, n: dmg, a: u.team });
@@ -1935,7 +2114,7 @@ export class Game {
     if (fell < 2 || u.kind === 'maw' || !u.alive) return;
     this.stats.falls++;
     this.world.ev({ t: 'fall', id: u.id, x: u.x, y: u.y, z: u.z, n: fell, a: u.team });
-    this.hurt(u, (fell - FALL.free) * FALL.dmg);
+    this.hurt(u, (fell - FALL.free) * FALL.dmg, 0, 0, 0, false, true);
   }
 
   /**
@@ -1947,11 +2126,12 @@ export class Game {
     for (let i = 0; i < units.length; i++) {
       const u = units[i];
       if (!u.alive || u.team !== 0 || u.rag || u.spare > 0 || u.spawnT > 0 || u.stun > 0) continue;
+      if (u.seg && u.seg.kind === SEG_LADDER) continue; // on a ladder they pass each other with care
       const uvx = u.seg ? u.vx : 0, uvz = u.seg ? u.vz : 0;
       let hit: Unit | null = null;
       this.forNear(0, u.x, u.z, BUMP.dist, (o, d2) => {
         if (hit || o.id <= u.id || o.rag || o.spare > 0 || o.spawnT > 0 || o.stun > 0) return;
-        if (Math.abs(o.y - u.y) > 0.7) return;
+        if (Math.abs(o.y - u.y) > 0.7 || (o.seg && o.seg.kind === SEG_LADDER)) return;
         const ovx = o.seg ? o.vx : 0, ovz = o.seg ? o.vz : 0;
         const d = Math.sqrt(d2);
         // How fast the two are closing along the line between them.
@@ -2192,7 +2372,7 @@ export class Game {
       const cx = Math.floor(u.x), cz = Math.floor(u.z), cy = cellY(u.cell);
       if (u.carry && u.carryN > 0) this.dropLoose(cx, cy, cz, u.carry, u.carryN);
       if (u.kit) this.spill(this.costFor(u.kit), cx, cy, cz); // a lamp that was being moved lies there whole
-      if (u.armed && (u.role === 'guard' || u.role === 'archer')) this.dropLoose(cx, cy, cz, WEAPON_OF[u.role], 1);
+      if (u.armed && isFighter(u.role)) this.dropLoose(cx, cy, cz, WEAPON_OF[u.role], 1);
       u.armed = false;
       u.issued = false;
       u.carry = null;
@@ -2584,7 +2764,7 @@ export class Game {
   }
 
   /**
-   * Wards: a brimstone lamp whose light the sea-things cannot stand. Every raider it falls on is
+   * Wards: a brimglass lamp whose light the sea-things cannot stand. Every raider it falls on is
    * seared a little, a few times a second, and all but the largest are slowed. Anything that
    * blocks sight shades them from it.
    */
@@ -2783,15 +2963,37 @@ export class Game {
     return '';
   }
 
-  /** Call out every soul that is ready (a click on the beacon): each walks out of the light empty-handed, with no work yet. How many came. */
-  callSouls(): number {
+  /** How many souls wait by the lamp: the new ones it has made, and the fallen it has made again. */
+  soulsReady(): { fresh: number; fallen: number } {
+    let fresh = 0, fallen = 0;
+    for (const s of this.soulNames) if (s) fallen++; else fresh++;
+    return { fresh, fallen };
+  }
+
+  /** How far the lamp has got with the new soul it will finish at dawn, 0 to 1 (and 0 while the rock has room for no more). */
+  nextSoul(): number {
+    if (this.crew + this.souls + this.making.length >= MAX_WORKERS) return 0;
+    return Math.max(0, Math.min(1, this.clock / (this.dayLen + NIGHT_LEN)));
+  }
+
+  /**
+   * Call souls out of the lamp (from the panel a click on the beacon opens): the new ones, the fallen
+   * made again, or - with no `which` - every one that is ready. Each walks out of the light
+   * empty-handed, with no work yet. How many came.
+   */
+  callSouls(which?: 'new' | 'fallen'): number {
     if (this.state !== 'playing') return 0;
     let n = 0;
-    while (this.souls > 0 && this.crew < MAX_WORKERS) {
+    for (let i = 0; i < this.soulNames.length && this.souls > 0 && this.crew < MAX_WORKERS; ) {
+      const whose = this.soulNames[i];
+      if (which && (which === 'fallen') !== !!whose) {
+        i++;
+        continue;
+      }
       const u = this.spawnWorker();
       if (!u) break;
       // One of the fallen comes back as who they were. (The name just given goes back for the next new soul.)
-      const whose = this.soulNames.shift();
+      this.soulNames.splice(i, 1);
       if (whose) {
         u.name = whose;
         this.named--;
@@ -2996,7 +3198,7 @@ export class Game {
     this.regrowLater(n);
   }
 
-  /** A boulder (or an outcrop of ore or brimstone) loses its footing: it drops into the hole as a body of its own. */
+  /** A boulder (or an outcrop of ore or brimglass) loses its footing: it drops into the hole as a body of its own. */
   private rockFall(n: ResNode, dx: number, dz: number): void {
     const w = this.world;
     const res = NODE_RES[n.kind];
@@ -3041,7 +3243,8 @@ export class Game {
     let left = d.worth;
     const turn = this.rand() * Math.PI * 2;
     for (let i = 0; i < pieces; i++) {
-      const share = i === pieces - 1 ? left : Math.max(1, Math.round((d.worth / pieces) * (0.8 + this.rand() * 0.4)));
+      // (Whole loads: a piece is carried off a load at a time.)
+      const share = i === pieces - 1 ? left : Math.min(left - (pieces - 1 - i) * LOAD, Math.max(LOAD, Math.round(((d.worth / pieces) * (0.8 + this.rand() * 0.4)) / LOAD) * LOAD));
       left -= share;
       const a = turn + (i / pieces) * Math.PI * 2;
       const p = this.phys.spawnRock(x + Math.cos(a) * r * 0.55, y + 0.05, z + Math.sin(a) * r * 0.55, Math.cos(a) * 1.5, 1.6 + this.rand() * 0.8, Math.sin(a) * 1.5, r, res, share, d.tint, this.rand());
@@ -3246,7 +3449,7 @@ export class Game {
     // Two things a new keeper tends to miss.
     const archers = this.countRole('archer');
     if (this.armedCount() === 0) {
-      this.note('Nobody is armed. In the Work panel, make some hands guards or archers before dark: each takes a blade or a bow from a weapon rack.', 'warn');
+      this.note('Nobody is armed. In the Work panel, put some hands under arms before dark - halberdiers, knights, arbalists or archers: each takes theirs from a weapon rack, and a bench makes them when you ask it to.', 'warn');
     } else if (!this.tipWalls && archers > 0 && this.world.structs.size >= 12) {
       const bats = new Set(this.battlements());
       let up = false;
@@ -3267,8 +3470,8 @@ export class Game {
     // On the morning of the second day: the one thing that loses the first raid. (The first night is quiet.)
     if (!this.tipArm && this.day === 2 && this.clock >= 20) {
       this.tipArm = true;
-      if (!this.peaceful && this.countRole('archer') + this.countRole('guard') === 0) {
-        this.note('Tonight the first of them come ashore. In the Work panel, make two or three hands guards or archers: a guard takes a blade and an archer a bow from a weapon rack. Unarmed crew can only shelter in the tower.', 'info');
+      if (!this.peaceful && FIGHTERS.every((r) => this.countRole(r) === 0)) {
+        this.note('Tonight the first of them come ashore. In the Work panel, put two or three hands under arms - halberdiers, knights, arbalists or archers. Each takes their arms from a weapon rack: ask a bench to make them. Unarmed crew can only shelter in the tower.', 'info');
       }
     }
     if (!this.warned && this.clock >= d - DUSK_WARN) {
@@ -3431,6 +3634,7 @@ export class Game {
     }
 
     this.bumps();
+    if (w.furnaces.size) this.tickFurnaces(dt);
     this.tickTurrets(dt);
     this.tickWards(dt);
     this.tickLamps(dt);
@@ -3470,6 +3674,12 @@ export class Game {
     this.note(s, 'info');
   }
 
+  /** Does any bench stand (a place where things are made to order)? */
+  private benchStands(): boolean {
+    for (const id of this.world.workshops) if (isBench(this.world.blocks[id]!.type)) return true;
+    return false;
+  }
+
   /** Things a new keeper has to be told once: what is piling up unused, and what would use it. */
   private hints(): void {
     if (this.state !== 'playing' || this.time - this.hintT < 9) return;
@@ -3486,23 +3696,25 @@ export class Game {
     // The beginning of a hold, in the order it has to go: a sawhorse, trees to fell, then stockpiles.
     const opening = this.openingHint();
     if (opening === 'sawhorse' && this.time > 25) {
-      this.hint('first', 'A hold begins with a sawhorse. Lay one out near the lighthouse (key 7): it is knocked together from a single felled log, brought from where its tree fell.');
+      this.hint('first', 'A hold begins with a sawhorse: it is in your hand already. Click near the lighthouse to lay it out (key 6 takes it up again): it is knocked together from a single felled log, brought from where its tree fell.');
     } else if (opening === 'trees' && this.time > 25) {
-      this.hint('area', 'The sawhorse wants a log, and nobody fells a tree until an area is marked for it. Press J (or "Mark a gather area" in the Work panel) and drag over a wood.');
+      this.hint('area', 'The sawhorse wants a log, and nobody fells a tree until an area is marked for it. Press J (or key 9, or "Mark a gather area" in the Work panel) and drag over a wood.');
     } else if (opening === 'stockpile' && this.time > 25) {
       this.hint('piles', 'There is nowhere to keep anything yet. Lay out a few stockpiles near the lighthouse (key 6): each costs two planks, which is what the sawhorse saws from one log, and takes one kind of thing.');
     } else if (opening !== '') {
       // Under way: the crew is felling or sawing for it. Nothing more to say until the first stockpile stands.
     } else if (gathers === 0 && this.time > 45) {
-      this.hint('area', 'Nobody gathers until an area is marked for it. Press J (or "Mark a gather area" in the Work panel) and drag over ground with trees and boulders on it.');
+      this.hint('area', 'Nobody gathers until an area is marked for it. Press J (or key 9, or "Mark a gather area" in the Work panel) and drag over ground with trees and boulders on it.');
     } else if (r.logs >= 1 && !has(BT.Sawhorse) && this.time > 40) {
       this.hint('sawhorse', 'Logs are no use until they are sawn into planks. Build a sawhorse: it costs a single log.');
     } else if (r.logs >= 8 && r.wood < 12 && this.jobMax.craft === 0 && has(BT.Sawhorse)) {
       this.hint('crafter', 'Logs are piling up unsawn: nobody is allowed at the workshops. Raise "Workshops" in the Work panel.');
-    } else if (r.flax >= 3 && !has(BT.Loom)) this.hint('loom', 'Flax is lying unused. A loom works it into rope, for bows and war machines.');
-    else if (r.ore >= 3 && !has(BT.Furnace)) this.hint('furnace', 'Ore is no use raw. A furnace smelts it into iron, burning one brimstone for every three ore.');
-    else if (r.ore >= 3 && r.brim < 1 && has(BT.Furnace)) {
-      this.hint('brim', 'The furnace is cold: it needs brimstone. It shows yellow in the bare rock of the mountains, and lies under the vents: mark a gather area over the vents, dig it out, or sink a mine for it.');
+    } else if (r.flax >= LOAD && !has(BT.Loom)) this.hint('loom', 'Flax is lying unused. A loom works it into rope, for bows, crossbows and war machines.');
+    else if (r.ore >= LOAD && !has(BT.Furnace)) this.hint('furnace', `Ore is no use raw. A furnace smelts it into iron by itself: ${FURNACE.ore} ore and ${FURNACE.brim} brimglass to the bar. The crew keeps it fed from the stockpiles.`);
+    else if (r.ore >= FURNACE.ore && r.brim < FURNACE.brim && has(BT.Furnace)) {
+      this.hint('brim', 'The furnace is cold: it needs brimglass. It shows yellow in the bare rock of the mountains, and lies under the vents: mark a gather area over the vents, dig it out, or sink a mine for it.');
+    } else if (r.iron >= 2 && has(BT.Furnace) && !this.benchStands() && this.time > 120) {
+      this.hint('bench', 'Iron is waiting on the furnace\'s plate. Arms, lamps and metal parts are made at benches - the armourer\'s, the bowyer\'s, the fitter\'s, the lamp bench - and only when you ask: click a bench and add work with +.');
     } else if (this.day >= 2 && r.rope < 2 && r.flax === 0 && fresh('flax')) {
       this.hint('forager', 'Rope is running low. Mark a gather area over the blue-flowered flax, and build a loom to work it.');
     } else if (this.day >= 2 && r.iron < 4 && r.ore === 0) {
@@ -3527,7 +3739,7 @@ export class Game {
       } else if (this.day >= 2 && !spans && this.clock > 20 && !this.night) {
         this.hint('skerries', 'The islands across the water each hold a cold cairn light, and more rock and wood than this one. Find where a channel is narrowest and bridge it: a deck reaches as far as the posts and ropes at its ends can carry it.');
       } else if (spans && w.cairns.some((c) => !c.lit) && this.day >= 3 && !w.lamps.size) {
-        this.hint('cairn', 'The old cairn lights on the other islands can be woken, and each one lit brings one more soul to the lamp every morning. Build a lamp bench to cast brimglass, then set a kindling ward within 3 cells of a cairn.');
+        this.hint('cairn', 'The old cairn lights on the other islands can be woken, and each one lit brings one more soul to the lamp every morning. Build a lamp bench, ask it for a kindling ward, then set that within 3 cells of a cairn.');
       }
     }
     if (this.hinted.size !== before) this.hintT = this.time;
@@ -3569,7 +3781,7 @@ export class Game {
           n.kind,
           n.kind === 'ore'
             ? 'That outcrop is worked out, but it only marked the place: the lode lies in the rock below. Mark the ground there to dig, or mine into it.'
-            : 'The vent is worked out, but the brimstone itself lies a few cells down in the rock. Mark the ground there to dig, or mine into it.',
+            : 'The vent is worked out, but the brimglass itself lies a few cells down in the rock. Mark the ground there to dig, or mine into it.',
         );
       }
     }
@@ -3685,28 +3897,158 @@ export class Game {
   }
 
   /**
-   * Mark columns to be dug `depth` levels further down, on top of what is already marked there
-   * (down to the bedrock inland, only to the tide line near the sea, and at most DIG_DEPTH at a time).
-   * Returns how many columns took a mark.
+   * Mark a dig: a floor `depth` levels below the highest ground among the columns marked, and every
+   * column dug down to it - those that already lie at it or lower are left as they are, so that the
+   * floor comes out even however the ground lay (down to the bedrock inland, only to the tide line
+   * near the sea, and at most DIG_DEPTH at a time). A dig nobody could walk out of gets ladders
+   * planned at its edge. Returns how many columns took a mark.
    */
   markDig(cols: { x: number; z: number }[], depth = 1, max?: number): number {
     const w = this.world;
+    const h = w.terrain.h;
     let n = 0;
     let area: WorkArea | null = null;
     const bc = w.beacon;
-    const add = clamp(Math.floor(depth) || 1, 1, DIG_DEPTH);
+    const deep = clamp(Math.floor(depth) || 1, 1, DIG_DEPTH);
+    const ok: { x: number; z: number }[] = [];
+    let top = 0;
     for (const c of cols) {
       if (!w.canDig(c.x, c.z)) continue;
       if (c.x >= bc.x - 2 && c.x <= bc.x + BEACON.size + 1 && c.z >= bc.z - 2 && c.z <= bc.z + BEACON.size + 1) continue;
+      ok.push(c);
+      top = Math.max(top, h[colOf(c.x, c.z)]);
+    }
+    const floor = top - deep;
+    for (const c of ok) {
       const col = colOf(c.x, c.z);
-      const want = Math.min(DIG_DEPTH, w.terrain.h[col] - w.terrain.low[col], w.digMark[col] + add);
+      const want = Math.min(DIG_DEPTH, h[col] - w.terrain.low[col], h[col] - floor);
       if (want <= w.digMark[col]) continue;
       area = this.strokeArea(area, 'dig', c.x, c.z, max);
       if (!area) break;
       w.setDig(c.x, c.z, want, area.id);
       n++;
     }
+    if (n && area) this.planLadders(area.id);
     return n;
+  }
+
+  /** Where the floor of a marked column will be. */
+  private digFloor(col: number): number {
+    return this.world.terrain.h[col] - this.world.digMark[col];
+  }
+
+  /**
+   * Plan the ladders of a dig: none if its floor can be walked out of; else one for every LADDER.every
+   * cells of its edge (LADDER.max at most), the first where the way home is shortest and the others as
+   * far from it and from each other as the edge allows. A ladder stands in a column of the dig and
+   * leans against ground that is not to be dug, from whose top there is a way home.
+   */
+  private planLadders(area: number): void {
+    const w = this.world;
+    const nav = this.nav;
+    const h = w.terrain.h;
+    // A ladder that leaned against ground now marked to be dug has lost its wall.
+    for (const c of [...w.ladderSet]) {
+      const d = w.ladder[c] - 1;
+      const x = c % MAP, z = (c / MAP) | 0;
+      if (w.digMark[colOf(x + DIR4X[d], z + DIR4Z[d])]) w.setLadder(x, z, -1);
+    }
+    const home = nav.beaconCells(2, false);
+    if (home.length === 0) return;
+    const bc = w.beacon;
+    const hx = bc.x + BEACON.half, hz = bc.z + BEACON.half;
+    const cols: number[] = [];
+    for (const c of w.digSet) if (w.digArea[c] === area) cols.push(c);
+    if (cols.length === 0) return;
+    // The edge: cells of the dig beside ground that stays, with the height the wall will have there.
+    const edge: { c: number; d: number; n: number; rise: number; dist: number }[] = [];
+    let have = 0;
+    for (const c of cols) {
+      const x = c % MAP, z = (c / MAP) | 0;
+      const f = this.digFloor(c);
+      if (w.ladder[c]) have++;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+        if (nx < 1 || nz < 1 || nx >= MAP - 1 || nz >= MAP - 1) continue;
+        const n = colOf(nx, nz);
+        if (w.digMark[n]) continue;
+        const rise = h[n] - f;
+        if (!nav.standable(nx, h[n], nz) || w.terrain.reach[n] !== 1) continue;
+        if (rise >= 2 && rise <= LADDER.most) edge.push({ c, d, n, rise, dist: Math.abs(nx + 0.5 - hx) + Math.abs(nz + 0.5 - hz) });
+      }
+    }
+    if (edge.length === 0 || this.digWalksOut(cols)) return;
+    const want = Math.min(LADDER.max, 1 + Math.floor(edge.length / LADDER.every)) - have;
+    if (want <= 0) return;
+    edge.sort((a, b) => a.dist - b.dist || a.c - b.c || a.d - b.d);
+    const set: { x: number; z: number }[] = [];
+    for (const c of cols) if (w.ladder[c]) set.push({ x: c % MAP, z: (c / MAP) | 0 });
+    for (let k = 0; k < want; k++) {
+      let best = -1;
+      let bestScore = -1;
+      let tried = 0;
+      for (let i = 0; i < edge.length; i++) {
+        const e = edge[i];
+        if (w.ladder[e.c]) continue;
+        const x = e.c % MAP, z = (e.c / MAP) | 0;
+        // The first ladder: the nearest way home. The others: as far from the ones there are as the edge allows.
+        let score = 1e6 - e.dist;
+        if (set.length) {
+          score = 1e9;
+          for (const s of set) score = Math.min(score, Math.abs(s.x - x) + Math.abs(s.z - z));
+          if (score < 4) continue;
+        }
+        if (score <= bestScore) continue;
+        // (Looked into for the few best only: is there really a way home from its head?)
+        if (tried >= 6) continue;
+        tried++;
+        if (nav.findPath(idx(e.n % MAP, h[e.n], (e.n / MAP) | 0), home, 9000, hx, hz) === null) continue;
+        bestScore = score;
+        best = i;
+      }
+      if (best < 0) break;
+      const e = edge[best];
+      w.setLadder(e.c % MAP, (e.c / MAP) | 0, e.d);
+      set.push({ x: e.c % MAP, z: (e.c / MAP) | 0 });
+    }
+  }
+
+  /**
+   * Will a dig be walked out of when it is done, with no ladder? The ground is followed outward from
+   * its floor as it will lie then - every marked column at its floor, all other ground as it is - over
+   * steps of no more than a jump up or a hop down. It is walked out of if that leads to a ladder
+   * somebody set earlier, or out into open country; not if it ends in a hollow, however the ground lies
+   * now (a part of the dig that already lies at the floor is no way out of it).
+   */
+  private digWalksOut(cols: number[]): boolean {
+    const w = this.world;
+    const nav = this.nav;
+    const h = w.terrain.h;
+    const seen = new Set<number>(cols);
+    const queue = [...cols];
+    const floorOf = (c: number): number => (w.digMark[c] ? this.digFloor(c) : h[c]);
+    // Ground beyond the dig that is reached: this much of it is no hollow any more.
+    let beyond = 0;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const c = queue[qi];
+      const x = c % MAP, z = (c / MAP) | 0;
+      const f = floorOf(c);
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DIR4X[d], nz = z + DIR4Z[d];
+        if (nx < 1 || nz < 1 || nx >= MAP - 1 || nz >= MAP - 1) continue;
+        const n = colOf(nx, nz);
+        if (seen.has(n)) continue;
+        if (Math.abs(floorOf(n) - f) > 1) continue;
+        if (!w.digMark[n]) {
+          if (!nav.standable(nx, h[n], nz)) continue;
+          if (w.ladder[n]) return true;
+          if (++beyond > LADDER.open) return true;
+        }
+        seen.add(n);
+        queue.push(n);
+      }
+    }
+    return false;
   }
 
   /**
@@ -3851,7 +4193,8 @@ export class Game {
         u.station = dest;
         u.posted = true;
       }
-      u.task = { t: 'goto', cell: dest, hold: fighter ? 0 : 12, shelter: false };
+      // (`order`: the keeper's own word. It outlasts the dividing of the work: see setJob.)
+      u.task = { t: 'goto', cell: dest, hold: fighter ? 0 : 12, shelter: false, order: true };
       u.path = null;
     }
   }
@@ -3900,7 +4243,7 @@ export class Game {
     for (const id of ids) {
       const u = this.byId.get(id);
       if (!u || !u.alive || u.team !== 0 || u.rag) continue;
-      if (u.role === 'guard' || u.role === 'archer' || u.carryN > 0 || u.kit) continue;
+      if (isFighter(u.role) || u.carryN > 0 || u.kit) continue;
       releaseTask(this, u);
       if (u.role !== trade[node.kind]) {
         u.role = trade[node.kind];
@@ -3937,8 +4280,7 @@ export class Game {
   /**
    * What all open blueprints still need from the stockpiles (for the stores panel, and for the workshops
    * to know what to make): what they are built from, less what already lies at them or is on its way in
-   * a builder's hands. What is still to be made counts with its makings: a lamp with its stone and
-   * brimglass, brimglass with its iron and brimstone.
+   * a builder's hands. (A lamp counts as the lamp: it is made when the keeper asks a bench for it.)
    */
   blueprintNeed(): Cost {
     const w = this.world;
@@ -3970,24 +4312,12 @@ export class Game {
     for (const r of SPEND) if (out[r]) any = true;
     if (!any) return out;
     // What a builder has taken off a stockpile for a blueprint is as good as there.
-    const making: Partial<Record<ResKind, number>> = {};
     for (const u of this.units) {
       if (!u.alive || u.team !== 0 || !u.task) continue;
       if (u.task.t === 'build' && u.issued && u.carry && u.carryN > 0 && out[u.carry as SpendKind]) {
         out[u.carry as SpendKind] = Math.max(0, out[u.carry as SpendKind]! - u.carryN);
-      } else if (u.task.t === 'craft' && u.task.out) making[u.task.out] = (making[u.task.out] ?? 0) + 1;
+      }
     }
-    for (const lamp of LAMP_ITEMS) {
-      const n = out[lamp as SpendKind] ?? 0;
-      if (n <= 0) continue;
-      const make = n - this.res[lamp] - this.afoot(lamp) - (making[lamp] ?? 0);
-      const made = recipeFor(lamp);
-      if (make <= 0 || !made) continue;
-      for (const r of SPEND) if (made.r.in[r]) out[r] = (out[r] ?? 0) + made.r.in[r]! * make;
-    }
-    const cast = (out.glass ?? 0) - this.res.glass - this.afoot('glass') - (making.glass ?? 0);
-    const glass = recipeFor('glass');
-    if (cast > 0 && glass) for (const r of SPEND) if (glass.r.in[r]) out[r] = (out[r] ?? 0) + glass.r.in[r]! * cast;
     return out;
   }
 
@@ -4020,8 +4350,17 @@ export class Game {
       mix((u.alive ? 1 : 0) + u.carryN * 4 + (u.armed ? 2 : 0));
     }
     let acc = 0;
-    for (const b of w.blocks) if (b) acc = (acc + Math.imul(b.id, 31) + b.type * 7 + (b.built ? 3 : 1) + Math.round(b.hp) + b.stock * 13) | 0;
+    for (const b of w.blocks) {
+      if (!b) continue;
+      acc = (acc + Math.imul(b.id, 31) + b.type * 7 + (b.built ? 3 : 1) + Math.round(b.hp) + b.stock * 13) | 0;
+      // What a bench has been asked for, and what has been brought to it or lies in a furnace's hopper.
+      if (b.orders) acc = (acc + b.orders.length * 17 + Math.imul(b.id, 5)) | 0;
+      if (b.got) for (const k of ALL_RES) if (b.got[k]) acc = (acc + b.got[k]! * 19) | 0;
+    }
     mix(acc);
+    // How far each furnace has come with the bar it is smelting.
+    for (const id of w.furnaces) mixF(w.blocks[id]!.work);
+    mix(w.ladderSet.size);
     mix(w.blocks.length);
     mix(w.blueprints.size * 4096 + w.digSet.size);
     mix(w.digCount);

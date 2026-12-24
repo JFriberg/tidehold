@@ -1,6 +1,6 @@
 // The game's palette. Small on purpose: every model draws from these, so they sit together.
 // Warm, pale and woollen for the islanders and what they build; cold, wet and dark for what comes
-// out of the sea; the only strong colours are the trades, fire, the raiders' glow, and brimstone:
+// out of the sea; the only strong colours are the trades, fire, the raiders' glow, and brimglass:
 // its yellow in the ground, and the pale light it burns with in a ward.
 import * as THREE from 'three';
 export const P = {
@@ -58,7 +58,7 @@ export const P = {
   seabed: 0x7e7964,
   dirt: 0x86694b,
   dirtDark: 0x6a5039,
-  // brimstone and flax
+  // brimglass and flax
   brim: 0xdcc63a,
   brimLight: 0xf3e588,
   brimDark: 0x9c8a2c,
@@ -85,7 +85,7 @@ export const P = {
   tar: 0x16141c,
 } as const;
 
-/** The eight trades. The HUD uses the same colours. */
+/** The ten trades. The HUD uses the same colours. */
 export const TRADE = {
   builder: 0xe0a13c,
   woodcutter: 0x4f9a5f,
@@ -93,7 +93,9 @@ export const TRADE = {
   quarrier: 0x8a97a8,
   miner: 0xb4603f,
   crafter: 0x3aa39b,
-  guard: 0x3f72b8,
+  halberdier: 0x3f72b8,
+  knight: 0xb5404c,
+  arbalist: 0x9a9a3c,
   archer: 0x8f5fb8,
 } as const;
 

@@ -4,7 +4,7 @@ import { RNG, fbm, hash2, clamp, lerp, smoothstep } from './rng';
 export const CHUNK = 16;
 export const CHUNKS = MAP / CHUNK;
 
-/** A lode of ore or a pocket of brimstone in the rock, and the column it lies under. */
+/** A lode of ore or a pocket of brimglass in the rock, and the column it lies under. */
 export interface Lode {
   x: number;
   z: number;
@@ -43,6 +43,11 @@ export interface Isle {
   stretch: number;
   cos: number;
   sin: number;
+  /**
+   * The rounds it is made of, run together into one winding shore, by where their middles lie from
+   * its own - or null for an island that is one round. (`r` is then the reach of the whole.)
+   */
+  lobes: { ox: number; oz: number; r: number }[] | null;
 }
 
 /**
@@ -64,13 +69,17 @@ export interface Ridge {
 }
 
 /**
- * How big the home island is. Round it lie three big islands, off three of its four quarters, and
- * four islets: two close by, and two more that are only reached by way of another island. Every
- * channel is deep water from shore to shore, and wider than a plank will carry: a bridge over it hangs
- * from ropes, and how far it reaches is a matter of how high its posts stand.
+ * The home island is broad and winding: a middle round the beacon, a lobe to either side of it that is
+ * mostly mountain, and two lobes of open land between those. In the bays between the lobes lie three
+ * big islands, and islets: two close by, and others that are only reached by way of another island.
+ * Every channel is deep water from shore to shore, and wider than a plank will carry: a bridge over it
+ * hangs from ropes, and how far it reaches is a matter of how high its posts stand.
  */
-const HOME_R = 52;
 const STRAIT_H = 4;
+/** Raiders land no farther from the beacon than this, as the ground is walked: what lands farther off is still on its way at dawn. */
+const LANDING_WALK = 70;
+/** The land lies in terraces: how far each stands over the plain. Between one and the next is a cliff, with a ramp here and there. */
+const TIER = [0, 2, 5, 7];
 /** A mountain begins where its ridge stands this high: there the ground goes straight up, in a cliff. */
 const FOOT_AT = 2.5;
 /**
@@ -86,7 +95,7 @@ const SEA_WALL = 3;
  * surface is at y = h. Heights are whole numbers so that terrain and built blocks share one grid.
  *
  * Under the turf every cell is made of something: a few cells of soil (or sand), then rock all the
- * way down, with lodes of iron ore and pockets of brimstone in it: some at the surface, more in the
+ * way down, with lodes of iron ore and pockets of brimglass in it: some at the surface, more in the
  * hills, and the richest of all, lying together in clusters, in the deep rock below the tide.
  */
 export class Terrain {
@@ -99,7 +108,7 @@ export class Terrain {
   readonly mat0 = new Uint8Array(MAP * MAP);
   /** Cells of soil under the original surface (0 where bare rock shows). */
   readonly soil = new Uint8Array(MAP * MAP);
-  /** Cells that are not what their depth says: ore, brimstone, or earth that was tipped back in. 0 = nothing special. */
+  /** Cells that are not what their depth says: ore, brimglass, or earth that was tipped back in. 0 = nothing special. */
   readonly vein = new Uint8Array(GRID_N);
   readonly lodes: Lode[] = [];
   /**
@@ -397,13 +406,13 @@ export class Terrain {
   }
 
   /**
-   * Put the ore and the brimstone into the rock.
+   * Put the ore and the brimglass into the rock.
    *
-   * Near the surface: lodes of ore in the hills, and brimstone in plenty - some of it showing in the bare
+   * Near the surface: lodes of ore in the hills, and brimglass in plenty - some of it showing in the bare
    * rock, where it can be seen from above. The home island holds enough for a full defence on its own;
    * the skerries add bigger lodes on top of that.
    *
-   * Deep down, below the tide: clusters, where several bodies of ore and brimstone lie close together,
+   * Deep down, below the tide: clusters, where several bodies of ore and brimglass lie close together,
    * the bigger the deeper. Nothing on the surface shows them. They are what a mine is sunk for.
    */
   /** Take the soil off a ragged patch of ground, so that the rock under it - and what lies in the rock - shows. */
@@ -501,9 +510,9 @@ export class Terrain {
     for (const isle of this.isles) {
       if (isle.id === 1) {
         // Plenty, and near: finding it is not meant to be the hard part.
-        place('ore', 18, isle, [16, 24], [16, 64], 1.1, 5);
-        place('brim', 26, isle, [16, 24], [16, 64], 1.1, 10);
-        cluster(isle, 12, 9, isle.r);
+        place('ore', 22, isle, [16, 24], [16, 78], 1.1, 6);
+        place('brim', 30, isle, [16, 24], [16, 78], 1.1, 11);
+        cluster(isle, 14, 9, 80);
       } else if (isle.ring === 2) {
         place('ore', 8, isle, [0, 999], [0, 999], 1.3, 3);
         place('brim', 10, isle, [0, 999], [0, 999], 1.3, 4);
@@ -516,7 +525,7 @@ export class Terrain {
       }
     }
     // The mountains are what a mine is driven into. Inside they are rich: body upon body of ore and
-    // brimstone, the bigger the higher the rock stands over them. Their outside is plain rock - every
+    // brimglass, the bigger the higher the rock stands over them. Their outside is plain rock - every
     // face that lies open, on top and in the cliffs - with only a fleck showing here and there where a
     // body lies right behind it.
     for (const rg of this.ridges) {
@@ -624,7 +633,7 @@ export class Terrain {
     const mk = (r: number, ring: number, from: number, stretch = 1, rot = 0): Isle => {
       const isle: Isle = {
         id: this.isles.length + 1, x: C, z: C, r, strait: null, cairnX: -1, cairnZ: -1, ring, from,
-        drowned: false, stretch, cos: Math.cos(rot), sin: Math.sin(rot),
+        drowned: false, stretch, cos: Math.cos(rot), sin: Math.sin(rot), lobes: null,
       };
       this.isles.push(isle);
       return isle;
@@ -639,106 +648,262 @@ export class Terrain {
     };
     /**
      * Where a point lies in an island's outline: under COAST it is land, the lower the farther in. The
-     * outline is a round (or a drawn-out round) with its edge pushed in and out by noise: bays and headlands.
+     * outline is a round (or a drawn-out round, or several rounds run together) with its edge pushed in
+     * and out by noise: bays and headlands. They go with the island: it has the same shape wherever it
+     * is set down.
      */
     const rim = (isle: Isle, x: number, z: number): number => {
-      const ce = isle.r / COAST;
       const dx = x + 0.5 - isle.x, dz = z + 0.5 - isle.z;
-      const u = dx * isle.cos + dz * isle.sin, v = dz * isle.cos - dx * isle.sin;
-      const r = Math.hypot(u / (ce * isle.stretch), (v * isle.stretch) / ce);
       const big = isle.ring !== 1;
       const wf = big ? 0.04 : 0.09;
-      return r + (fbm(x * wf, z * wf, seed + 11 + isle.id * 7, 3) - 0.5) * (big ? 0.34 : 0.28);
+      let r: number;
+      if (isle.lobes) {
+        // Where two rounds meet, the land fills the corner between them a little.
+        let acc = 0;
+        for (const l of isle.lobes) acc += Math.exp((-7 * Math.hypot(dx - l.ox, dz - l.oz) * COAST) / l.r);
+        r = -Math.log(acc) / 7;
+      } else {
+        const ce = isle.r / COAST;
+        const u = dx * isle.cos + dz * isle.sin, v = dz * isle.cos - dx * isle.sin;
+        r = Math.hypot(u / (ce * isle.stretch), (v * isle.stretch) / ce);
+      }
+      return r + (fbm((dx + 400) * wf, (dz + 400) * wf, seed + 11 + isle.id * 7, 3) - 0.5) * (big ? 0.34 : 0.28);
     };
-    /** How far an island's shore lies from its middle, looking the way `ang`. */
-    const shoreAt = (isle: Isle, ang: number): number => {
-      const cx = Math.cos(ang), cz = Math.sin(ang);
-      for (let d = 1; d < isle.r * 2.4; d += 0.5) if (rim(isle, isle.x + cx * d - 0.5, isle.z + cz * d - 0.5) >= COAST) return d;
-      return isle.r * 2.4;
+    /** The columns of an island's land, by where they lie from its middle (pairs: across, along). */
+    const footOf = (isle: Isle): Int16Array => {
+      const out: number[] = [];
+      const R = Math.ceil(isle.r * 1.5) + 2;
+      const kx = isle.x, kz = isle.z;
+      isle.x = 0;
+      isle.z = 0;
+      for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) if (rim(isle, dx, dz) < COAST) out.push(dx, dz);
+      isle.x = kx;
+      isle.z = kz;
+      return Int16Array.from(out);
     };
-    /**
-     * Set an island down across `gap` cells of water from another, out from it the way `ang`: by where
-     * the two shores really lie, so that the channel between them is as wide as it should be where they
-     * come nearest, and wider everywhere else.
-     */
-    const moor = (isle: Isle, base: Isle, ang: number, gap: number): void => {
-      const cx = Math.cos(ang), cz = Math.sin(ang);
-      const from = shoreAt(base, ang);
-      // (A bridge is laid cell by cell, along the grid: across a channel that runs aslant it is longer than the channel is wide.)
-      const water = gap * Math.max(Math.abs(cx), Math.abs(cz)) + 0.5;
-      const lim = 7 + isle.r * 1.4;
-      let d = from + water + isle.r;
-      for (let i = 0; i < 5; i++) {
-        isle.x = clamp(Math.round(base.x + cx * d), lim, MAP - lim);
-        isle.z = clamp(Math.round(base.z + cz * d), lim, MAP - lim);
-        if (i < 4) d = from + water + shoreAt(isle, ang + Math.PI);
+    /** Whose land every column is, as far as the islands have been set down; and how far it is from there to the nearest land (step by step along the grid, as a channel is cut; no farther than CLEAR_MAX). */
+    const landOf = new Uint8Array(MAP * MAP);
+    const clearOf = new Uint8Array(MAP * MAP);
+    const CLEAR_MAX = 24;
+    /** No land comes nearer the edge of the map than this. */
+    const EDGE = 7;
+    const stamp = (isle: Isle, foot: Int16Array): void => {
+      for (let i = 0; i < foot.length; i += 2) {
+        const x = isle.x + foot[i], z = isle.z + foot[i + 1];
+        if (x >= EDGE && z >= EDGE && x < MAP - EDGE && z < MAP - EDGE) landOf[colOf(x, z)] = isle.id;
+      }
+      clearOf.fill(CLEAR_MAX);
+      const queue: number[] = [];
+      for (let c = 0; c < MAP * MAP; c++) {
+        if (!landOf[c]) continue;
+        clearOf[c] = 0;
+        queue.push(c);
+      }
+      for (let qi = 0; qi < queue.length; qi++) {
+        const c = queue[qi];
+        const d = clearOf[c] + 1;
+        if (d >= CLEAR_MAX) continue;
+        const x = c % MAP, z = (c / MAP) | 0;
+        for (const [dx, dz] of NEIGH4) {
+          const x2 = x + dx, z2 = z + dz;
+          if (x2 < 0 || z2 < 0 || x2 >= MAP || z2 >= MAP) continue;
+          const c2 = colOf(x2, z2);
+          if (clearOf[c2] <= d) continue;
+          clearOf[c2] = d;
+          queue.push(c2);
+        }
       }
     };
-    const home = mk(HOME_R, 0, 0);
+    const fits = (foot: Int16Array, x: number, z: number, gap: number): boolean => {
+      for (let i = 0; i < foot.length; i += 2) {
+        const px = x + foot[i], pz = z + foot[i + 1];
+        if (px < EDGE || pz < EDGE || px >= MAP - EDGE || pz >= MAP - EDGE) return false;
+        if (clearOf[colOf(px, pz)] <= gap) return false;
+      }
+      return true;
+    };
+    /**
+     * How a bridge could be laid from an island set down here to the island `to`: in a straight line
+     * along the grid, over nothing but water. Gives the cells of water under the shortest such line - or
+     * 99 if there are not a good many of them (one place is a headland, and a headland may be smoothed away).
+     */
+    const mine = new Uint8Array(MAP * MAP);
+    const crossing = (foot: Int16Array, x: number, z: number, to: number): number => {
+      for (let i = 0; i < foot.length; i += 2) mine[colOf(x + foot[i], z + foot[i + 1])] = 1;
+      let n = 0;
+      let least = 99;
+      for (let i = 0; i < foot.length; i += 2) {
+        const px = x + foot[i], pz = z + foot[i + 1];
+        for (const [dx, dz] of NEIGH4) {
+          for (let k = 1; k <= 26; k++) {
+            const qx = px + dx * k, qz = pz + dz * k;
+            if (qx < EDGE || qz < EDGE || qx >= MAP - EDGE || qz >= MAP - EDGE) break;
+            const c = colOf(qx, qz);
+            if (mine[c]) break;
+            if (!landOf[c]) continue;
+            if (landOf[c] === to) {
+              n++;
+              if (k - 1 < least) least = k - 1;
+            }
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < foot.length; i += 2) mine[colOf(x + foot[i], z + foot[i + 1])] = 0;
+      return n >= 6 ? least : 99;
+    };
+    /**
+     * Set an island down out from another the way `ang` (or a little to either side of it): where all of
+     * it lies more than `gap` cells from any land there is, and the water to be bridged is as near to
+     * `gap` cells as can be had. False if the map has no such place.
+     */
+    const moor = (isle: Isle, base: Isle, ang: number, gap: number): boolean => {
+      const foot = footOf(isle);
+      let bx = 0, bz = 0, bw = 99;
+      for (const turn of [0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45, 0.6, -0.6]) {
+        const cx = Math.cos(ang + turn), cz = Math.sin(ang + turn);
+        let first = -1;
+        for (let d = 6; d < 190 && (first < 0 || d < first + 10); d++) {
+          const x = Math.round(base.x + cx * d), z = Math.round(base.z + cz * d);
+          if (x < EDGE || z < EDGE || x >= MAP - EDGE || z >= MAP - EDGE) break;
+          if (!fits(foot, x, z, gap)) continue;
+          if (first < 0) first = d;
+          // (A turn off the way that was asked for costs a little, so that it is taken only for a better crossing.)
+          const w = crossing(foot, x, z, base.id) + Math.abs(turn) * 4;
+          if (w < bw) {
+            bw = w;
+            bx = x;
+            bz = z;
+          }
+        }
+        if (bw <= gap + 2) break;
+      }
+      if (bw > 24) return false;
+      isle.x = bx;
+      isle.z = bz;
+      stamp(isle, foot);
+      return true;
+    };
     /** Cells of deep water in each island's strait, in the order of the islands after home. */
     const gaps: number[] = [];
-    const turn = rng.range(-0.15, 0.15);
-    // Three big islands, off three of the four quarters. The nearest is nobody's; the two across the
-    // widest water are the sea's already.
+    /**
+     * Make an island and set it down. One that fits nowhere is made smaller, and in the end left out.
+     * `shape` gives the rounds it is made of, for one that is more than a round.
+     */
+    const add = (r: number, ring: number, base: Isle, ang: number, gap: number, shape?: (r: number) => { ox: number; oz: number; r: number }[]): Isle | null => {
+      for (let tries = 0; tries < 5; tries++) {
+        const isle = mk(r * Math.pow(0.88, tries), ring, base.id);
+        if (shape) {
+          isle.lobes = shape(isle.r);
+          isle.r = Math.max(...isle.lobes.map((l) => Math.hypot(l.ox, l.oz) + l.r));
+        }
+        if (moor(isle, base, ang, gap)) {
+          gaps.push(gap);
+          return isle;
+        }
+        this.isles.pop();
+      }
+      return null;
+    };
+
+    // Home: a middle round the beacon; a lobe to either side of it for a mountain; two lobes of open land between those.
+    const home = mk(0, 0, 0);
+    const axis = (rng.int(0, 1) * Math.PI) / 2 + rng.range(-0.2, 0.2);
+    const lobes: { ox: number; oz: number; r: number }[] = [{ ox: 0, oz: 0, r: rng.range(40, 44) }];
+    /** Where the two mountains of home stand, and the way each lies from the beacon. */
+    const peaks: { x: number; z: number; ang: number }[] = [];
+    /**
+     * High ground: a plateau that rises in terraces towards its middle - on home one on each lobe of
+     * open land, with a canyon through it from the plain to the far shore; on a big island a single shelf.
+     */
+    const plateaus: { isle: number; x: number; z: number; r: number; top: number; ux: number; uz: number; seed: number; canyon: boolean }[] = [];
+    for (let k = 0; k < 2; k++) {
+      const a = axis + k * Math.PI + rng.range(-0.2, 0.2);
+      const d = rng.range(56, 59);
+      lobes.push({ ox: Math.cos(a) * d, oz: Math.sin(a) * d, r: rng.range(44, 46.5) });
+      peaks.push({ x: C + Math.cos(a) * (d + 5), z: C + Math.sin(a) * (d + 5), ang: a });
+    }
+    for (let k = 0; k < 2; k++) {
+      const a = axis + Math.PI / 2 + k * Math.PI + rng.range(-0.3, 0.3);
+      const d = rng.range(44, 52);
+      const r = rng.range(31, 37);
+      lobes.push({ ox: Math.cos(a) * d, oz: Math.sin(a) * d, r });
+      plateaus.push({ isle: 1, x: C + Math.cos(a) * (d + 3), z: C + Math.sin(a) * (d + 3), r: r * 0.95, top: 3, ux: Math.cos(a), uz: Math.sin(a), seed: seed + 211 + k * 17, canyon: true });
+    }
+    home.lobes = lobes;
+    home.r = Math.max(...lobes.map((l) => Math.hypot(l.ox, l.oz) + l.r));
+    stamp(home, footOf(home));
+    // Three big islands, in three of the four bays between the lobes. The nearest is nobody's; the two
+    // across the widest water are the sea's already. Each is a round with a mountain on it, and a
+    // foreland of open ground on the side that looks towards home: there its cairn light stands.
     const quarters = shuffled([0, 1, 2, 3]);
     const bigGaps = shuffled([10, 12, 14]);
+    const bigs: Isle[] = [];
     for (let i = 0; i < 3; i++) {
-      const ang = Math.PI / 4 + (quarters[i] * Math.PI) / 2 + turn + rng.range(-0.07, 0.07);
-      const isle = mk(rng.range(27, 32), 2, 1, rng.range(1, 1.14), rng.range(0, Math.PI));
-      moor(isle, home, ang, bigGaps[i]);
+      const ang = axis + Math.PI / 4 + (quarters[i] * Math.PI) / 2 + rng.range(-0.08, 0.08);
+      const fore = ang + Math.PI + rng.range(-0.8, 0.8);
+      const isle = add(rng.range(24, 28), 2, home, ang, bigGaps[i], (r) => {
+        const d = r * 0.9;
+        return [{ ox: 0, oz: 0, r }, { ox: Math.cos(fore) * d, oz: Math.sin(fore) * d, r: r * 0.66 }];
+      });
+      if (!isle) continue;
       isle.drowned = bigGaps[i] > 10;
-      gaps.push(bigGaps[i]);
+      bigs.push(isle);
     }
-    // Two islets close by, off two of the four sides: between the big islands.
-    const sides = shuffled([0, 1, 2, 3]);
+    // Two islets close by, off the ends of the open land.
     for (let i = 0; i < 2; i++) {
-      const ang = (sides[i] * Math.PI) / 2 + turn + rng.range(-0.12, 0.12);
-      const gap = rng.int(6, 8);
-      moor(mk(rng.range(9, 12.5), 1, 1), home, ang, gap);
-      gaps.push(gap);
+      const ang = axis + Math.PI / 2 + i * Math.PI + rng.range(-0.3, 0.3);
+      add(rng.range(9, 12.5), 1, home, ang, rng.int(6, 8));
     }
-    // In the quarter that has no big island: two islets in a row, the second reached only from the first.
+    // In the bay that has no big island: two islets in a row, the second reached only from the first.
     {
-      const ang = Math.PI / 4 + (quarters[3] * Math.PI) / 2 + turn + rng.range(-0.1, 0.1);
-      const g1 = rng.int(7, 9), g2 = rng.int(7, 9);
-      const first = mk(rng.range(9.5, 12), 1, 1);
-      moor(first, home, ang, g1);
-      gaps.push(g1);
-      moor(mk(rng.range(9, 11.5), 1, first.id), first, ang + rng.range(-0.25, 0.25), g2);
-      gaps.push(g2);
+      const ang = axis + Math.PI / 4 + (quarters[3] * Math.PI) / 2 + rng.range(-0.1, 0.1);
+      const first = add(rng.range(10, 13), 1, home, ang, rng.int(7, 9));
+      if (first) add(rng.range(9, 11.5), 1, first, ang + rng.range(-0.25, 0.25), rng.int(7, 9));
     }
-    // And one out beyond a big island, reached only from there.
+    // And one out beyond a big island, reached only from there: off whichever of them has the room for it.
     {
-      const near = this.isles[1 + rng.int(0, 2)];
-      const ang = Math.atan2(near.z - C, near.x - C) + rng.range(-0.2, 0.2);
+      const r = rng.range(9, 11.5);
       const gap = rng.int(8, 10);
-      moor(mk(rng.range(9, 11.5), 1, near.id), near, ang, gap);
-      gaps.push(gap);
+      const lean = rng.range(-0.2, 0.2);
+      let done = false;
+      for (const k of shuffled(bigs.map((_, i) => i))) {
+        const near = bigs[k];
+        const away = Math.atan2(near.z - C, near.x - C);
+        for (const off of [0, 0.7, -0.7, 1.3, -1.3]) {
+          const isle = mk(r, 1, near.id);
+          if (moor(isle, near, away + lean + off, gap)) {
+            gaps.push(gap);
+            done = true;
+            break;
+          }
+          this.isles.pop();
+        }
+        if (done) break;
+      }
     }
 
     // ---- the mountains -------------------------------------------------------------------------------------
-    // Home has three ridges in a broken ring round the plain where the beacon stands: between the plain
-    // and the sea, with open ground between them - the ways in, for the crew and for what comes out of
-    // the water alike. Every big island has one, on the side that looks away from home.
+    // Home has two: broad massifs, each filling most of its lobe, between the plain and the sea - what
+    // lands behind one has a mountain to go round. Every big island has one, on its round, as large as
+    // the island has room for.
     const ridge = (isle: Isle, cx: number, cz: number, dir: number, half: number, w: number, peak: number): void => {
       const dx = Math.cos(dir) * half, dz = Math.sin(dir) * half;
       this.ridges.push({ isle: isle.id, ax: cx - dx, az: cz - dz, dx: dx * 2, dz: dz * 2, len2: 4 * half * half, w, peak, seed: seed + 801 + this.ridges.length * 13 });
     };
-    const a0 = rng.range(0, Math.PI * 2);
-    for (let i = 0; i < 3; i++) {
-      const a = a0 + (i * Math.PI * 2) / 3 + rng.range(-0.28, 0.28);
-      const d = rng.range(35, 38.5);
-      ridge(home, C + Math.cos(a) * d, C + Math.sin(a) * d, a + Math.PI / 2 + rng.range(-0.35, 0.35), rng.range(13, 18), rng.range(6.5, 8), rng.range(11, 15));
-    }
-    for (const isle of this.isles) {
-      if (isle.ring !== 2) continue;
+    for (const pk of peaks) ridge(home, pk.x, pk.z, pk.ang + Math.PI / 2 + rng.range(-0.2, 0.2), rng.range(7, 10), rng.range(34, 37), rng.range(15, 18));
+    for (const isle of bigs) {
+      const r0 = isle.lobes![0].r;
       const away = Math.atan2(isle.z - C, isle.x - C);
-      const off = isle.r * rng.range(0.28, 0.4);
-      ridge(isle, isle.x + Math.cos(away) * off, isle.z + Math.sin(away) * off, away + Math.PI / 2 + rng.range(-0.5, 0.5), isle.r * rng.range(0.42, 0.55), rng.range(5.5, 7), rng.range(9, 13));
+      const along = away + Math.PI / 2 + rng.range(-0.5, 0.5);
+      ridge(isle, isle.x + Math.cos(away) * r0 * 0.1, isle.z + Math.sin(away) * r0 * 0.1, along, r0 * rng.range(0.22, 0.3), r0 * rng.range(0.5, 0.58), rng.range(11, 14));
+      // And beside the mountain, a shelf of higher ground.
+      const side = along + (rng.int(0, 1) ? 0 : Math.PI);
+      plateaus.push({ isle: isle.id, x: isle.x + Math.cos(side) * r0 * 0.62, z: isle.z + Math.sin(side) * r0 * 0.62, r: r0 * 0.6, top: 1, ux: 1, uz: 0, seed: seed + 251 + isle.id * 7, canyon: false });
     }
     /**
      * How high the mountains of an island stand over the plain at a column, before they are cut into
-     * crags: a ridge whose crest rises to summits and dips to saddles along its length, with spurs
+     * crags: a massif whose crest rises to summits and dips to saddles along its length, with spurs
      * running down its flanks and gullies between them.
      */
     const mountain = (x: number, z: number, who: number): number => {
@@ -747,17 +912,18 @@ export class Terrain {
         if (rg.isle !== who) continue;
         const px = x + 0.5 - rg.ax, pz = z + 0.5 - rg.az;
         const t = clamp((px * rg.dx + pz * rg.dz) / rg.len2, 0, 1);
-        // (A ridge is broader in some places than in others.)
-        let d = Math.hypot(px - rg.dx * t, pz - rg.dz * t) / (rg.w * (0.72 + 0.6 * fbm(t * 2.7, rg.seed * 0.01, rg.seed + 9, 2)));
+        // (A mountain is broader in some places than in others.)
+        let d = Math.hypot(px - rg.dx * t, pz - rg.dz * t) / (rg.w * (0.78 + 0.44 * fbm(t * 2.7, rg.seed * 0.01, rg.seed + 9, 2)));
         if (d > 1.4) continue;
-        d += (fbm(x * 0.075, z * 0.075, rg.seed, 3) - 0.5) * 0.5;
+        d += (fbm(x * 0.075, z * 0.075, rg.seed, 3) - 0.5) * 0.4;
         if (d >= 1) continue;
         if (d < 0) d = 0;
         const along = t * Math.sqrt(rg.len2);
         const crest = 0.8 + 0.42 * fbm(along * 0.11, 3.7, rg.seed + 17, 2);
-        const whole = rg.peak * crest * (1 - Math.pow(d, 1.5)) + (fbm(x * 0.14, z * 0.14, rg.seed + 5, 2) - 0.5) * 2;
+        // A broad mountain keeps its height a long way out from its middle, and then comes down fast.
+        const whole = rg.peak * crest * (1 - Math.pow(d, rg.w > 14 ? 2.3 : 1.6)) + (fbm(x * 0.14, z * 0.14, rg.seed + 5, 2) - 0.5) * 2;
         // A gully: deepest half-way down the flank, nothing at the crest or at the foot (the foot stays a wall).
-        const rib = Math.abs(2 * fbm(along * 0.3, d * 1.3, rg.seed + 31, 2) - 1);
+        const rib = Math.abs(2 * fbm(x * 0.045 + along * 0.02, z * 0.045 + d * 1.3, rg.seed + 31, 2) - 1);
         const gully = (1 - rib) * 4 * d * (1 - d) * 2.8;
         const v = Math.max(Math.min(whole, FOOT_AT + 0.7), whole - gully);
         if (v > m) m = v;
@@ -784,48 +950,108 @@ export class Terrain {
       // The crest: teeth of rock along the highest ground.
       const tooth = Math.max(0, 1 - Math.abs(2 * fbm(x * 0.17, z * 0.17, seed + 95, 2) - 1) * 2.2);
       v += tooth * 2.6 * smoothstep(7.5, 11.5, m);
-      return Math.min(v, 17);
+      return Math.min(v, 20);
     };
+
+    // ---- how far in, and how far out ------------------------------------------------------------------------
+    // For every column of land, how far it is to the sea; for every column of sea, how far to the land, and whose.
+    const inl = new Float32Array(MAP * MAP);
+    const off = new Float32Array(MAP * MAP);
+    const nearest = new Uint8Array(MAP * MAP);
+    {
+      const FAR = 1e6;
+      for (let c = 0; c < MAP * MAP; c++) {
+        inl[c] = landOf[c] ? FAR : 0;
+        off[c] = landOf[c] ? 0 : FAR;
+        nearest[c] = landOf[c];
+      }
+      const pass = (x: number, z: number, nx: number, nz: number, w: number): void => {
+        const c = colOf(x, z);
+        if (nx < 0 || nz < 0 || nx >= MAP || nz >= MAP) {
+          if (inl[c] > w) inl[c] = w; // beyond the map is sea
+          return;
+        }
+        const n = colOf(nx, nz);
+        if (inl[n] + w < inl[c]) inl[c] = inl[n] + w;
+        if (off[n] + w < off[c]) {
+          off[c] = off[n] + w;
+          nearest[c] = nearest[n];
+        }
+      };
+      for (let z = 0; z < MAP; z++) {
+        for (let x = 0; x < MAP; x++) {
+          pass(x, z, x - 1, z, 1);
+          pass(x, z, x, z - 1, 1);
+          pass(x, z, x - 1, z - 1, 1.414);
+          pass(x, z, x + 1, z - 1, 1.414);
+        }
+      }
+      for (let z = MAP - 1; z >= 0; z--) {
+        for (let x = MAP - 1; x >= 0; x--) {
+          pass(x, z, x + 1, z, 1);
+          pass(x, z, x, z + 1, 1);
+          pass(x, z, x + 1, z + 1, 1.414);
+          pass(x, z, x - 1, z + 1, 1.414);
+        }
+      }
+    }
+
     /** How high the mountain stands at the column `elev` was last asked about - and at every column, once the land is raised. */
     let crag = 0;
     const cragOf = new Float32Array(MAP * MAP);
-    const elev = (isle: Isle, x: number, z: number): number => {
+    /** How high a column of an island's land lies, `inland` cells in from the sea. */
+    const elev = (isle: Isle, x: number, z: number, inland: number): number => {
       crag = 0;
-      const ce = isle.r / COAST;
-      const big = isle.ring !== 1;
-      const rr = rim(isle, x, z);
-      if (rr >= COAST) return 2.45 - 2.7 * smoothstep(COAST, COAST + (big ? 0.16 : 0.3), rr);
-      // How far in from the waterline, in cells (roughly).
-      const inland = (COAST - rr) * ce;
-      let e = 3.05 + 2.3 * smoothstep(0, 10, inland);
-      if (!big) {
+      const e = 3.05 + 2.3 * smoothstep(0, 10, inland);
+      if (isle.ring === 1) {
         // An islet: low, with a knoll of rock on it.
         return e + 2.4 * smoothstep(0.55, 0.75, fbm(x * 0.1, z * 0.1, seed + 29 + isle.id, 2)) * smoothstep(3, 6, inland);
       }
-      // Long, slow swells: over most of the land a step of one cell comes every eight or ten.
-      const roll = (fbm(x * 0.021, z * 0.021, seed + 23, 3) - 0.42) * 4.2;
-      // And here and there higher ground, with a steeper slope up to it.
-      const up = smoothstep(0.57, 0.64, fbm(x * 0.017, z * 0.017, seed + 41, 2)) * 3.4;
-      e += (roll + up) * smoothstep(5, 14, inland);
-      crag = cragged(mountain(x, z, isle.id) * smoothstep(3, 9, inland), x, z);
-      return e + crag;
+      // Broad terraces: level ground, then a cliff of two or three cells up to the next.
+      let tier = 0;
+      for (const pl of plateaus) {
+        if (pl.isle !== isle.id) continue;
+        const px = x + 0.5 - pl.x, pz = z + 0.5 - pl.z;
+        const d = Math.hypot(px, pz) / pl.r;
+        if (d > 1.6) continue;
+        const v = 1 - d + (fbm(x * 0.035, z * 0.035, pl.seed, 3) - 0.5) * 0.7;
+        let here = v < 0.1 ? 0 : v < 0.34 ? 1 : v < 0.6 ? 2 : 3;
+        if (here > pl.top) here = pl.top;
+        if (here > 0 && pl.canyon) {
+          // A canyon winds through it, down to the level of the plain: the way through for whatever walks.
+          const along = px * pl.ux + pz * pl.uz, side = pz * pl.ux - px * pl.uz;
+          const bend = (fbm(along * 0.03 + 9.1, pl.seed * 0.013, pl.seed + 3, 2) - 0.5) * pl.r * 1.3;
+          if (Math.abs(side - bend) < 2.2 + 1.5 * fbm(along * 0.09, 4.2, pl.seed + 5, 2)) here = 0;
+        }
+        if (here > tier) tier = here;
+      }
+      // The shore is low most of the way round (here and there the high ground stands straight out of
+      // the sea), and so is the ground about the beacon: room to build.
+      if (tier > 0 && inland < 6.5 + 2.5 * fbm(x * 0.07, z * 0.07, seed + 43, 2) && fbm(x * 0.024, z * 0.024, seed + 49, 2) < 0.6) tier = 0;
+      if (isle.id === 1 && Math.hypot(x + 0.5 - C, z + 0.5 - C) < 27 + 9 * fbm(x * 0.05, z * 0.05, seed + 47, 2)) tier = 0;
+      const m = mountain(x, z, isle.id) * smoothstep(3, 9, inland);
+      crag = cragged(m, x, z);
+      // (Under a mountain there are no terraces: it stands on the plain.)
+      const lift = TIER[tier] * (1 - smoothstep(0.4, FOOT_AT, m));
+      // On a terrace the ground rolls a little: a step of one cell here and there, no more.
+      return e + lift + (fbm(x * 0.045, z * 0.045, seed + 41, 2) - 0.5) * 1.7 * smoothstep(4, 12, inland) + crag;
     };
     for (let z = 0; z < MAP; z++) {
       for (let x = 0; x < MAP; x++) {
-        let e = -0.25;
-        let who = 0;
-        let m = 0;
-        for (const isle of this.isles) {
-          const reachOf = isle.r * 1.9 + 3;
-          if (Math.abs(x - isle.x) > reachOf || Math.abs(z - isle.z) > reachOf) continue;
-          const v = elev(isle, x, z);
-          if (v > e) {
-            e = v;
-            who = isle.id;
-            m = crag;
-          }
-        }
         const c = colOf(x, z);
+        let who = landOf[c];
+        let e = -0.25;
+        let m = 0;
+        if (who) {
+          e = elev(this.isles[who - 1], x, z, inl[c]);
+          m = crag;
+        } else {
+          // The sea floor: shallows at the shore, where the beach runs into the water; beyond them, the deep.
+          who = nearest[c];
+          const out = who && this.isles[who - 1].ring !== 1 ? 8 : 4.5;
+          if (who && off[c] <= out + 1) e = 2.45 - 2.7 * smoothstep(0, out, off[c]);
+          else who = 0;
+        }
         own[c] = who;
         h[c] = clamp(Math.round(e), 0, 26);
         this.massif[c] = m >= 2 ? 1 : 0;
@@ -921,11 +1147,23 @@ export class Terrain {
     // looks towards home, on an islet in the middle.
     for (const isle of this.isles) {
       if (isle.id === 1) continue;
-      let cx = Math.round(isle.x), cz = Math.round(isle.z);
-      if (isle.ring === 2) {
-        const away = Math.atan2(isle.z - C, isle.x - C);
-        cx = Math.round(isle.x - Math.cos(away) * isle.r * 0.3);
-        cz = Math.round(isle.z - Math.sin(away) * isle.r * 0.3);
+      // On a big island it stands on the foreland; on an islet in the middle. (Well in from the water, and off the mountain.)
+      const fore = isle.lobes ? isle.lobes[1] : null;
+      const wx = Math.round(isle.x + (fore ? fore.ox : 0)), wz = Math.round(isle.z + (fore ? fore.oz : 0));
+      let cx = wx, cz = wz, best = -1e9;
+      for (let dz = -14; dz <= 14; dz++) {
+        for (let dx = -14; dx <= 14; dx++) {
+          const x = wx + dx, z = wz + dz;
+          if (!this.inBounds(x, z)) continue;
+          const c = colOf(x, z);
+          if (own[c] !== isle.id || h[c] < SEA0 || this.massif[c]) continue;
+          const score = Math.min(inl[c], isle.ring === 2 ? 11 : 6) * 3 - Math.hypot(dx, dz);
+          if (score > best) {
+            best = score;
+            cx = x;
+            cz = z;
+          }
+        }
       }
       isle.cairnX = cx;
       isle.cairnZ = cz;
@@ -1115,6 +1353,104 @@ export class Terrain {
       }
     }
 
+    // ---- ramps ----------------------------------------------------------------------------------------
+    // The land lies in terraces, and a terrace is no use that cannot be walked up to. Wherever a
+    // sizeable piece of open ground is cut off by cliffs, a ramp is laid through the cliff: three cells
+    // wide, rising one cell at a step. A broad terrace has two.
+    const part = new Int32Array(MAP * MAP);
+    const rampUp = (): boolean => {
+      part.fill(0);
+      let made = false;
+      let id = 0;
+      for (let c0 = 0; c0 < MAP * MAP; c0++) {
+        if (part[c0] || this.reach[c0] || h[c0] < SEA0 || this.massif[c0]) continue;
+        const cells = [c0];
+        part[c0] = ++id;
+        for (let qi = 0; qi < cells.length; qi++) {
+          const c = cells[qi];
+          const x = c % MAP, z = (c / MAP) | 0;
+          for (const [dx, dz] of NEIGH4) {
+            if (!this.inBounds(x + dx, z + dz)) continue;
+            const n = colOf(x + dx, z + dz);
+            if (part[n] || this.reach[n] || h[n] < SEA0 || this.massif[n] || Math.abs(h[n] - h[c]) > 1) continue;
+            part[n] = id;
+            cells.push(n);
+          }
+        }
+        const who = own[c0];
+        if (cells.length < 30 || !who) continue;
+        // Where to lay it: a cell of this ground with walked ground of the same island straight across
+        // the cliff from it, the ground behind it level for as far as the ramp will run - and rather on
+        // the side that looks towards the beacon.
+        const found: { x: number; z: number; dx: number; dz: number; score: number }[] = [];
+        for (const c of cells) {
+          const x = c % MAP, z = (c / MAP) | 0;
+          for (const [dx, dz] of NEIGH4) {
+            // (A cliff may have a broken step in it: look two cells out.)
+            let n = -1;
+            for (let i = 1; i <= 2; i++) {
+              if (!this.inBounds(x + dx * i, z + dz * i)) break;
+              const m = colOf(x + dx * i, z + dz * i);
+              if (this.massif[m] || h[m] < SEA0 || part[m] === id) break;
+              if (this.reach[m] === who) {
+                n = m;
+                break;
+              }
+            }
+            if (n < 0) continue;
+            const rise = Math.abs(h[c] - h[n]);
+            if (rise < 2 || rise > 8) continue;
+            // The run: behind this cell the ground is this terrace still, to both sides of the line too.
+            let clear = true;
+            for (let i = 0; i <= rise && clear; i++) {
+              for (let sd = -1; sd <= 1; sd++) {
+                const x2 = x - dx * i + dz * sd, z2 = z - dz * i + dx * sd;
+                if (!this.inBounds(x2, z2) || part[colOf(x2, z2)] !== id) {
+                  clear = false;
+                  break;
+                }
+              }
+            }
+            if (!clear) continue;
+            found.push({ x: n % MAP, z: (n / MAP) | 0, dx: -dx, dz: -dz, score: Math.hypot(x - sx, z - sz) + hash2(x, z, seed + 131) * 6 });
+          }
+        }
+        if (!found.length) continue;
+        found.sort((p, q) => p.score - q.score);
+        const lay = [found[0]];
+        if (cells.length > 500) {
+          const far = found.find((f) => Math.hypot(f.x - found[0].x, f.z - found[0].z) > 26);
+          if (far) lay.push(far);
+        }
+        for (const f of lay) {
+          let x = f.x, z = f.z;
+          let prev = h[colOf(x, z)];
+          for (let step = 0; step < 12; step++) {
+            x += f.dx;
+            z += f.dz;
+            if (!this.inBounds(x, z)) break;
+            const c = colOf(x, z);
+            const v = clamp(h[c], prev - 1, prev + 1);
+            if (v === h[c] && part[c] === id) break; // the terrace takes over
+            for (let sd = -1; sd <= 1; sd++) {
+              const x2 = x + f.dz * sd, z2 = z + f.dx * sd;
+              if (!this.inBounds(x2, z2)) continue;
+              const c2 = colOf(x2, z2);
+              if (h[c2] < SEA0 || this.massif[c2]) continue;
+              h[c2] = v;
+            }
+            prev = v;
+          }
+          made = true;
+        }
+      }
+      return made;
+    };
+    for (let round = 0; round < 8; round++) {
+      if (!rampUp()) break;
+      settle();
+    }
+
     despeckle();
     wall();
     settle();
@@ -1190,20 +1526,53 @@ export class Terrain {
 
     this.seedLodes(rng);
 
-    // Landing places: the raiders come ashore on the home island only.
+    // Landing places: the raiders come ashore on the home island only, and only where the beacon is
+    // within a night's walk of the water - the heads of the bays. The far shores see none.
+    const walk = new Float32Array(MAP * MAP).fill(-1);
+    {
+      // (Settled in rounds, nearest first: every step costs 1, or 1.414 aslant.)
+      let front = [colOf(sx, sz)];
+      walk[front[0]] = 0;
+      for (let limit = 2; front.length; limit += 2) {
+        const later: number[] = [];
+        for (let qi = 0; qi < front.length; qi++) {
+          const c = front[qi];
+          const d = walk[c];
+          if (d >= limit) {
+            later.push(c);
+            continue;
+          }
+          const x = c % MAP, z = (c / MAP) | 0;
+          for (const [dx, dz] of NEIGH8) {
+            if (!this.inBounds(x + dx, z + dz)) continue;
+            const n = colOf(x + dx, z + dz);
+            if (this.reach[n] !== 1 || Math.abs(h[n] - h[c]) > 1) continue;
+            // (No cutting a corner past a cliff or the water.)
+            if (dx && dz && (this.reach[colOf(x + dx, z)] !== 1 || this.reach[colOf(x, z + dz)] !== 1)) continue;
+            const nd = d + (dx && dz ? 1.414 : 1);
+            if (walk[n] >= 0 && walk[n] <= nd) continue;
+            walk[n] = nd;
+            front.push(n);
+          }
+        }
+        front = later;
+      }
+    }
+    const landings: { c: number; far: number }[] = [];
     for (let z = 1; z < MAP - 1; z++) {
       for (let x = 1; x < MAP - 1; x++) {
         const c = colOf(x, z);
         if (h[c] !== SEA - 1) continue;
+        let far = -1;
         for (const [dx, dz] of NEIGH4) {
           const c2 = colOf(x + dx, z + dz);
-          if (h[c2] === SEA && this.reach[c2] === 1) {
-            this.shore.push(c);
-            break;
-          }
+          if (h[c2] === SEA && this.reach[c2] === 1 && walk[c2] >= 0 && (far < 0 || walk[c2] < far)) far = walk[c2];
         }
+        if (far >= 0) landings.push({ c, far });
       }
     }
+    landings.sort((p, q) => p.far - q.far || p.c - q.c);
+    for (let i = 0; i < landings.length; i++) if (landings[i].far <= LANDING_WALK || i < 60) this.shore.push(landings[i].c);
 
     this.bakeLean();
     // A mountain is rock, and rock stands in crags: its benches are flat and its edges hard from the start.

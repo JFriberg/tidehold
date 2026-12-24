@@ -1,4 +1,4 @@
-// What grows and lies on the rock: wind-bent pines, rowans, flax, boulders, ore outcrops, brimstone
+// What grows and lies on the rock: wind-bent pines, rowans, flax, boulders, ore outcrops, brimglass
 // vents, and the small things underfoot. Also the things that fly and fall: arrows, tar, thrown stone.
 // Everything stands on y = 0 unless it says otherwise.
 import { type Geo, type Skin, ball, boulder, box, cone, cyl, ico, jitter, merge, mesh, model, prism, taper, topTint, tube } from './kit';
@@ -176,8 +176,8 @@ export function oreRock(): Geo {
 }
 
 /**
- * A brimstone vent: a low cracked mound of dark rock round a black mouth, crusted with yellow.
- * It only marks the place - the brimstone itself lies in the rock underneath.
+ * A brimglass vent: a low cracked mound of dark rock round a black mouth, crusted with yellow.
+ * It only marks the place - the brimglass itself lies in the rock underneath.
  */
 export function vent(): Geo {
   const parts: Geo[] = [];
@@ -251,7 +251,7 @@ export function oreLumps(): Geo {
   return model(parts, false);
 }
 
-/** Brimstone laid open: a crust of yellow crystals. Flat, like the ore. */
+/** Brimglass laid open: a crust of yellow crystals. Flat, like the ore. */
 export function brimCrystals(): Geo {
   const parts: Geo[] = [];
   const spots: [number, number, number][] = [[-0.24, 0.22, 0.09], [0.2, 0.25, 0.075], [0.08, -0.2, 0.1], [-0.28, -0.2, 0.065], [0.3, -0.06, 0.07], [0.0, 0.04, 0.08], [-0.08, -0.36, 0.05]];
@@ -395,7 +395,7 @@ export function areaPeg(): Geo {
 /**
  * A rock that has come loose - a boulder whose ground was dug away, or one of the pieces it broke
  * into. One unit in radius, and pale all over (the view tints it: grey stone, rusty ore, yellow
- * brimstone). It has rolled, so it bears no moss; one flank is the brighter stone of a fresh break.
+ * brimglass). It has rolled, so it bears no moss; one flank is the brighter stone of a fresh break.
  */
 export function fallenRock(): Geo {
   const body = boulder(1.95, 1.62, 1.8, 11, 311, { c: [0x8e8a84, 0xb9b4ab], rough: 0.97, vary: 0.12 });

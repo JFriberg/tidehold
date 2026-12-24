@@ -17,7 +17,7 @@ import { LOG, PILE_CAPS } from '../sim/config';
  * The ten materials: what is gathered, made and built with. Weapons and lamps are kept in stores
  * too, but they are drawn from their own models (see arms.ts), not as heaps.
  */
-export type Mat = 'wood' | 'logs' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'gravel' | 'ore' | 'flax';
+export type Mat = 'wood' | 'logs' | 'stone' | 'iron' | 'rope' | 'brim' | 'parts' | 'gravel' | 'ore' | 'flax';
 type ResKind = Mat;
 import { Convex, type Geo, type Skin, ball, boulder, box, cone, cyl, ico, lathe, mesh, model, rnd, taper, torus, tube } from './kit';
 
@@ -116,7 +116,7 @@ function rope(level: number): Geo[] {
   return out;
 }
 
-/** Brimstone: yellow crystals heaped in an open crate, standing well above its sides when full. */
+/** Brimglass: yellow crystals heaped in an open crate, standing well above its sides when full. */
 function brim(level: number): Geo[] {
   const r = rnd(83 + level);
   const out: Geo[] = [];
@@ -145,21 +145,28 @@ function brim(level: number): Geo[] {
   return out;
 }
 
-/** Brimglass: lenses in iron hoops, standing on edge in a slotted rack, lit from inside. */
-function glass(level: number): Geo[] {
+/** A toothed wheel lying flat, centred on the origin: a rim with teeth, two spokes and a hub. */
+export function cog(R: number, t: number, teeth = 8): Geo[] {
+  const out: Geo[] = [torus(R * 0.76, R * 0.2, 12, 4, IRON).scale(1, t / (R * 0.4), 1), cyl(R * 0.26, R * 0.26, t * 1.3, 7, IRON_D)];
+  for (let k = 0; k < teeth; k++) out.push(box(R * 0.3, t, R * 0.24, IRON).translate(R * 0.98, 0, 0).rotateY((k / teeth) * Math.PI * 2));
+  for (const turn of [0, X90]) out.push(box(R * 1.5, t * 0.55, R * 0.16, IRON_D).rotateY(turn + 0.4));
+  return out;
+}
+
+/** Metal parts: what the fitter makes of iron - toothed wheels, laid out in an open tray. */
+function parts(level: number): Geo[] {
+  const r = rnd(97 + level);
   const out: Geo[] = [];
-  const rack: Skin = { c: P.woodTar, rough: 0.9, vary: 0.08 };
-  for (const z of [-0.2, 0.2]) {
-    out.push(box(0.78, 0.07, 0.07, rack).translate(0, 0.035, z));
-    out.push(box(0.78, 0.045, 0.045, rack).translate(0, 0.2, z * 1.45));
-    for (const x of [-0.36, 0.36]) out.push(box(0.05, 0.22, 0.05, rack).translate(x, 0.11, z * 1.45));
+  const tray: Skin = { c: P.woodTar, rough: 0.9, vary: 0.08 };
+  out.push(box(0.78, 0.03, 0.6, tray).translate(0, 0.015, 0));
+  for (const sd of [-1, 1]) {
+    out.push(box(0.78, 0.09, 0.03, tray).translate(0, 0.06, sd * 0.285));
+    out.push(box(0.03, 0.09, 0.6, tray).translate(sd * 0.375, 0.06, 0));
   }
-  const n = [1, 2, 3, 5, 6][level];
+  const n = [1, 2, 4, 6, 8][level];
   for (let i = 0; i < n; i++) {
-    const x = -0.3 + i * 0.12 + (n < 6 ? (6 - n) * 0.06 : 0);
-    out.push(torus(0.185, 0.022, 12, 4, IRON_D).rotateZ(X90).translate(x, 0.24, 0));
-    const lens = lathe([[0, 0.03], [0.1, 0.022], [0.17, 0.0]], 10, { c: [P.wardLight, 0xffffff], glow: 1.3, rough: 0.4, smooth: false }, 'none');
-    out.push(lens.clone().rotateZ(-X90).translate(x, 0.24, 0), lens.rotateZ(X90).translate(x, 0.24, 0));
+    const x = -0.26 + (i % 4) * 0.173 + (r() - 0.5) * 0.02, z = (i < 4 ? -0.13 : 0.13) + (r() - 0.5) * 0.02;
+    for (const g of cog(0.074, 0.03)) out.push(g.rotateY(i * 1.3).translate(x, 0.048, z));
   }
   return out;
 }
@@ -231,10 +238,10 @@ function flax(level: number): Geo[] {
   return out;
 }
 
-const MAKE: Record<ResKind, (level: number) => Geo[]> = { wood: planks, logs, stone, iron, rope, brim, glass, gravel, ore, flax };
+const MAKE: Record<ResKind, (level: number) => Geo[]> = { wood: planks, logs, stone, iron, rope, brim, parts, gravel, ore, flax };
 
 /** The kinds a store can hold, in the order the camp lays them out. */
-export const GOODS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'logs', 'ore', 'flax', 'gravel'];
+export const GOODS: readonly ResKind[] = ['wood', 'stone', 'iron', 'rope', 'brim', 'parts', 'logs', 'ore', 'flax', 'gravel'];
 
 /** How full a store looks, in fifths: 0 a first armful, 4 full. */
 export const fillLevel = (amount: number, cap: number): number => Math.max(0, Math.min(FILL_LEVELS - 1, Math.floor(((amount - 1) * FILL_LEVELS) / cap)));
@@ -321,11 +328,8 @@ export function looseGoods(kind: ResKind, level: number): Geo {
         (i) => 0.055 + (i >= 4 ? 0.09 : 0),
       );
       break;
-    case 'glass':
-      lay(() => {
-        const lens = lathe([[0.15, 0.0], [0.09, 0.02], [0, 0.028]], 10, { c: [P.wardLight, 0xffffff], glow: 1.3, rough: 0.4, smooth: false }, 'none');
-        return model([torus(0.165, 0.02, 12, 4, IRON_D), lens], false);
-      }, (i) => 0.022 + i * 0.034);
+    case 'parts':
+      lay((i) => model(cog(0.13, 0.05), false).rotateY(i * 1.1), (i) => 0.03 + i * 0.045);
       break;
     case 'gravel':
       // Scattered lumps of broken rock: smaller and more of them than a stone or two, and none of them worked.
@@ -599,15 +603,16 @@ function pilePlanks(n: number): Geo[] {
 function pileIron(n: number): Geo[] {
   const out: Geo[] = [];
   const r = rnd(743);
-  const step = 0.312;
+  // (Twelve of them: six courses, and the top one still under the rails.)
+  const step = 0.286;
   for (let k = 0; k < n; k++) {
     const layer = k >> 1;
     const pig = [
-      taper(box(0.46, 0.3, 1.72, IRON, 0.022), 0.72, 0.95),
+      taper(box(0.46, 0.274, 1.72, IRON, 0.022), 0.72, 0.95),
       // The founder's mark, cast into the top.
-      box(0.1, 0.02, 0.34, IRON_D).translate(0, 0.152, 0),
+      box(0.1, 0.02, 0.34, IRON_D).translate(0, 0.139, 0),
     ];
-    for (const g of pig) out.push(g.translate((k & 1 ? 0.47 : -0.47) + (r() - 0.5) * 0.02, D + 0.15 + layer * step, (r() - 0.5) * 0.03).rotateY(layer % 2 ? X90 : 0));
+    for (const g of pig) out.push(g.translate((k & 1 ? 0.47 : -0.47) + (r() - 0.5) * 0.02, D + 0.137 + layer * step, (r() - 0.5) * 0.03).rotateY(layer % 2 ? X90 : 0));
   }
   return out;
 }
@@ -620,9 +625,10 @@ function pileRope(n: number): Geo[] {
   out.push(cyl(0.06, 0.075, 1.74, 6, TAR).translate(0, D + 0.87, 0));
   for (const turn of [0, X90]) out.push(box(1.1, 0.06, 0.12, TAR).rotateY(turn + 0.6).translate(0, D + 0.03, 0));
   out.push(cyl(0.022, 0.022, 0.34, 5, WOOD).rotateZ(X90).translate(0, D + 1.66, 0));
-  const pitch = 0.158;
+  // (Twelve coils to the spindle.)
+  const pitch = 0.134;
   for (let k = 0; k < n; k++) {
-    const tube = 0.082 + r() * 0.01;
+    const tube = 0.07 + r() * 0.008;
     const ring = torus(0.58 + (r() - 0.5) * 0.05, tube, 12, 5, { c: mix(P.rope, P.linen, k % 2 ? 0.55 : 0.1 + r() * 0.2), rough: 1 });
     out.push(ring.rotateY(r() * 6).translate((r() - 0.5) * 0.05, D + 0.085 + k * pitch, (r() - 0.5) * 0.05));
   }
@@ -656,42 +662,18 @@ function pileFlax(n: number): Geo[] {
   return out;
 }
 
-/** Brimglass: lenses bound in iron, leaning on both faces of an A-frame, lit from inside. */
-function pileGlass(n: number): Geo[] {
+/** Metal parts: toothed wheels stood on edge in a slotted cradle, six to a row - the fitter's work, ready for a machine. */
+function pileParts(n: number): Geo[] {
   const out: Geo[] = [];
-  const foot = 0.6, apex = 1.72; // the frame's legs stand this far out and meet this high
-  const lean = Math.atan2(foot, apex - 0.04);
-  for (const sx of [-0.84, 0.84]) {
-    for (const sz of [-1, 1]) {
-      const len = Math.hypot(foot, apex);
-      out.push(box(0.06, len, 0.06, WOOD_D).rotateX(sz * lean).translate(sx, D + apex / 2, (sz * foot) / 2));
-    }
-    out.push(box(0.05, 0.05, 0.8, WOOD_D).translate(sx, D + 0.62, 0));
+  const r = rnd(659);
+  for (const z of [-0.44, 0.44]) {
+    for (const dz of [-0.2, 0.2]) out.push(box(1.74, 0.09, 0.09, WOOD_D).translate(0, D + 0.045, z + dz));
+    for (const x of [-0.84, 0.84]) out.push(box(0.07, 0.22, 0.56, WOOD_D).translate(x, D + 0.11, z));
   }
-  out.push(box(1.8, 0.07, 0.07, WOOD_D).translate(0, D + apex, 0));
-  // On each face two ledges for the lenses to stand on, and a batten behind their middles.
-  const rows = [0.1, 0.86];
-  const zAt = (y: number): number => foot * (1 - y / apex);
-  for (const sz of [-1, 1]) for (const y of rows) out.push(box(1.74, 0.045, 0.1, WOOD).translate(0, D + y, sz * (zAt(y) + 0.03)));
-  // Where each lens goes: three on a lower ledge, two on an upper one, one face and then the other.
-  const slots: [number, number, number, number][] = [];
-  for (const [row, xs] of [[0, [0, -0.57, 0.57]], [1, [-0.3, 0.3]]] as const) for (const x of xs) for (const sz of [1, -1]) slots.push([x, row, sz, x === 0 ? 0.035 : 0]);
-  const R = 0.3;
+  const R = 0.33;
   for (let k = 0; k < n; k++) {
-    const [x, row, sz, proud] = slots[k];
-    // An iron hoop with the glass domed inside it; the glass is lit, the hoop keeps one lens apart from the next.
-    const lens: Geo[] = [
-      lathe([[R, -0.02], [R, 0.036], [R - 0.055, 0.036]], 10, IRON_D, 'none'),
-      lathe([[R - 0.055, 0.03], [0.14, 0.052], [0, 0.062]], 10, { c: [mix(P.wardLight, 0x9a8a5a, 0.35), P.wardLight], glow: 0.5, rough: 0.35, smooth: false }, 'none'),
-      disc(R - 0.01, 10, { c: mix(P.wardLight, 0x9a8a5a, 0.4), glow: 0.3, rough: 0.4 }).rotateX(Math.PI).translate(0, -0.02, 0),
-    ];
-    // Lying flat with its face up; stand it against the frame, face out.
-    const cy = rows[row] + 0.0225 + R * Math.cos(lean);
-    for (const g of lens) {
-      g.translate(0, 0.03 + proud, 0).rotateX(X90 - lean).translate(x, D + cy, zAt(cy) + 0.03);
-      if (sz < 0) g.rotateY(Math.PI);
-      out.push(g);
-    }
+    const x = -0.675 + (k >> 1) * 0.27, z = k & 1 ? 0.44 : -0.44;
+    for (const g of cog(R, 0.1, 10)) out.push(g.rotateY(r() * 6).rotateZ(X90).rotateY((r() - 0.5) * 0.1).translate(x, D + R + 0.06, z));
   }
   return out;
 }
@@ -763,7 +745,7 @@ function pileGravel(level: number): Geo[] {
   return out;
 }
 
-/** Ore: great rust-red lumps with a glint of metal in them, piled loose: one lump for every load. */
+/** Ore: great rust-red lumps with a glint of metal in them, piled loose: two lumps for every load brought. */
 function pileOre(n: number): Geo[] {
   const out: Geo[] = [];
   const r = rnd(881);
@@ -786,13 +768,18 @@ function pileOre(n: number): Geo[] {
   return out;
 }
 
-/** Brimstone: tall yellow crystals standing out of a tarred trough, bright in the dark. */
+/** Brimglass: tall yellow crystals standing out of a tarred trough, bright in the dark. */
 function pileBrim(level: number): Geo[] {
+  return [...bin(1, TAR), ...brimHeap(level)];
+}
+
+/** The heap of brimglass itself, without the trough it stands in. */
+function brimHeap(level: number): Geo[] {
   const r = rnd(907 + level);
   const edge = [0.05, 0.12, 0.2, 0.26, 0.3][level - 1];
   const peak = [0.2, 0.42, 0.68, 0.94, 1.18][level - 1];
   const h = heap(edge, peak, 911 + level, { c: [P.brimDark, P.brim], rough: 0.8, vary: 0.14 });
-  const out: Geo[] = [...bin(1, TAR), h.geo];
+  const out: Geo[] = [h.geo];
   const n = 1 + level * 5;
   for (let i = 0; i < n; i++) {
     const a = r() * Math.PI * 2;
@@ -813,17 +800,28 @@ function pileBrim(level: number): Geo[] {
 
 /**
  * How many pictures a stockpile of each material has between empty and full. Where the material
- * can be counted - logs, blocks, boards, pigs, hanks, sheaves, lenses, lumps of ore - there is one
- * for every piece, so the stack shows exactly what is in it.
+ * can be counted - logs, blocks, boards, pigs, hanks, toothed wheels - there is one for every piece,
+ * so the stack shows exactly what is in it. What comes by the load (sheaves, lumps of ore) shows
+ * two for every load; gravel and brimglass are heaps that grow.
  */
-export const PILE_LEVELS: Record<ResKind, number> = { logs: 4, stone: 4, wood: 12, iron: 10, rope: 10, flax: 10, glass: 10, ore: 10, gravel: 5, brim: 5 };
+export const PILE_LEVELS: Record<ResKind, number> = { logs: 4, stone: 4, wood: 12, iron: 12, rope: 12, flax: 8, parts: 12, ore: 8, gravel: 5, brim: 5 };
 
 /** Which picture shows `n` of a material in a stockpile: 0 is empty (draw nothing), PILE_LEVELS[kind] is full. */
 export const pileLevel = (kind: ResKind, n: number): number =>
   n <= 0 ? 0 : Math.max(1, Math.min(PILE_LEVELS[kind], Math.ceil((n * PILE_LEVELS[kind]) / PILE_CAPS[kind])));
 
+/**
+ * What lies in one of a furnace's two bins - ore, or brimglass - at one of four levels, a load to
+ * each: the same lumps and crystals as on a stockpile, at the size they have there and without the
+ * stockpile's own bin. (The furnace brings them down to the size of its bins.)
+ */
+export function hopperGoods(kind: 'ore' | 'brim', level: number): Geo {
+  const lv = Math.max(1, Math.min(4, Math.round(level)));
+  return model(kind === 'ore' ? pileOre(lv * 2) : brimHeap(lv + 1), { ground: D, dist: 0.3, strength: 0.6 });
+}
+
 const PILE_MAKE: Record<ResKind, (level: number) => Geo[]> = {
-  logs: pileLogs, stone: pileStone, wood: pilePlanks, iron: pileIron, rope: pileRope, flax: pileFlax, glass: pileGlass, ore: pileOre, gravel: pileGravel, brim: pileBrim,
+  logs: pileLogs, stone: pileStone, wood: pilePlanks, iron: pileIron, rope: pileRope, flax: pileFlax, parts: pileParts, ore: pileOre, gravel: pileGravel, brim: pileBrim,
 };
 
 /**

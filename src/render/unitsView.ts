@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { BT, LAMP_BLOCK, ROLES, UNITS, type ResKind, type Role, DRAWN } from '../sim/config';
+import { BT, LAMP_BLOCK, ROLES, UNITS, WEAPONS, isFighter, type ResKind, type Role, DRAWN } from '../sim/config';
 import type { Game } from '../sim/game';
-import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, groundLift, type Unit } from '../sim/units';
+import { JUMP_PREP, SEG_CLIMB, SEG_DROP, SEG_HOP, SEG_JUMP, SEG_LADDER, groundLift, type Unit } from '../sim/units';
 import { artMaterial } from '../art/kit';
 import { deviceObject } from '../art/machines';
 import { LOAD, RIG, SEAT, TOOL, crewArm, crewBody, crewLeg, mouthOrgan, pipe, shield, stool, whittledHorse, whittlingKnife } from '../art/folk';
@@ -40,7 +40,9 @@ const EMBER = new THREE.Color(1.7, 0.6, 0.22);
 /** A raider in a ward's light: bleached, as if seen at noon. */
 const SEARED = new THREE.Color(1.9, 1.75, 1.15);
 /** What is carried in a basket. (A lamp is carried as the lamp itself, on the back.) */
-const LOADS = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax', 'blade', 'bow'] as const;
+const LOADS = ['wood', 'stone', 'iron', 'rope', 'brim', 'parts', 'gravel', 'logs', 'ore', 'flax', 'halberd', 'sword', 'crossbow', 'bow'] as const;
+/** The clothes that go with each kit of arms, by the number the game keeps for them (0: a worker's own). */
+const GARB: readonly Role[] = ['builder', 'halberdier', 'archer', 'knight', 'arbalist'];
 
 /** A part's place on its parent: position, then rotation about x, y, z (applied z first), then scale. */
 function local(out: THREE.Matrix4, px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
@@ -194,7 +196,7 @@ export class UnitsView {
       if (u.hurt > 0) COL.lerp(HURT, Math.min(1, u.hurt * 4));
 
       const seg = moving ? u.seg : null;
-      const climbing = seg !== null && seg.kind === SEG_CLIMB;
+      const climbing = seg !== null && (seg.kind === SEG_CLIMB || seg.kind === SEG_LADDER);
       // A jump: how far through it, 0..1 (or -1 when not jumping).
       const jump = seg !== null && seg.kind === SEG_JUMP ? Math.min(1, seg.t / seg.dur) : -1;
       let squash = 1;
@@ -323,7 +325,7 @@ export class UnitsView {
 
   private crew(u: Unit, a: Anim, time: number, strike: number, windup: number, climbing: boolean, moving: boolean, jump: number): void {
     // One of the watch who has no weapon yet works with a builder's hands and mallet (and in a builder's clothes).
-    const role = (u.role === 'guard' || u.role === 'archer') && !u.armed ? 'builder' : u.role;
+    const role = isFighter(u.role) && !u.armed ? 'builder' : u.role;
     const sw = Math.sin(a.phase) * a.walk;
     const breathe = Math.sin(time * 1.7 + u.seed * 9) * 0.04;
     const twoHanded = role === 'woodcutter' || role === 'quarrier' || role === 'miner';
@@ -331,7 +333,7 @@ export class UnitsView {
     // Arm angles about x: negative swings forward and up. Splay: positive opens away from the body.
     let armR = sw * 0.5 - 0.1 + breathe, armL = -sw * 0.55 - breathe;
     let splayR = 0.1, splayL = 0.1;
-    let tilt = -0.55; // the tool rests pointing forward and a little up
+    let tilt = role === 'halberdier' ? -1.2 : -0.55; // the tool rests pointing forward and a little up (a halberd, at the slope)
     let turn = 0; // the shield, turned to the front
 
     if (u.rag) {
@@ -370,13 +372,31 @@ export class UnitsView {
       armR += (-1.25 + 0.5 * strike - armR) * k;
       splayR += (-0.5 - splayR) * k;
       splayL += (-0.12 - splayL) * k;
-    } else if (role === 'guard') {
+    } else if (role === 'arbalist') {
+      // The crossbow comes up level, the left hand under the stock; it kicks on the shot.
+      const k = a.aim;
+      armR += (-1.3 + 0.3 * strike - armR) * k;
+      armL += (-1.2 - armL) * k;
+      splayR += (-0.3 - splayR) * k;
+      splayL += (-0.5 - splayL) * k;
+      tilt += (1.3 - 0.25 * strike - tilt) * k;
+    } else if (role === 'knight') {
       const k = a.aim;
       armL += (-0.85 - armL) * k;
       turn = 1.15 * k;
       armR += (-2.3 - armR) * windup * (1 - strike);
       armR += (-0.75 - armR) * strike;
       tilt += (0.45 - tilt) * strike + (-0.9 - tilt) * windup * (1 - strike);
+    } else if (role === 'halberdier') {
+      // Both hands on the shaft: lowered to the guard when something is near, swung up and brought down in a long chop.
+      const k = a.aim;
+      tilt += (-0.55 - tilt) * k;
+      armL += (-1.0 - armL) * k;
+      splayL += (-0.45 - splayL) * k;
+      armR += (-0.55 - armR) * k;
+      armR += (-2.2 - armR) * windup * (1 - strike);
+      armR += (-0.8 - armR) * strike;
+      tilt += (0.45 - tilt) * strike + (-1.1 - tilt) * windup * (1 - strike);
     } else if (u.work > 0 && !moving && u.task !== null && u.task.t === 'craft') {
       const shop = this.game.world.blocks[u.task.block]?.type;
       const beat = Math.sin(u.work * 9.5);
@@ -449,7 +469,7 @@ export class UnitsView {
 
     const r = RIG;
     // The clothes follow the weapon: the watch's go on at the rack, and come off there when it is hung back.
-    const worn: Role = u.garb === 1 ? 'guard' : u.garb === 2 ? 'archer' : u.role === 'guard' || u.role === 'archer' ? 'builder' : u.role;
+    const worn: Role = u.garb > 0 ? (GARB[u.garb] ?? 'builder') : isFighter(u.role) ? 'builder' : u.role;
     this.put(this.body.get(worn)!, local(L, 0, 0, 0));
     this.put(this.leg, local(L, r.hipX, r.hipY, 0, legL));
     this.put(this.leg, local(L, -r.hipX, r.hipY, 0, legR));
@@ -459,7 +479,7 @@ export class UnitsView {
     if (role === 'archer') {
       local(L, 0, -r.armLen, 0);
       this.put(this.tool.get(role)!, M.multiplyMatrices(H, L));
-    } else if (role === 'guard') {
+    } else if (role === 'knight') {
       local(L, 0.07, -0.2, 0.01, 0, -turn, 0);
       this.put(this.shield, M.multiplyMatrices(H, L));
     }
@@ -494,7 +514,7 @@ export class UnitsView {
       const pool = (u.kit !== BT.None ? this.load.kit : this.load[u.carry ?? 'stone']) ?? this.load.kit!;
       // A log is one whole log at its true size, carried lengthways; a basket shows how full it is.
       const log = u.kit === BT.None && u.carry === 'logs';
-      const single = u.kit !== BT.None || log || u.carry === 'blade' || u.carry === 'bow';
+      const single = u.kit !== BT.None || log || (u.carry !== null && WEAPONS.includes(u.carry));
       const n = single ? 1 : Math.min(1.5, 0.75 + 0.25 * Math.min(3, u.carryN));
       this.put(pool, local(L, r.creel[0], r.creel[1], r.creel[2], 0, log ? 0 : u.seed * 6, 0, 1, n, 1));
     }

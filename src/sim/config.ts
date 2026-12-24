@@ -38,32 +38,40 @@ export const M_ORE = 5;
 export const M_BRIM = 6;
 
 // ---- materials --------------------------------------------------------------------------------------
-// Four things come out of the island raw and are worked up before anything can be made of them:
-// logs into planks, flax into rope, ore (with brimstone) into iron - each in a workshop - and gravel,
-// the broken rock of the diggings, which is set into blocks of stone wherever ten of it are stored together.
-// In the code `wood` is always planks, `stone` is always dressed blocks and `iron` is always smelted iron.
-// A fifth thing is made from two that were already worked: brimglass, the lit heart of every ward,
-// cast from iron and brimstone at a lamp bench (`glass` in the code).
+// Five things come out of the island raw: logs, flax, and from the rock gravel, ore and brimglass (a
+// glassy yellow mineral that burns: `brim` in the code). Logs are sawn into planks and flax is worked
+// into rope, each in a workshop with a hand at it. Gravel is set into long stones wherever a stockpile
+// is full of it. Ore is smelted into iron, with brimglass for the fire, in a furnace that works by
+// itself and only has to be fed. In the code `wood` is always planks, `stone` is always dressed stone
+// and `iron` is always smelted iron. Metal parts (`parts`) are filed from iron at a fitter's bench.
 // Soil is not a material at all: what is dug out of it is thrown aside.
 //
-// Some things are made to be used whole, and are stored like materials until they are: the weapons
-// (a blade for a guard, a bow for an archer), which hang on weapon racks, and the lamps of the ward
-// family, which are put together at the lamp bench and stand on a stockpile until they are set up.
+// What comes out of the ground is carried and stored by the load: a cube of rock, a cell of a lode, a
+// cut stand of flax is one load in the hands, and a load is LOAD of the stuff where it is stored.
+//
+// Some things are made to be used whole, and are stored like materials until they are: the arms of
+// the four fighting trades, which hang on weapon racks, and the lamps of the ward family, which stand
+// on a stockpile until they are set up. All of them are made to order: a bench makes what the keeper
+// has asked of it, and nothing else.
 export type ResKind =
-  | 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'glass' | 'gravel' | 'logs' | 'ore' | 'flax'
-  | 'blade' | 'bow' | 'relay' | 'sear' | 'spark' | 'mend' | 'kindle';
+  | 'wood' | 'stone' | 'iron' | 'rope' | 'brim' | 'parts' | 'gravel' | 'logs' | 'ore' | 'flax'
+  | 'halberd' | 'sword' | 'crossbow' | 'bow' | 'relay' | 'sear' | 'spark' | 'mend' | 'kindle';
 /** What blueprints are built from: materials, and the lamps that are set up whole. */
-export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'logs', 'relay', 'sear', 'spark', 'mend', 'kindle'] as const;
+export const SPEND = ['wood', 'stone', 'iron', 'rope', 'brim', 'parts', 'logs', 'relay', 'sear', 'spark', 'mend', 'kindle'] as const;
 export type SpendKind = (typeof SPEND)[number];
 export const ALL_RES: readonly ResKind[] = [
-  'wood', 'stone', 'iron', 'rope', 'brim', 'glass', 'gravel', 'logs', 'ore', 'flax', 'blade', 'bow', 'relay', 'sear', 'spark', 'mend', 'kindle',
+  'wood', 'stone', 'iron', 'rope', 'brim', 'parts', 'gravel', 'logs', 'ore', 'flax', 'halberd', 'sword', 'crossbow', 'bow', 'relay', 'sear', 'spark', 'mend', 'kindle',
 ];
+/** What comes out of the ground by the load. */
+export const BULK: readonly ResKind[] = ['gravel', 'ore', 'brim', 'flax'];
+/** One load of it: what a cube of rock, a cell of a lode or a cut stand of flax comes to where it is stored. */
+export const LOAD = 20;
 /**
  * Who gets a free stockpile first when more kinds want one than there are stockpiles: the order a new
  * hold needs them in. Planks come first (all but the first stockpiles are built from stored planks).
  */
 export const STORE_ORDER: readonly ResKind[] = [
-  'wood', 'gravel', 'stone', 'flax', 'logs', 'rope', 'ore', 'brim', 'iron', 'glass', 'relay', 'sear', 'spark', 'mend', 'kindle', 'blade', 'bow',
+  'wood', 'gravel', 'stone', 'flax', 'logs', 'rope', 'ore', 'brim', 'parts', 'iron', 'relay', 'sear', 'spark', 'mend', 'kindle', 'halberd', 'sword', 'crossbow', 'bow',
 ];
 /**
  * What the crew are called: sixty-one small names (a prime number of them, so that any stride through
@@ -80,18 +88,20 @@ export const CREW_NAMES: readonly string[] = [
 /** A sawhorse: how many logs may lie ready at it. The crew carries felled logs straight to it while it has planks to saw for. */
 export const SAWHORSE = { ready: 3 };
 export type Cost = Partial<Record<SpendKind, number>>;
-/** The weapons: they hang on weapon racks, and nowhere else. */
-export const WEAPONS: readonly ResKind[] = ['blade', 'bow'];
+/** The arms of the four fighting trades: they hang on weapon racks, and nowhere else. */
+export const WEAPONS: readonly ResKind[] = ['halberd', 'sword', 'crossbow', 'bow'];
 /** The lamps as they are stored, before they are set up. */
 export const LAMP_ITEMS: readonly ResKind[] = ['relay', 'sear', 'spark', 'mend', 'kindle'];
 
 export const RES_NAME: Record<ResKind, string> = {
-  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimstone', glass: 'brimglass', gravel: 'gravel', logs: 'logs', ore: 'ore', flax: 'flax',
-  blade: 'blades', bow: 'bows', relay: 'relay lamps', sear: 'sear wards', spark: 'spark wards', mend: 'mend wards', kindle: 'kindling wards',
+  wood: 'planks', stone: 'stone', iron: 'iron', rope: 'rope', brim: 'brimglass', parts: 'metal parts', gravel: 'gravel', logs: 'logs', ore: 'ore', flax: 'flax',
+  halberd: 'halberds', sword: 'swords and shields', crossbow: 'crossbows', bow: 'bows',
+  relay: 'relay lamps', sear: 'sear wards', spark: 'spark wards', mend: 'mend wards', kindle: 'kindling wards',
 };
 /** One of it, for the things that are counted singly. */
 export const RES_ONE: Partial<Record<ResKind, string>> = {
-  blade: 'blade', bow: 'bow', relay: 'relay lamp', sear: 'sear ward', spark: 'spark ward', mend: 'mend ward', kindle: 'kindling ward', wood: 'plank', logs: 'log',
+  halberd: 'halberd', sword: 'sword and shield', crossbow: 'crossbow', bow: 'bow', parts: 'metal part',
+  relay: 'relay lamp', sear: 'sear ward', spark: 'spark ward', mend: 'mend ward', kindle: 'kindling ward', wood: 'plank', logs: 'log',
 };
 export const resText = (kind: ResKind, n: number): string => `${n} ${n === 1 ? RES_ONE[kind] ?? RES_NAME[kind] : RES_NAME[kind]}`;
 
@@ -172,6 +182,18 @@ export enum BT {
   Pier = 42,
   /** A squat round post. */
   Bollard = 43,
+  /** The armourer's bench: arms for halberdiers, knights and arbalists. */
+  Armoury = 44,
+  /** The bowyer's bench: bows, each with its quiver. */
+  Bowyer = 45,
+  /** The fitter's bench: metal parts, for crossbows and war machines. */
+  Fitter = 46,
+  /** A plank door, one cell wide and two high. `dir` even: it closes a way that runs along z; odd: along x. */
+  Door = 47,
+  /** A gate all of iron, two cells wide and two high. */
+  IronGate = 48,
+  /** Stairs two cells wide. `dir` 0-3 is the way they climb; the second cell lies to the side. */
+  LongStairs = 49,
 }
 
 /** Is this one of the shaped stones (drawn from the masonry kit, turned by `dir`)? */
@@ -257,8 +279,8 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Long]: {
     type: BT.Long, key: 'long', name: 'Long stone',
-    desc: 'One stone two cells long, set in one go: it ties a wall together, and laid across two posts it closes the gap between them. As strong as two blocks, and costs two. R turns it.',
-    cost: { stone: 2 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
+    desc: 'One stone two cells long, set in one go: it ties a wall together, and laid across two posts it closes the gap between them. As strong as two blocks, and made from one stone like any other. Z turns it.',
+    cost: { stone: 1 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
   },
   [BT.Wood]: {
     type: BT.Wood, key: 'wood', name: 'Timber block',
@@ -267,7 +289,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Corner]: {
     type: BT.Corner, key: 'corner', name: 'Rounded stone',
-    desc: 'A stone block with one corner rounded off, for the corners of towers and the ends of walls. As strong as any other stone. R / F turn it.',
+    desc: 'A stone block with one corner rounded off, for the corners of towers and the ends of walls. As strong as any other stone. Z turns it.',
     cost: { stone: 1 }, hp: 240, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.3,
   },
   [BT.Pillar]: {
@@ -277,7 +299,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Winder]: {
     type: BT.Winder, key: 'winder', name: 'Corner stairs',
-    desc: 'A flight that turns a quarter as it climbs, so that stairs can wind up round a tower. R turns it, F swaps the hand it turns to. Like all stairs it needs something under it.',
+    desc: 'A flight that turns a quarter as it climbs, so that stairs can wind up round a tower. Z turns it, Shift+Z swaps the hand it turns to. Like all stairs it needs something under it.',
     cost: { stone: 1 }, hp: 160, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: false, buildTime: 0.3,
   },
   [BT.Stairs]: {
@@ -285,10 +307,25 @@ export const BLOCKS: Record<number, BlockDef> = {
     desc: 'The crew walks up and down stairs at full pace. Without them every level is a jump, one block at a time, and slower with a load. Drag from the bottom step to the top: the flight is filled in underneath.',
     cost: { stone: 1 }, hp: 160, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: true, buildTime: 0.3,
   },
+  [BT.LongStairs]: {
+    type: BT.LongStairs, key: 'longstairs', name: 'Long stairs',
+    desc: 'A flight two cells wide, in one piece: two of the crew pass each other on it without getting in each other\'s way. Made from one stone, like any other stairs. Drag from the bottom step to the top; Z turns it.',
+    cost: { stone: 1 }, hp: 320, flags: F_DEVICE | F_STAIR, span: 0, density: 2.2, breakCost: 0, stack: 1, drag: true, buildTime: 0.4, dims: [1, 1, 2],
+  },
+  [BT.Door]: {
+    type: BT.Door, key: 'door', name: 'Door',
+    desc: 'A plank door, one cell wide and two high. Your crew walks through it; raiders have to break it, and it does not take them long. A wall can run on over the top of it. Z turns it.',
+    cost: { wood: 3 }, hp: 130, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 6, stack: 1, drag: false, buildTime: 0.6, dims: [1, 2, 1],
+  },
   [BT.Gate]: {
     type: BT.Gate, key: 'gate', name: 'Gate',
-    desc: 'A double gate, two cells wide and two high, in one piece. Your crew walks through it; raiders have to break it. A wall can run on over the top of it. R turns it.',
-    cost: { wood: 8 }, hp: 340, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 12, stack: 1, drag: false, buildTime: 0.9, dims: [2, 2, 1],
+    desc: 'A double gate of timber bound with iron, two cells wide and two high, in one piece. Your crew walks through it; raiders have to break it. A wall can run on over the top of it. Z turns it.',
+    cost: { wood: 8, iron: 2 }, hp: 420, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 0.8, breakCost: 12, stack: 1, drag: false, buildTime: 0.9, dims: [2, 2, 1],
+  },
+  [BT.IronGate]: {
+    type: BT.IronGate, key: 'irongate', name: 'Reinforced gate',
+    desc: 'A double gate all of iron, two cells wide and two high: plate on a riveted frame. Your crew walks through it; raiders are a long time breaking it. A wall can run on over the top of it. Z turns it.',
+    cost: { iron: 10 }, hp: 1100, flags: F_SOLID_E | F_SUPPORT | F_STRUCT, span: 1, density: 3.2, breakCost: 26, stack: 1, drag: false, buildTime: 1.2, dims: [2, 2, 1],
   },
   [BT.Span]: {
     type: BT.Span, key: 'span', name: 'Bridge span',
@@ -297,7 +334,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Depot]: {
     type: BT.Depot, key: 'depot', name: 'Stockpile',
-    desc: 'A stack two cells square and two high, for one kind of thing - whatever is set down on it first: 4 logs, 12 planks, 10 gravel (which is set into 4 blocks of stone as soon as it is all there), 4 lamps of one kind, or 10 of anything else. Everything the crew builds with is taken from a stockpile, and only from there. It takes two planks - what one log gives - and the first ones are made from planks lying by the sawhorse. Drag out a yard; aisles are left between the stacks.',
+    desc: 'A stack two cells square and two high, for one kind of thing - whatever is set down on it first: 4 logs, 12 planks, 80 gravel, ore, brimglass or flax (four loads: every cube of rock dug is one load, and so is every cut stand of flax), 4 lamps of one kind, or 12 of anything else. A stockpile full of gravel is set into 4 long stones. Everything the crew builds with is taken from a stockpile, and only from there. It takes two planks - what one log gives - and the first ones are made from planks lying by the sawhorse. Drag out a yard; aisles are left between the stacks.',
     cost: { wood: 2 }, hp: 80, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: true, buildTime: 0.5, size: 2,
   },
   [BT.Loop]: {
@@ -332,8 +369,8 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.LongBay]: {
     type: BT.LongBay, key: 'longbay', name: 'Long bay stone',
-    desc: 'A bay stone two cells long, set in one go: one shallow curve over both cells. As strong as two blocks, and costs two. Z turns it.',
-    cost: { stone: 2 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
+    desc: 'A bay stone two cells long, set in one go: one shallow curve over both cells. As strong as two blocks, from one stone. Z turns it.',
+    cost: { stone: 1 }, hp: 480, flags: STRUCT, span: 2, density: 2.4, breakCost: 14, stack: 1, drag: true, buildTime: 0.45, dims: [2, 1, 1],
   },
   [BT.RoundEnd]: {
     type: BT.RoundEnd, key: 'roundend', name: 'Round end',
@@ -387,7 +424,7 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Rack]: {
     type: BT.Rack, key: 'rack', name: 'Weapon rack',
-    desc: 'Holds four weapons of one kind: blades, forged at a furnace, or bows, made at a sawhorse. A guard takes a blade from the nearest rack and an archer a bow, and each hangs it back when turned to other work. Without a weapon they do not fight. Two cells long; Z turns it.',
+    desc: 'Holds four of one kind of arms: halberds, swords and shields or crossbows from the armourer\'s bench, or bows from the bowyer\'s. A fighter takes theirs from the nearest rack, and hangs it back when turned to other work. Without arms they do not fight. Two cells long; Z turns it.',
     cost: { wood: 3 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.5, dims: [2, 1, 1],
   },
   [BT.Sawhorse]: {
@@ -397,28 +434,28 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Loom]: {
     type: BT.Loom, key: 'loom', name: 'Loom',
-    desc: 'A frame two cells long. Flax is worked into rope here: bowstrings, bridge ropes, and the springs of war machines. Z turns it.',
+    desc: 'A frame two cells long. Flax is worked into rope here, four ropes from every load of flax: bowstrings, bridge ropes, and the springs of war machines. Z turns it.',
     cost: { wood: 6 }, hp: 50, flags: DEVICE, span: 0, density: 0.7, breakCost: 3, stack: 1, drag: false, buildTime: 0.6, dims: [2, 1, 1],
   },
   [BT.Furnace]: {
     type: BT.Furnace, key: 'furnace', name: 'Furnace',
-    desc: 'A stone furnace two cells square and two high. Ore is smelted into iron here; every charge of three ore burns one brimstone.',
-    cost: { stone: 10 }, hp: 140, flags: DEVICE, span: 0, density: 2.2, breakCost: 6, stack: 1, drag: false, buildTime: 0.8, size: 2,
+    desc: 'A stone furnace two cells square and two high. It smelts by itself: 10 ore and 10 brimglass make one bar of iron, every 30 seconds, set down on the stone plate in front of it. It holds 80 ore and 80 brimglass - the crew keeps it fed from the stockpiles - and 8 bars on the plate; with the plate full it waits. Iron is taken from the plate for whatever needs it.',
+    cost: { stone: 8 }, hp: 140, flags: DEVICE, span: 0, density: 2.2, breakCost: 6, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Ballista]: {
     type: BT.Ballista, key: 'ballista', name: 'Ballista',
-    desc: 'A great crossbow on a carriage two cells square and two high. Fires a heavy bolt on its own, then takes a very long time to wind back. Needs a clear line of fire - put it up high.',
-    cost: { wood: 8, iron: 6, rope: 2 }, hp: 70, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
+    desc: 'A great crossbow on a carriage two cells square and two high. Fires a heavy bolt on its own, then takes a very long time to wind back. Needs a clear line of fire - put it up high. Its lock is one metal part, from the fitter\'s bench.',
+    cost: { wood: 8, rope: 2, parts: 1 }, hp: 70, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Catapult]: {
     type: BT.Catapult, key: 'catapult', name: 'Catapult',
-    desc: 'An engine two cells square and two high. Hurls boulders in a high arc over your own walls. Slow, long range, cannot hit close targets.',
-    cost: { wood: 10, stone: 6, iron: 8, rope: 3 }, hp: 80, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
+    desc: 'An engine two cells square and two high. Hurls boulders in a high arc over your own walls. Slow, long range, cannot hit close targets. Its windlass and trigger are two metal parts, from the fitter\'s bench.',
+    cost: { wood: 10, stone: 4, rope: 3, parts: 2 }, hp: 80, flags: DEVICE, span: 0, density: 0.9, breakCost: 5, stack: 1, drag: false, buildTime: 0.8, size: 2,
   },
   [BT.Keg]: {
     type: BT.Keg, key: 'keg', name: 'Powder keg',
-    desc: 'Packed with brimstone. Goes off when a raider comes close and blasts units, blocks and ground alike - keep it away from your own walls.',
-    cost: { wood: 3, brim: 2 }, hp: 14, flags: DEVICE, span: 0, density: 0.8, breakCost: 1, stack: 1, drag: false, buildTime: 0.4,
+    desc: 'Packed with a load of brimglass, ground fine. Goes off when a raider comes close and blasts units, blocks and ground alike - keep it away from your own walls.',
+    cost: { wood: 3, brim: 20 }, hp: 14, flags: DEVICE, span: 0, density: 0.8, breakCost: 1, stack: 1, drag: false, buildTime: 0.4,
   },
   [BT.Spikes]: {
     type: BT.Spikes, key: 'spikes', name: 'Spikes',
@@ -432,8 +469,23 @@ export const BLOCKS: Record<number, BlockDef> = {
   },
   [BT.Bench]: {
     type: BT.Bench, key: 'bench', name: 'Lamp bench',
-    desc: 'A bench two cells long. Brimglass is cast here, the lit heart of every ward: one iron and three brimstone each. It is only cast when a blueprint is waiting for it.',
-    cost: { wood: 4, stone: 4 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
+    desc: 'A bench two cells long, where the lamps of the ward family are made: a bar of iron for the frame, and brimglass for the lens - a little for a relay or a sear ward, a great deal for a kindling ward. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    cost: { wood: 4, stone: 2 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
+  },
+  [BT.Armoury]: {
+    type: BT.Armoury, key: 'armoury', name: 'Armourer\'s bench',
+    desc: 'A bench two cells long, with an anvil: arms for those who fight hand to hand, and crossbows. A halberd and a helm, a sword with shield and full helm, or a crossbow, which needs metal parts. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    cost: { wood: 4, stone: 2 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
+  },
+  [BT.Bowyer]: {
+    type: BT.Bowyer, key: 'bowyer', name: 'Bowyer\'s bench',
+    desc: 'A shaving bench two cells long: bows, each with its quiver, from two planks and a rope. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    cost: { wood: 5 }, hp: 50, flags: DEVICE, span: 0, density: 0.8, breakCost: 3, stack: 1, drag: false, buildTime: 0.6, dims: [2, 1, 1],
+  },
+  [BT.Fitter]: {
+    type: BT.Fitter, key: 'fitter', name: 'Fitter\'s bench',
+    desc: 'A bench two cells long, with a vice: iron is filed into metal parts here - locks, pawls and trunnions. A crossbow takes two, a ballista one, a catapult two. Nothing is made here unasked: click the bench and add what you want made, up to eight at a time. Z turns it.',
+    cost: { wood: 3, stone: 3 }, hp: 60, flags: DEVICE, span: 0, density: 1.2, breakCost: 3, stack: 1, drag: false, buildTime: 0.7, dims: [2, 1, 1],
   },
   [BT.Relay]: {
     type: BT.Relay, key: 'relay', name: 'Relay lamp',
@@ -499,33 +551,56 @@ export const isWide = (type: BT): boolean => {
   return e[0] * e[1] * e[2] > 1;
 };
 /** The pieces that are turned by hand with R before they are set (a quarter at a time): the way they lie matters. */
-export const TURNS_FLAT: readonly BT[] = [BT.Long, BT.Gate, BT.Sawhorse, BT.Rack, BT.Loom, BT.Bench];
+export const TURNS_FLAT: readonly BT[] = [BT.Long, BT.Door, BT.Gate, BT.IronGate, BT.Sawhorse, BT.Rack, BT.Loom, BT.Furnace, BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
+/** Of those, the ones with a front: turned, they face one of four ways (a stone, a door or a gate is the same from both sides). */
+export const FACES: readonly BT[] = [BT.Sawhorse, BT.Rack, BT.Loom, BT.Furnace, BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
+/** The ways through a wall: the crew walks through them, raiders have to break them. */
+export const GATES: readonly BT[] = [BT.Door, BT.Gate, BT.IronGate];
+export const isGate = (t: BT): boolean => t === BT.Door || t === BT.Gate || t === BT.IronGate;
+/** The benches: each makes what has been asked of it (its orders), and nothing else. */
+export const BENCHES: readonly BT[] = [BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
+export const isBench = (t: BT): boolean => t === BT.Bench || t === BT.Armoury || t === BT.Bowyer || t === BT.Fitter;
+/** Straight stairs, one cell wide or two. */
+export const isFlight = (t: BT): boolean => t === BT.Stairs || t === BT.LongStairs;
 /** The lamps the crew can take up and set down somewhere else. */
 export const MOVABLE: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler];
 
+/** The tools that mark out work: an area to gather in, ground to dig, a mine, a fill, ground to level. */
+export type WorkTool = 'area' | 'dig' | 'mine' | 'fill' | 'level';
+export const WORK_TOOLS: readonly WorkTool[] = ['area', 'dig', 'mine', 'fill', 'level'];
 /**
- * What can be built, in nine sections: one to each of the keys 1-9. A key (or a click on its button)
- * takes up the piece of its section that was built with last; pressed again it goes on to the
- * section's next piece, and a hold on the button opens the whole section to choose from.
- * (Tidehold's own grouping.)
+ * What can be built or marked out, in nine sections: one to each of the keys 1-9. A key (or a click
+ * on its button) takes up the thing of its section that was used last; pressed again it goes on to
+ * the section's next, and a hold on the button opens the whole section to choose from. The first
+ * eight hold pieces to build; the ninth holds the tools that mark out work. (Tidehold's own grouping.)
  */
-export const BUILD_CATS: readonly { name: string; tip: string; pieces: readonly BT[] }[] = [
-  { name: 'Walls', tip: 'Stone and timber for walls, floors and posts', pieces: [BT.Stone, BT.Long, BT.Wood, BT.Pillar, BT.Bollard] },
-  { name: 'Round', tip: 'Stone cut to a curve, for towers and the ends of walls', pieces: [BT.Corner, BT.Bay, BT.LongBay, BT.RoundEnd] },
-  { name: 'Loops', tip: 'Stone with openings: shot through, not walked through', pieces: [BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche] },
-  { name: 'Tops', tip: 'What finishes a wall: parapets, copings, and stones that carry an overhang', pieces: [BT.Parapet, BT.ParapetL, BT.Pier, BT.Coping, BT.Cap, BT.Corbel, BT.CorbelL, BT.Ledge] },
-  { name: 'Ways', tip: 'Stairs, gates and bridges', pieces: [BT.Stairs, BT.Winder, BT.Gate, BT.Span] },
-  { name: 'Stores', tip: 'Stockpiles for materials, and racks for weapons', pieces: [BT.Depot, BT.Rack] },
-  { name: 'Works', tip: 'Workshops: the sawhorse first, then loom, furnace and bench', pieces: [BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench] },
+export const BUILD_CATS: readonly { name: string; tip: string; pieces: readonly BT[]; work?: readonly WorkTool[] }[] = [
+  { name: 'Stone', tip: 'Stone blocks, one cell or two long', pieces: [BT.Stone, BT.Long] },
+  { name: 'Timber', tip: 'Timber, for floors and walkways', pieces: [BT.Wood] },
+  {
+    name: 'Masonry', tip: 'Shaped stone: posts, loops, parapets, copings and the stones that carry an overhang',
+    pieces: [
+      BT.Pillar, BT.Bollard, BT.Loop, BT.LoopL, BT.LoopT, BT.LoopX, BT.Niche, BT.Parapet, BT.ParapetL, BT.Pier, BT.Coping, BT.Cap, BT.Corbel, BT.CorbelL, BT.Ledge,
+      BT.Corner, BT.Bay, BT.LongBay, BT.RoundEnd,
+    ],
+  },
+  { name: 'Stairs', tip: 'Stairs: straight, two cells wide, or turning a corner', pieces: [BT.Stairs, BT.LongStairs, BT.Winder] },
+  { name: 'Ways', tip: 'Doors, gates and bridges', pieces: [BT.Door, BT.Gate, BT.IronGate, BT.Span] },
+  { name: 'Works', tip: 'Stores and workshops: the sawhorse first', pieces: [BT.Depot, BT.Rack, BT.Sawhorse, BT.Loom, BT.Furnace, BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter] },
   { name: 'War', tip: 'Engines and traps', pieces: [BT.Ballista, BT.Catapult, BT.Keg, BT.Spikes, BT.Brazier] },
-  { name: 'Wards', tip: 'Lamps that work in the light of the beacon', pieces: [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler] },
+  { name: 'Lamps', tip: 'Lamps that work in the light of the beacon', pieces: [BT.Relay, BT.Ward, BT.Spark, BT.Mend, BT.Kindler] },
+  { name: 'Work', tip: 'Mark out work: where to gather, dig, mine, fill and level', pieces: [BT.Earth], work: WORK_TOOLS },
 ];
 /** Everything that can be built, in the palette's order. */
-export const BUILD_ORDER: BT[] = BUILD_CATS.flatMap((c) => [...c.pieces]);
+export const BUILD_ORDER: BT[] = BUILD_CATS.flatMap((c) => (c.work ? [] : [...c.pieces]));
 /** Which of the palette's kinds a piece is in. */
 export const catOf = (type: BT): number => Math.max(0, BUILD_CATS.findIndex((c) => c.pieces.includes(type)));
-/** The pieces on the keys 1-9 when a hold is new: the first of each section. */
-export const QUICK_START: readonly BT[] = BUILD_CATS.map((c) => c.pieces[0]);
+/** The pieces on the keys 1-9 when a hold is new: the first of each section - but of the works the sawhorse, which every hold begins with. */
+export const QUICK_START: readonly BT[] = BUILD_CATS.map((c) => (c.pieces.includes(BT.Sawhorse) ? BT.Sawhorse : c.pieces[0]));
+/** The section the works are in (a new hold opens with its sawhorse in hand). */
+export const WORKS_CAT = BUILD_CATS.findIndex((c) => c.pieces.includes(BT.Sawhorse));
+/** The section that holds the tools for marking out work. */
+export const WORK_CAT = BUILD_CATS.findIndex((c) => !!c.work);
 /** The lamps that only work where light reaches (and the relay that carries it). */
 export const LIT_BY_LIGHT: readonly BT[] = [BT.Relay, BT.Ward, BT.Spark, BT.Mend];
 
@@ -540,29 +615,29 @@ export interface Recipe {
 }
 
 /**
- * What each workshop makes, the first being its staple. The rest is made to order: a bow or a blade
- * when a fighter is waiting for one, brimglass and lamps when a blueprint is.
+ * What each workshop makes. A sawhorse and a loom have one staple each, and a hand works at it for as
+ * long as there is something to work and somewhere to keep what comes of it. A bench makes to order:
+ * each of these is something the keeper can ask of it.
  */
 export const RECIPES: Partial<Record<number, readonly Recipe[]>> = {
-  [BT.Sawhorse]: [
-    { in: { logs: 1 }, out: 'wood', n: 2, time: 2.6 },
-    { in: { wood: 2, rope: 1 }, out: 'bow', n: 1, time: 4.0 },
-  ],
-  [BT.Loom]: [{ in: { flax: 1 }, out: 'rope', n: 1, time: 3.0 }],
-  [BT.Furnace]: [
-    { in: { ore: 3, brim: 1 }, out: 'iron', n: 3, time: 6.0 },
-    { in: { iron: 3 }, out: 'blade', n: 1, time: 5.0 },
-  ],
+  [BT.Sawhorse]: [{ in: { logs: 1 }, out: 'wood', n: 2, time: 2.6 }],
+  [BT.Loom]: [{ in: { flax: 5 }, out: 'rope', n: 1, time: 2.6 }],
   [BT.Bench]: [
-    { in: { iron: 1, brim: 3 }, out: 'glass', n: 1, time: 5.0 },
-    { in: { stone: 2, glass: 1 }, out: 'relay', n: 1, time: 4.0 },
-    { in: { stone: 3, glass: 1 }, out: 'sear', n: 1, time: 4.5 },
-    { in: { stone: 2, iron: 2, glass: 2 }, out: 'spark', n: 1, time: 5.0 },
-    { in: { stone: 2, rope: 1, glass: 1 }, out: 'mend', n: 1, time: 4.5 },
-    { in: { stone: 4, glass: 3 }, out: 'kindle', n: 1, time: 6.0 },
+    { in: { iron: 1, brim: 5 }, out: 'relay', n: 1, time: 4.0 },
+    { in: { iron: 1, brim: 5 }, out: 'sear', n: 1, time: 4.5 },
+    { in: { iron: 1, brim: 40 }, out: 'spark', n: 1, time: 5.0 },
+    { in: { iron: 1, brim: 40 }, out: 'mend', n: 1, time: 5.0 },
+    { in: { iron: 1, brim: 80 }, out: 'kindle', n: 1, time: 6.0 },
   ],
+  [BT.Armoury]: [
+    { in: { wood: 1, iron: 1 }, out: 'halberd', n: 1, time: 4.5 },
+    { in: { iron: 5 }, out: 'sword', n: 1, time: 6.5 },
+    { in: { iron: 2, rope: 1, parts: 2 }, out: 'crossbow', n: 1, time: 6.0 },
+  ],
+  [BT.Bowyer]: [{ in: { wood: 2, rope: 1 }, out: 'bow', n: 1, time: 4.0 }],
+  [BT.Fitter]: [{ in: { iron: 1 }, out: 'parts', n: 1, time: 4.0 }],
 };
-/** The recipe that makes a thing, and the workshop it is made at (undefined for what comes out of the ground). */
+/** The recipe that makes a thing, and the workshop it is made at (undefined for what comes out of the ground, and for iron: see FURNACE). */
 export function recipeFor(kind: ResKind): { shop: BT; r: Recipe } | undefined {
   for (const key of Object.keys(RECIPES)) {
     const r = RECIPES[Number(key)]!.find((q) => q.out === kind);
@@ -570,17 +645,27 @@ export function recipeFor(kind: ResKind): { shop: BT; r: Recipe } | undefined {
   }
   return undefined;
 }
+/** The most a bench can be asked for at one time. */
+export const ORDERS_MOST = 8;
+/**
+ * A furnace smelts by itself: `ore` and `brim` make one bar of iron every `time` seconds, set down on
+ * the plate in front of it. It holds `holds` of each of the two (the crew keeps it fed, a load at a
+ * time) and `plate` bars; with the plate full it waits.
+ */
+export const FURNACE = { ore: 10, brim: 10, time: 30, holds: 80, plate: 8 };
 /** Which stored lamp each lamp of the ward family is set up from. */
 export const LAMP_ITEM: Partial<Record<number, SpendKind>> = { [BT.Relay]: 'relay', [BT.Ward]: 'sear', [BT.Spark]: 'spark', [BT.Mend]: 'mend', [BT.Kindler]: 'kindle' };
 /** And the other way round: what a stored lamp becomes when it is set up. */
 export const LAMP_BLOCK: Partial<Record<ResKind, BT>> = { relay: BT.Relay, sear: BT.Ward, spark: BT.Spark, mend: BT.Mend, kindle: BT.Kindler };
-/** The furnace stops when there is this much iron beyond what the blueprints ask for. */
-export const IRON_AHEAD = 24;
 
 // ---- units -----------------------------------------------------------------------------------------
 export type UnitKind = 'worker' | 'scuttler' | 'breaker' | 'lobber' | 'maw';
-export type Role = 'builder' | 'woodcutter' | 'forager' | 'quarrier' | 'miner' | 'crafter' | 'guard' | 'archer';
-export const ROLES: Role[] = ['builder', 'woodcutter', 'forager', 'quarrier', 'miner', 'crafter', 'guard', 'archer'];
+export type Role = 'builder' | 'woodcutter' | 'forager' | 'quarrier' | 'miner' | 'crafter' | 'halberdier' | 'knight' | 'arbalist' | 'archer';
+export const ROLES: Role[] = ['builder', 'woodcutter', 'forager', 'quarrier', 'miner', 'crafter', 'halberdier', 'knight', 'arbalist', 'archer'];
+/** The four fighting trades. Two fight hand to hand: the halberdier at a pole's length, the knight behind a shield. Two shoot: the arbalist seldom and hard, the archer often. */
+export const FIGHTERS = ['halberdier', 'knight', 'arbalist', 'archer'] as const;
+export type Fighter = (typeof FIGHTERS)[number];
+export const isFighter = (r: Role): r is Fighter => r === 'halberdier' || r === 'knight' || r === 'arbalist' || r === 'archer';
 
 export interface UnitDef {
   hp: number;
@@ -604,34 +689,49 @@ export const UNITS: Record<UnitKind, UnitDef> = {
 /** How much larger each kind is drawn than its model was made: the models were made for a crew one cell tall. */
 export const DRAWN: Record<UnitKind, number> = { worker: 1.8, scuttler: 1.4, breaker: 1.4, lobber: 1.4, maw: 1.25 };
 
-export const GUARD = { hp: 130, dmg: 18, cd: 0.9, aggro: 7.5, leash: 12 };
-export const ARCHER = { hp: 46, dmg: 12, cd: 1.5, range: 10.5 };
+/**
+ * What each fighting trade is worth. `range` 0: it fights hand to hand, strikes what is within `reach`
+ * of it, goes for whatever comes within `aggro` and follows no farther than `leash` from its post.
+ * `ward` is the share of every blow that its shield and plate turn. A shot flies at `speed`; a blow or
+ * a shot knocks its mark back by `knock`.
+ */
+export interface FightDef { hp: number; dmg: number; cd: number; range: number; reach: number; aggro: number; leash: number; ward: number; speed: number; knock: number }
+export const FIGHT: Record<Fighter, FightDef> = {
+  halberdier: { hp: 110, dmg: 22, cd: 1.15, range: 0, reach: 1.95, aggro: 8, leash: 12, ward: 0, speed: 0, knock: 3.2 },
+  knight: { hp: 170, dmg: 17, cd: 0.85, range: 0, reach: 1.25, aggro: 7.5, leash: 12, ward: 0.35, speed: 0, knock: 2.5 },
+  arbalist: { hp: 52, dmg: 38, cd: 3.2, range: 13, reach: 0, aggro: 0, leash: 0, ward: 0, speed: 30, knock: 4.5 },
+  archer: { hp: 46, dmg: 12, cd: 1.5, range: 10.5, reach: 0, aggro: 0, leash: 0, ward: 0, speed: 21, knock: 2.2 },
+};
+/** What each wears once its arms are in hand (0 is a worker's clothes): it shows who is who at a glance. */
+export const GARB_OF: Record<Fighter, number> = { halberdier: 1, archer: 2, knight: 3, arbalist: 4 };
 
 /** Getting up a level without stairs: seconds lost to one jump, and how much worse it is with a load. */
 export const JUMP = { time: 0.45, loaded: 1.5, down: 0.12 };
 
 /** What one of the crew carries at a time: three of anything worked... */
 export const CARRY_CAP = 3;
-/** ...a basket of what comes out of the ground, a single log (which is two cells long), one lamp or one weapon. */
-export const BASKET: Partial<Record<ResKind, number>> = { gravel: 10, ore: 5, brim: 5, logs: 1, blade: 1, bow: 1, relay: 1, sear: 1, spark: 1, mend: 1, kindle: 1 };
+/** ...one load of what comes out of the ground, a single log (which is two cells long), one lamp or one set of arms. */
+export const BASKET: Partial<Record<ResKind, number>> = {
+  gravel: LOAD, ore: LOAD, brim: LOAD, flax: LOAD, logs: 1, halberd: 1, sword: 1, crossbow: 1, bow: 1, relay: 1, sear: 1, spark: 1, mend: 1, kindle: 1,
+};
 export const carryCap = (kind: ResKind | null): number => (kind && BASKET[kind]) || CARRY_CAP;
 /**
  * Whoever carries something walks slower: at `pace` of their speed with an ordinary load, at `heavy`
  * with a log, with stone, or with a lamp on their back.
  */
 export const LOADED = { pace: 0.86, heavy: 0.72 };
-export const HEAVY: readonly ResKind[] = ['logs', 'stone', 'gravel', 'relay', 'sear', 'spark', 'mend', 'kindle'];
+export const HEAVY: readonly ResKind[] = ['logs', 'stone', 'gravel', 'ore', 'brim', 'iron', 'sword', 'relay', 'sear', 'spark', 'mend', 'kindle'];
 /** How fast someone walks with this in their hands, as a share of their own speed. */
 export const loadPace = (kind: ResKind | null, n: number, lamp: boolean): number =>
   lamp ? LOADED.heavy : n > 0 && kind ? (HEAVY.includes(kind) ? LOADED.heavy : LOADED.pace) : 1;
 
 export type NodeKind = 'tree' | 'rock' | 'ore' | 'flax' | 'brim';
-/** Seconds for one stroke of work at a tree, a boulder, an outcrop, a stand of flax, a vent. */
-export const GATHER_TIME: Record<NodeKind, number> = { tree: 2.2, rock: 1.5, ore: 3.0, flax: 1.4, brim: 3.0 };
+/** Seconds for one stroke of work at a tree, and to get one load out of a boulder, an outcrop, a stand of flax, a vent. */
+export const GATHER_TIME: Record<NodeKind, number> = { tree: 2.2, rock: 2.4, ore: 3.2, flax: 1.8, brim: 3.2 };
 export const NODE_RES: Record<NodeKind, ResKind> = { tree: 'logs', rock: 'gravel', ore: 'ore', flax: 'flax', brim: 'brim' };
 /** What the crew gathers from the land in a gather area: any mix of these, as the keeper chooses. */
 export const GATHERED: readonly ResKind[] = ['logs', 'flax', 'gravel', 'ore', 'brim'];
-/** What each of them is got from: a tree, a stand of flax, a boulder, an outcrop of ore, a brimstone vent. */
+/** What each of them is got from: a tree, a stand of flax, a boulder, an outcrop of ore, a brimglass vent. */
 export const GATHER_NODE: readonly NodeKind[] = ['tree', 'flax', 'rock', 'ore', 'brim'];
 /** Every one of them at once, as a set of bits (bit i is GATHERED[i]). */
 export const GATHER_ALL = (1 << GATHERED.length) - 1;
@@ -649,8 +749,10 @@ export type AreaKind = 'gather' | 'dig' | 'mine' | 'fill' | 'level';
 export const AREA_KINDS: readonly AreaKind[] = ['gather', 'dig', 'mine', 'fill', 'level'];
 /** The jobs that are not areas: none, building and carrying, the workshops. Area ids begin at AREA0. */
 export const JOB_IDLE = 0, JOB_BUILD = 1, JOB_CRAFT = 2, AREA0 = 10;
-/** What one stroke brings in. A tree gives nothing until it falls: then it lies there as logs. */
-export const NODE_YIELD: Record<NodeKind, number> = { tree: 0, rock: 3, ore: 2, flax: 1, brim: 2 };
+/** What one stroke brings in: a load. A tree gives nothing until it falls: then it lies there as logs. */
+export const NODE_YIELD: Record<NodeKind, number> = { tree: 0, rock: LOAD, ore: LOAD, flax: LOAD, brim: LOAD };
+/** How many loads there are in a boulder, an outcrop, a stand of flax, a vent: [least, most]. */
+export const NODE_LOADS: Record<Exclude<NodeKind, 'tree'>, readonly [number, number]> = { rock: [12, 20], ore: [5, 8], flax: [1, 2], brim: [5, 8] };
 /** A tree comes down after this many strokes of the axe, and falls apart into this many logs. */
 export const TREE = { chops: 3, logs: 3 };
 /**
@@ -663,7 +765,7 @@ export const REGROW: Record<'tree' | 'flax', readonly [number, number]> = { tree
  * chance after a drop of one cell (every cell more makes it likelier), into `pieces` at most, and
  * never anything worth less than `least`.
  */
-export const ROCKFALL = { r: 0.44, split: 0.55, deeper: 0.2, pieces: 3, least: 4 };
+export const ROCKFALL = { r: 0.44, split: 0.55, deeper: 0.2, pieces: 3, least: 2 * LOAD };
 /** The Level tool digs a column down, or fills it up, by this much at most. */
 export const LEVEL_MAX = 6;
 
@@ -671,19 +773,22 @@ export const LEVEL_MAX = 6;
 export const DIG_TIME: Record<number, number> = {
   [M_SAND]: 1.0, [M_GRASS]: 1.0, [M_DIRT]: 1.0, [M_SEABED]: 1.0, [M_ROCK]: 1.5, [M_ORE]: 2.4, [M_BRIM]: 2.4,
 };
-/** What a cell of ground gives: rock breaks into gravel, a lode gives its ore, a pocket its brimstone. Soil gives nothing worth keeping. */
+/** What a cell of ground gives: rock breaks into gravel, a lode gives its ore, a pocket its brimglass. Soil gives nothing worth keeping. */
 export const DUG_RES: Record<number, ResKind | null> = {
   [M_SAND]: null, [M_GRASS]: null, [M_DIRT]: null, [M_SEABED]: null, [M_ROCK]: 'gravel', [M_ORE]: 'ore', [M_BRIM]: 'brim',
 };
+/** How much: one load from every cell that gives anything. */
+export const dugYield = (): number => LOAD;
 /**
- * How much: `min` to `max` from every cell, and one more for every `per` levels the cell lay below the
- * ground as it first was (`extra` at most). The deep rock is the rich rock.
+ * A pit ladder. A dig that could not be walked out of gets ladders planned at its edge when it is
+ * marked: one for every `every` cells of edge, `max` at most, the first on the side nearest the
+ * beacon. The diggers lengthen it as they go down; it costs nothing but that. It is climbed at `pace`
+ * seconds a cell, reaches `most` cells, and a path counts it as `cost` cells and as many again as it is high.
+ * Whether a dig can be walked out of is judged from its floor as it will lie when it is done: ground
+ * followed outward from there over `open` columns without being shut in is open country.
  */
-export const YIELD = { min: 2, max: 4, per: 4, extra: 4 };
-/** `roll` is a number in [0, 1) that belongs to the cell (so that every player's game gives the same). */
-export const dugYield = (depth: number, roll: number): number =>
-  YIELD.min + Math.min(YIELD.max - YIELD.min, Math.floor(roll * (YIELD.max - YIELD.min + 1))) + Math.min(YIELD.extra, Math.floor(Math.max(0, depth) / YIELD.per));
-/** How deep one column may be marked for digging at a time (the dig tool marks 1 to this many levels at a stroke). */
+export const LADDER = { most: 14, pace: 0.4, cost: 1.5, every: 14, max: 4, open: 1200 };
+/** How far down a dig may be marked at a stroke, counted from the highest ground in what was marked. */
 export const DIG_DEPTH = 12;
 /**
  * A dig goes down a layer at a time: no cube is dug that would leave its column more than this far
@@ -696,8 +801,8 @@ export const FILL_RISE = 4;
 
 export const MAX_WORKERS = 30;
 
-/** The weapon each fighting trade needs in hand. It is taken from a weapon rack, and hung back there. */
-export const WEAPON_OF: Record<'guard' | 'archer', ResKind> = { guard: 'blade', archer: 'bow' };
+/** The arms each fighting trade needs in hand. They are taken from a weapon rack, and hung back there. */
+export const WEAPON_OF: Record<Fighter, ResKind> = { halberdier: 'halberd', knight: 'sword', arbalist: 'crossbow', archer: 'bow' };
 
 /** Eight hands to begin with (it was six): every load is carried now, and that takes more of them. */
 export const START_WORKERS = 8;
@@ -742,32 +847,32 @@ export const SOULS = { perDawn: 1, perCairn: 1, days: 2 };
 // ---- stores ------------------------------------------------------------------------------------------
 /**
  * A stockpile holds one kind of thing, and this much of it: what fits in a stack two cells square and
- * two high. Lamps stand four to a stockpile. The weapons hang four to a weapon rack, and only there.
+ * two high - four loads of what comes out of the ground, four logs or long stones, twelve of anything
+ * worked. Lamps stand four to a stockpile. Arms hang four to a weapon rack, and only there.
  */
 export const PILE_CAPS: Record<ResKind, number> = {
-  logs: 4, wood: 12, gravel: 10, stone: 4, ore: 10, brim: 10, iron: 10, rope: 10, flax: 10, glass: 10,
-  blade: 4, bow: 4, relay: 4, sear: 4, spark: 4, mend: 4, kindle: 4,
+  logs: 4, wood: 12, gravel: 4 * LOAD, stone: 4, ore: 4 * LOAD, brim: 4 * LOAD, flax: 4 * LOAD, iron: 12, rope: 12, parts: 12,
+  halberd: 4, sword: 4, crossbow: 4, bow: 4, relay: 4, sear: 4, spark: 4, mend: 4, kindle: 4,
 };
 /** Is this something that is kept in stores: a stockpile, or a weapon rack? */
 export const isStore = (type: BT): boolean => type === BT.Depot || type === BT.Rack;
-/** Gravel is set into stone wherever this much of it lies in one store: `per` gravel make `makes` blocks. */
-export const GRAVEL = { per: 10, makes: 4 };
+/** Gravel is set into stone wherever this much of it lies in one store - a stockpile full: `per` gravel make `makes` long stones. */
+export const GRAVEL = { per: 4 * LOAD, makes: 4 };
 
 /**
  * The kinds whose gathering or making the player can cap, in the order the stores view lists them.
- * Gravel has no cap of its own: it is stone on its way, and counts towards the cap on stone.
+ * Gravel has no cap of its own: it is stone on its way, and counts towards the cap on stone. What a
+ * bench makes has none either: it makes what it is asked for.
  */
-export const LIMITED: readonly ResKind[] = ['logs', 'wood', 'stone', 'ore', 'iron', 'brim', 'flax', 'rope', 'blade', 'bow'];
-/**
- * How much of each is enough to begin with: what the first yard has room for, and the weapons the
- * crew came with. For a weapon the number counts those in hands too, and it is also an order: the
- * workshops make blades and bows until there are that many.
- */
-export const START_LIMITS: Partial<Record<ResKind, number>> = { logs: 4, wood: 48, stone: 28, ore: 10, iron: 10, brim: 10, flax: 10, rope: 10, blade: 3, bow: 3 };
+export const LIMITED: readonly ResKind[] = ['logs', 'wood', 'stone', 'ore', 'brim', 'flax', 'rope'];
+/** How much of each is enough to begin with: about what a first yard has room for. */
+export const START_LIMITS: Partial<Record<ResKind, number>> = { logs: 4, wood: 48, stone: 28, ore: 160, brim: 240, flax: 80, rope: 12 };
 /** The most a cap can be set to. */
-export const LIMIT_MAX = 500;
+export const LIMIT_MAX = 2000;
 /** Goods with no store to go to lie loose on the ground, this much of one material to a cell, until they are carried in. */
 export const LOOSE_CAP = 12;
+/** ...and of what comes by the load, four loads to a cell. */
+export const looseCap = (kind: ResKind): number => (BULK.includes(kind) ? 4 * LOAD : LOOSE_CAP);
 
 // ---- mines -------------------------------------------------------------------------------------------
 /**
@@ -801,7 +906,7 @@ export const LOG = { r: 0.4, half: 1, fell: 2.4, hurt: 3.4, roll: 6, lie: 0.5, a
 /** The trunk of a standing tree, as the logs and tumbling bodies meet it: its radius, and its height - the three logs it comes down as. */
 export const TREE_BODY = { r: 0.39, h: 6 };
 /**
- * The crew get in each other's way. Two of them closer than `dist`, coming together faster than `speed`,
+ * The crew get in each other\'s way. Two of them closer than `dist`, coming together faster than `speed`,
  * both go down. They keep `lane` to the right of their way to pass each other. Past whoever stands in
  * the same cell they step out at `pace`, a careful walk, if that leaves `edge` between the two. Where
  * somebody stands in the way farther on they look for a way round after `look` seconds - one at most

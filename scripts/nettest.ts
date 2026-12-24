@@ -302,6 +302,8 @@ async function main(): Promise<void> {
     pageAt(st.port);
     // A ward stands in every one of these games from the first morning, so that there is a lamp to move.
     let ward = 0;
+    // An armourer's bench and a furnace stand there too, with what they work on in the stores: one player will ask the bench for a halberd.
+    let bench = 0, furnace = 0;
     // And one of the crew has fallen and been made again: a soul waits by the lamp, so that there is someone to call back.
     prep = (game) => {
       const [at] = lampSpots(game);
@@ -314,13 +316,16 @@ async function main(): Promise<void> {
       }
       // A hold begins with nothing: these games begin an hour in, with a yard of stockpiles and stone
       // and planks on them, so that there is something to build the walls of.
-      for (const [kind, n] of [['stone', 4], ['stone', 4], ['stone', 4], ['stone', 4], ['wood', 12], [null, 0], [null, 0], [null, 0]] as const) {
+      for (const [kind, n] of [['stone', 4], ['stone', 4], ['stone', 4], ['stone', 4], ['wood', 12], ['iron', 4], ['ore', 40], ['brim', 40], [null, 0], [null, 0], [null, 0]] as const) {
         const pile = game.addPile(BT.Depot);
         if (pile && kind) {
           game.putIn(pile, kind, n);
           pile.want = kind;
         }
       }
+      game.addPile(BT.Rack);
+      bench = game.addPile(BT.Armoury)?.id ?? 0;
+      furnace = game.addPile(BT.Furnace)?.id ?? 0;
     };
     const p = seat('Pim'), q = seat('Quin');
     p.net.connect('hold-2', 'Pim');
@@ -351,6 +356,8 @@ async function main(): Promise<void> {
       [20, q, { k: 'role', role: 'archer', delta: 1 }],
       [22, p, { k: 'area', x0: bx - 30, z0: bz - 30, x1: bx + 33, z1: bz + 33, res: GATHER_ALL, max: 6 }],
       [26, q, { k: 'job', job: 'craft', max: 1 }],
+      [28, q, { k: 'order', block: bench, out: 'halberd', delta: 1 }],
+      [29, p, { k: 'order', block: bench, out: 'bow', delta: 1 }], // (not made at this bench: refused in both games alike)
       [35, q, { k: 'dig', cols: [{ x: bx + 7, z: bz + 3 }, { x: bx + 8, z: bz + 3 }], depth: 2 }],
       [50, p, { k: 'plan', cells: [{ x: bx + 5, y: g.terrain.h[colOf(bx + 5, bz + 4)], z: bz + 4, type: BT.Depot, want: 'stone' }] }],
       [40, p, { k: 'limit', kind: 'wood', n: 60 }],
@@ -360,7 +367,7 @@ async function main(): Promise<void> {
       [100, q, { k: 'fetch', piece: 1, on: true }],
       [140, p, { k: 'revive' }],
       [90, p, { k: 'bell' }],
-      [120, q, { k: 'role', role: 'guard', delta: 1 }],
+      [120, q, { k: 'role', role: 'knight', delta: 1 }],
       [150, p, { k: 'bell' }],
       [200, q, { k: 'plan', cells: wall(g, bx - 6, bz - 6, 5, 1) }],
     ];
@@ -412,6 +419,13 @@ async function main(): Promise<void> {
       const areas = (x: Game): string => [...x.areas.values()].map((a) => `${a.kind} ${a.x0},${a.z0}-${a.x1},${a.z1} res ${a.res} max ${a.max}`).join('; ');
       check('a gather area one player marks out is a place of work in both games', (heard.get('area') ?? 0) > 0 && both((x) => [...x.areas.values()].some((a) => a.kind === 'gather' && a.max === 6 && a.res === GATHER_ALL)) && areas(p.game!) === areas(q.game!), areas(p.game!));
       check('how many may stand at the workshops is set for everyone', heard.get('job') === 1 && both((x) => x.jobMax.craft === 1));
+      // This round's: a bench makes what one player asks of it, and a furnace smelts by itself, in both games alike.
+      const asked = q.applied.filter(([by, k]) => by === 1 && k === 'order');
+      check('what one player orders at a bench is made in both games, and what the bench cannot make is refused in both',
+        bench > 0 && heard.get('order') !== undefined && asked.length === 1 && asked[0][2] === 0 && both((x) => x.held('halberd') === 1 && !x.world.blocks[bench]!.orders) && p.game!.held('halberd') === q.game!.held('halberd'),
+        `halberds ${p.game!.held('halberd')} and ${q.game!.held('halberd')}; the other player's order for a bow there answered ${asked.length ? asked[0][2] : '-'}`);
+      check('a furnace smelts the same bars in both games', furnace > 0 && both((x) => x.stats.smelted >= 2) && p.game!.stats.smelted === q.game!.stats.smelted && p.game!.res.iron === q.game!.res.iron,
+        `smelted ${p.game!.stats.smelted} and ${q.game!.stats.smelted}; iron ${p.game!.res.iron} and ${q.game!.res.iron}`);
       check('an order to fetch a piece is heard by everyone alike', heard.has('fetch') && q.applied.every(([, k]) => k !== 'fetch') && p.applied.some(([by, k, n]) => by === 2 && k === 'fetch' && n === heard.get('fetch')), `answer ${heard.get('fetch')}`);
     }
     check('no drift is reported between games that agree', p.desyncs === 0 && q.desyncs === 0 && !p.net.desynced && !q.net.desynced);

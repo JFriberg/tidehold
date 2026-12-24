@@ -3,8 +3,9 @@
 // its face towards +z.
 import * as THREE from 'three';
 import { BT, isShaped } from '../sim/config';
-import { GATE_HINGE, cornerBlock, gateFrame, gateLeaf, longStone, pillarBlock, spanBlock, spanRail, stairsBlock, stoneBlock, timberBlock, winderBlock } from './build';
-import { type Geo, artMaterial } from './kit';
+import { BLOCKS, F_STRUCT, isGate } from '../sim/config';
+import { DOOR_HINGE, GATE_HINGE, cornerBlock, doorFrame, doorLeaf, gateFrame, gateLeaf, longStone, pillarBlock, spanBlock, spanRail, stairsBlock, stoneBlock, timberBlock, winderBlock } from './build';
+import { type Geo, artMaterial, merge } from './kit';
 import { deviceObject } from './machines';
 import { masonryBlock } from './masonry';
 
@@ -57,17 +58,70 @@ export function pieceObject(type: BT): THREE.Group {
       }
       break;
     }
-    case BT.Gate: {
-      root.add(part(gateFrame(), 0, 1, 0));
-      const leaf = gateLeaf(0);
+    case BT.LongStairs:
+      root.add(part(stairsBlock(0, 2), 0, 0.5, 0, QUARTER));
+      break;
+    case BT.Gate:
+    case BT.IronGate: {
+      const kind = type === BT.IronGate ? 1 : 0;
+      root.add(part(gateFrame(kind), 0, 1, 0));
+      const leaf = gateLeaf(0, kind);
       // Both doors ajar.
       root.add(part(leaf, -GATE_HINGE, 1, 0, -0.5), part(leaf, GATE_HINGE, 1, 0, Math.PI + 0.5));
       break;
     }
+    case BT.Door:
+      root.add(part(doorFrame(), 0, 1, 0), part(doorLeaf(0), -DOOR_HINGE, 1, 0, -0.5));
+      break;
     default:
       root.add(deviceObject(type));
   }
   return root;
+}
+
+/** Parts of a model that are light, fire or something thrown, not the build of the thing: a plan leaves them out. */
+const NOT_BUILD = new Set(['fire', 'flame', 'coldfire', 'beams', 'gloom', 'growth', 'hot', 'shot']);
+
+/** Does the game draw this piece whole, from one model of its own (and not as a block among blocks)? */
+export const setWhole = (type: BT): boolean =>
+  type !== BT.Earth && type !== BT.Stairs && type !== BT.Winder && (isGate(type) || type === BT.Span || !(BLOCKS[type].flags & F_STRUCT));
+
+/**
+ * The plain shape of a piece that is set down whole - a store, a workshop, an engine, a lamp, a door
+ * or a gate, a long flight of stairs, a span of bridge deck - for its blueprint and for the placing
+ * cursor: the thing itself in outline, and not a box where it will stand. Its origin is the middle of
+ * its foot, on the floor; a piece longer one way than the other lies along x.
+ */
+export function planShape(type: BT): Geo {
+  const root = new THREE.Group();
+  if (type === BT.Gate || type === BT.IronGate) {
+    const kind = type === BT.IronGate ? 1 : 0;
+    const leaf = gateLeaf(0, kind);
+    root.add(part(gateFrame(kind), 0, 1, 0), part(leaf, -GATE_HINGE, 1, 0, 0), part(leaf, GATE_HINGE, 1, 0, Math.PI));
+  } else if (type === BT.Door) root.add(part(doorFrame(), 0, 1, 0), part(doorLeaf(0), -DOOR_HINGE, 1, 0, 0));
+  else if (type === BT.LongStairs) root.add(part(stairsBlock(0, 2), 0, 0.5, 0));
+  else if (type === BT.Span) root.add(part(spanBlock(0), 0, 0.5, 0));
+  else root.add(deviceObject(type));
+  root.updateMatrixWorld(true);
+  const parts: Geo[] = [];
+  root.traverse((c) => {
+    const m = c as THREE.Mesh;
+    if (!m.isMesh || NOT_BUILD.has(m.name)) return;
+    for (let a: THREE.Object3D | null = m; a; a = a.parent) if (!a.visible) return;
+    const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', src.getAttribute('position').clone());
+    g.setAttribute('normal', src.getAttribute('normal').clone());
+    g.applyMatrix4(m.matrixWorld);
+    parts.push(g);
+  });
+  const out = merge(parts);
+  disposePiece(root);
+  // (Of a single part, `merge` hands back the part itself.)
+  if (parts.length > 1) for (const g of parts) g.dispose();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
 }
 
 /** Give back what a piece made with `pieceObject` holds. (The material is shared and stays.) */
