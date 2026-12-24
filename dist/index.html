@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tidehold</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230e161e'/%3E%3Cpath d='M13 27V12l3-6 3 6v15z' fill='%23e9e4d6'/%3E%3Ccircle cx='16' cy='10' r='3' fill='%23f2b04a'/%3E%3C/svg%3E" />
+    <script type="module" crossorigin src="./assets/index-BSovL0z4.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-HJOcxsur.css">
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="i-logs" viewBox="0 0 24 24"><ellipse cx="8" cy="12" rx="4.5" ry="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><ellipse cx="8" cy="12" rx="1.6" ry="2.6" fill="currentColor"/><path d="M8 5.5h9a4.5 6.5 0 0 1 0 13H8" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+        <symbol id="i-wood" viewBox="0 0 24 24"><path d="M3 8.500 14 4.500l7 2.500-11 4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M3 8.500v3l7 2.500 11-4V7M10 11v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M3 14.500v3l7 2.500 11-4v-3M10 17v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+        <symbol id="i-rope" viewBox="0 0 24 24"><ellipse cx="12" cy="8" rx="7.5" ry="3.300" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.500 8v6c0 1.800 3.400 3.300 7.500 3.300s7.500-1.500 7.500-3.300V8M4.500 11c0 1.800 3.400 3.300 7.500 3.300s7.500-1.500 7.500-3.300" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16.500 16.500c2 .800 3 2.200 3 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+        <symbol id="i-brim" viewBox="0 0 24 24"><path d="m12 2.500 3.500 6.500L12 20.500 8.500 9z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.500 9h7" stroke="currentColor" stroke-width="1.400"/><path d="m5.500 11 2.800 2 1.200 7.500H5L3.500 14zM18.500 11l-2.800 2-1.200 7.500H19l1.500-6.500z" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/></symbol>
+        <symbol id="i-gravel" viewBox="0 0 24 24"><path d="M2.5 19.5l3-5 3.500 1.500 2-5.500 4.500 2 1.500 3.500 3 0.500 1.500 3z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M9 16l2.500 3.500M15.500 12.500l-2 4 3.500 3" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linejoin="round"/></symbol>
+        <symbol id="i-ore" viewBox="0 0 24 24"><path d="M3.500 16 6 8.500l5.500-3.500 6 1.500 3 6.500-3 6H7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m9.500 10.500 1.600-2.200 1.600 2.200-1.600 2.200zM14 15.500l1.200-1.600 1.200 1.600-1.200 1.600z" fill="currentColor"/></symbol>
+        <symbol id="i-flax" viewBox="0 0 24 24"><path d="M12 21V9M7.500 21c0-5 .500-8.500 2-11M16.500 21c0-5-.500-8.500-2-11" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linecap="round"/><circle cx="12" cy="6" r="2.400" fill="currentColor"/><circle cx="8.500" cy="8" r="1.900" fill="currentColor"/><circle cx="15.500" cy="8" r="1.900" fill="currentColor"/></symbol>
+        <symbol id="i-stone" viewBox="0 0 24 24"><path d="M4 16.5 6.5 8l6-3 6.5 3.5L21 16l-5 3.5H7.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m6.5 8 5 3.5 7.5-3M11.5 11.5 12 19.5" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+        <symbol id="i-iron" viewBox="0 0 24 24"><path d="M6.5 8h11l3.5 8H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 11.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+        <symbol id="i-crew" viewBox="0 0 24 24"><path d="M12 3 7.5 10h9z" fill="currentColor"/><circle cx="12" cy="12.5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 21c.6-3.8 3-5.5 6.5-5.5s5.900 1.700 6.500 5.500" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+        <symbol id="i-builder" viewBox="0 0 24 24"><path d="M5 9.500 9.500 5h6l-3 3 7 7-2.500 2.500-7-7L8 12.500z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m4 20 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+        <symbol id="i-woodcutter" viewBox="0 0 24 24"><path d="m5 20 10-12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12.500 4.500c3 .2 5.500 2 6.500 5l-4.500 2.500-4.200-4.800z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+        <symbol id="i-quarrier" viewBox="0 0 24 24"><path d="m5 20 9-10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6 6.500c4.500-2.500 9.500-1.500 13 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+        <symbol id="i-miner" viewBox="0 0 24 24"><path d="m5 20 9-10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6 6.500c4.500-2.500 9.500-1.500 13 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="18.500" cy="17.500" r="2.200" fill="currentColor"/></symbol>
+        <symbol id="i-forager" viewBox="0 0 24 24"><path d="m5 20.500 4.500-5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9.500 15.500C6 11 8.500 4.500 15 3.500c3 .500 5 2.800 5.500 5.500-1.800-1.800-4-2.500-6-1.800-3 1-4 4.800-2.500 7.500z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/></symbol>
+        <symbol id="i-crafter" viewBox="0 0 24 24"><path d="M3 15.500 13.500 6.500l3.500 3.500L7 19.500z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M13.500 6.500 16.500 3.500l4 4-3.500 2.500" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="m5 17.500 1.500.300-.300-1.800 1.800.300-.300-1.800 1.800.300-.300-1.800 1.800.300-.300-1.800 1.800.300" fill="none" stroke="currentColor" stroke-width="1.200" stroke-linejoin="round"/></symbol>
+        <symbol id="i-archer" viewBox="0 0 24 24"><path d="M7 3.500c7 3 7 14 0 17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 3.500v17M4 12h15m-3.500-3 3.500 3-3.500 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 17c1.500-1.500 1.500-4 1.500-6a4.500 4.500 0 0 1 9 0c0 2 0 4.500 1.500 6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10.500 20h3M12 4v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+        <symbol id="i-select" viewBox="0 0 24 24"><path d="m6 3.500 12 9.500-5.500.8 3 6-2.500 1.200-3-6L6 18.500z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-stone" viewBox="0 0 24 24"><path d="M3.500 8.500 12 4.500l8.500 4v8L12 20.500l-8.500-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m3.500 8.500 8.500 4 8.500-4M12 12.500v8" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+        <symbol id="i-b-long" viewBox="0 0 24 24"><path d="M2.500 10.500 14 5.500l7.500 3v6L10 19.500l-7.500-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m2.500 10.500 7.500 3 11.500-5M10 13.500v6" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+        <symbol id="i-b-wood" viewBox="0 0 24 24"><path d="M3.500 8.500 12 4.500l8.500 4v8L12 20.500l-8.500-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m3.500 8.500 8.500 4 8.500-4M12 12.500v8M3.500 12.500l8.500 4 8.500-4" fill="none" stroke="currentColor" stroke-width="1.300"/></symbol>
+        <symbol id="i-b-corner" viewBox="0 0 24 24"><path d="M4 20V4h8.500A7.500 7.500 0 0 1 20 11.500V20z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M4 9h7.500a3.500 3.500 0 0 1 3.500 3.500V20" fill="none" stroke="currentColor" stroke-width="1.300"/></symbol>
+        <symbol id="i-b-pillar" viewBox="0 0 24 24"><path d="M6.500 20.500h11M8 17.500h8v3H8zM7.500 3.500h9v3h-9zM9.500 6.500v11M14.500 6.500v11" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-winder" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M4 20 20 4M4 20l16-9M4 20 13 4" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round"/><path d="m15.500 15.500 2.500 2.500 2-5" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-any" viewBox="0 0 24 24"><circle cx="7" cy="8" r="2.600" fill="none" stroke="currentColor" stroke-width="1.600"/><path d="M13.500 5.500h5v5h-5zM12 13.500l4 6.500H8z" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-stairs" viewBox="0 0 24 24"><path d="M3 20.500h18V4.500h-4.500v5.300H12v5.300H7.500v5.400" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-sawhorse" viewBox="0 0 24 24"><path d="M5 20.500 9.500 9.500M10 20.500 5.500 9.500M14 20.500l4.500-11M19 20.500l-4.500-11" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><path d="M2.500 8h19" stroke="currentColor" stroke-width="3.400" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-loom" viewBox="0 0 24 24"><path d="M5 21V3.500M19 21V3.500M3.500 5.500h17M3.500 17h17" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M8 5.500V17M10.700 5.500V17M13.300 5.500V17M16 5.500V17" stroke="currentColor" stroke-width="1.100"/></symbol>
+        <symbol id="i-b-furnace" viewBox="0 0 24 24"><path d="M4.500 21v-8.500a7.500 7.500 0 0 1 15 0V21z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M9.300 21v-3.800a2.700 2.700 0 0 1 5.400 0V21" fill="none" stroke="currentColor" stroke-width="1.600"/><path d="M12 1.500v2.200M8.500 2.500l1 1.800M15.500 2.500l-1 1.800" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-ward" viewBox="0 0 24 24"><path d="M9 21.500 10.300 11.500h3.400L15 21.500z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><circle cx="12" cy="7" r="2.500" fill="currentColor"/><path d="M12 1.500v1.800M7.500 3l1.200 1.300M16.500 3l-1.200 1.300M5.500 7.500h1.800M16.700 7.500h1.800" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-span" viewBox="0 0 24 24"><path d="M2.5 9.5h19M2.500 14.500h19M5 9.500l4.500 5 4.500-5 4.500 5M5 14.500l4.500-5 4.500 5 4.500-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M4 9.5V6M9 9.500V6.500M15 9.500V6.500M20 9.500V6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-bench" viewBox="0 0 24 24"><path d="M3 12.500h18M5 12.500 4 20.500M19 12.500l1 8" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M6 12.500v-3.500h5v3.500" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/><circle cx="16.500" cy="8.500" r="2.500" fill="none" stroke="currentColor" stroke-width="1.600"/><path d="M16.500 3.500v2.500" stroke="currentColor" stroke-width="1.600" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-relay" viewBox="0 0 24 24"><circle cx="12" cy="7.500" r="4.500" fill="none" stroke="currentColor" stroke-width="1.800"/><circle cx="12" cy="7.500" r="1.400" fill="currentColor"/><path d="M12 12v9.500M8.500 21.500h7" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-spark" viewBox="0 0 24 24"><path d="M6.500 21.500c-1-3 0-5.500 1.500-7h8c1.500 1.500 2.500 4 1.500 7z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M8 14.500c-3-3-3-7.500 0-10M16 14.500c3-3 3-7.500 0-10" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><circle cx="12" cy="9" r="2.200" fill="currentColor"/></symbol>
+        <symbol id="i-b-mend" viewBox="0 0 24 24"><path d="M3.500 10.500h17c-.5 4-3.500 6.500-8.500 6.500s-8-2.500-8.500-6.500z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M9.500 17v4.500h5V17M12 3v5M9.500 5.500h5" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-kindler" viewBox="0 0 24 24"><path d="M12 3 4.500 21.500M12 3l7.500 18.500M12 3v6" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><path d="M8.500 13c0-2 1.500-4 3.500-4s3.500 2 3.500 4-1.500 3.500-3.500 3.500S8.500 15 8.500 13z" fill="none" stroke="currentColor" stroke-width="1.700"/></symbol>
+        <symbol id="i-tunnel" viewBox="0 0 24 24"><path d="M2.500 20.500v-7C2.500 7.500 6.500 3.500 12 3.500s9.500 4 9.500 10v7" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M8 20.500v-6a4 4 0 0 1 8 0v6" fill="currentColor" fill-opacity=".35" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/></symbol>
+        <symbol id="i-cut" viewBox="0 0 24 24"><path d="M3 9.500 12 5.500l9 4-9 4z" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round" stroke-dasharray="2.200 2"/><path d="M3 13.500l9 4 9-4M3 13.500v4l9 4 9-4v-4" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/></symbol>
+        <symbol id="i-fill" viewBox="0 0 24 24"><path d="M2.500 21c2-5 5-7.500 9.500-7.500s7.500 2.500 9.500 7.500z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M12 2.500v7m-3-3 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-gate" viewBox="0 0 24 24"><path d="M5 21V10a7 7 0 0 1 14 0v11" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.500V21M8.500 5v16M15.500 5v16M5 14h14" stroke="currentColor" stroke-width="1.300"/></symbol>
+        <symbol id="i-blade" viewBox="0 0 24 24"><path d="m8 16 10.500-11 1 3.500-9.500 9.500z" fill="none" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/><path d="M5 13.500 10.500 19M6.800 17.200 4 20" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+        <symbol id="i-parts" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 3.2v3M12 17.8v3M3.2 12h3M17.800 12h3M5.800 5.800l2.100 2.100M16.100 16.100l2.100 2.100M18.200 5.800l-2.100 2.100M7.900 16.100l-2.100 2.100" stroke="currentColor" stroke-width="2.300" stroke-linecap="round"/><circle cx="12" cy="12" r="6.200" fill="none" stroke="currentColor" stroke-width="1.700"/></symbol>
+        <symbol id="i-halberd" viewBox="0 0 24 24"><path d="M5 21 17.500 4" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M12.700 10.400c-2.800-.400-4.800-2.400-5-5.400 2.800.300 5.200 1.200 7.200 2.800" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M16.300 5.600 19.500 2.500M15.800 8.300l3.200 1.200" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/></symbol>
+        <symbol id="i-crossbow" viewBox="0 0 24 24"><path d="M12 3v18" stroke="currentColor" stroke-width="1.900" stroke-linecap="round"/><path d="M3.500 10.500c2.300-4.600 14.700-4.600 17 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3.500 10.500 12 14l8.500-3.500" fill="none" stroke="currentColor" stroke-width="1.200" stroke-linejoin="round"/><path d="M9.500 19.500h5" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+        <symbol id="i-knight" viewBox="0 0 24 24"><path d="M12 3.500 19 6v5.500c0 4.500-3 7.500-7 9-4-1.500-7-4.500-7-9V6z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M12 7v10M8.500 11h7" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/></symbol>
+        <symbol id="i-halberdier" viewBox="0 0 24 24"><path d="M5 21 17.500 4" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M12.700 10.400c-2.800-.400-4.800-2.400-5-5.400 2.800.300 5.200 1.200 7.200 2.800" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M16.300 5.600 19.500 2.500M15.800 8.300l3.200 1.200" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/></symbol>
+        <symbol id="i-arbalist" viewBox="0 0 24 24"><path d="M12 3v18" stroke="currentColor" stroke-width="1.900" stroke-linecap="round"/><path d="M3.500 10.500c2.300-4.600 14.700-4.600 17 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3.500 10.500 12 14l8.500-3.500" fill="none" stroke="currentColor" stroke-width="1.200" stroke-linejoin="round"/><path d="M9.500 19.500h5" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+        <symbol id="i-bow" viewBox="0 0 24 24"><path d="M8 3.500c8.500 3 8.500 14 0 17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M8 3.500v17" stroke="currentColor" stroke-width="1.200"/><path d="M13.200 10.300h2.600M13.200 13.700h2.600" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-rack" viewBox="0 0 24 24"><path d="M5 21V4.500M19 21V4.500M3 5.500h18M3 21h4M17 21h4" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M9 5.500v9l.800 1.500M12 5.500v9l.800 1.500M15 5.500v9l.800 1.500M7.800 8.500h2.400M10.800 8.500h2.400M13.800 8.500h2.400" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-depot" viewBox="0 0 24 24"><path d="M4 9h16v11H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m4 9 8-5 8 5M4 20 20 9M4 9l16 11" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-ballista" viewBox="0 0 24 24"><path d="M4 7c5 1 11 1 16 0M4 7l8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 3v15M8 21l4-3 4 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-catapult" viewBox="0 0 24 24"><path d="M4 19h16M7 19l5-8 5 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="m5 16 13-9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="19" cy="5.500" r="2.300" fill="currentColor"/></symbol>
+        <symbol id="i-b-keg" viewBox="0 0 24 24"><path d="M7 5h10c2 4.500 2 9.500 0 14H7c-2-4.500-2-9.500 0-14z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M5.800 9.500h12.400M5.800 14.500h12.400" stroke="currentColor" stroke-width="1.400"/><path d="M12 5c0-2 1.500-2 2.500-3" fill="none" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-b-spikes" viewBox="0 0 24 24"><path d="M3 19h18M5 19l2.500-10 2.500 10M10 19l2-13 2 13M14 19l2.500-10 2.500 10" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-b-brazier" viewBox="0 0 24 24"><path d="M6 13h12l-2 4H8zM9 17l-1.500 4M15 17l1.500 4" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 3c2 2.500 3.500 4 3 6.500-.4 2-1.600 3-3 3s-2.600-1-3-3c-.3-1.500.5-2.500 1.500-3.500.200 1.200.700 1.700 1.300 1.800C11.500 6.500 11.400 5 12 3z" fill="currentColor"/></symbol>
+        <symbol id="i-noway" viewBox="0 0 24 24"><path d="M5 19.500c3.500-1 4.500-4 4.500-7" fill="none" stroke="currentColor" stroke-width="1.900" stroke-linecap="round" stroke-dasharray="2.600 2.600"/><path d="M12.500 4.500h7M12.500 9h7M14 4.500v9.500M18 4.500v9.500" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="m12.200 16.200 4.600 4.600m0-4.600-4.600 4.600" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+        <symbol id="i-cancel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500" fill="none" stroke="currentColor" stroke-width="1.800"/><path d="m8.700 8.700 6.600 6.600m0-6.600-6.600 6.600" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+        <symbol id="i-pickup" viewBox="0 0 24 24"><path d="M5 13.500h14v7H5z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M12 10.500v-8m-3.200 3.200L12 2.500l3.200 3.200" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-fetch" viewBox="0 0 24 24"><path d="M4.500 11h15l-1.600 9H6.100z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M12 2.500v6m-2.600-2.400L12 8.700l2.600-2.600" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M9 14.500v2.500m3-2.500v2.500m3-2.500v2.500" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" opacity="0.6"/></symbol>
+        <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="m9.500 5.500 2.500-2.500 2.500 2.500m-5 13 2.500 2.500 2.500-2.500m-9-9-2.500 2.500 2.500 2.500m13-5 2.500 2.500-2.500 2.500" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+        <symbol id="i-revive" viewBox="0 0 24 24"><circle cx="12" cy="14" r="3.400" fill="currentColor"/><path d="M12 3.500v3.600M5 7.200l2.500 2.500m11.500-2.500-2.500 2.500M3 15.500h3.500m14.500 0h-3.500" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/><path d="M7.500 20.500h9" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" opacity="0.6"/></symbol>
+        <symbol id="i-spirit" viewBox="0 0 24 24"><path d="M6.500 20v-9.500a5.500 5.500 0 0 1 11 0V20l-1.850-1.700L13.800 20 12 18.300 10.200 20l-1.850-1.700z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><circle cx="10" cy="10.800" r="1.050" fill="currentColor"/><circle cx="14" cy="10.800" r="1.050" fill="currentColor"/></symbol>
+        <symbol id="i-stores" viewBox="0 0 24 24"><path d="m4 8.500 8-4.500 8 4.500-8 4.500z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M4 8.500v7l8 4.500 8-4.500v-7M12 13v7" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/></symbol>
+        <symbol id="i-palette" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><path d="M16.75 13.5v6.5M13.5 16.75h6.5" stroke-linecap="round"/></symbol>
+        <symbol id="i-turn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12a7 7 0 1 1-2.6-5.4"/><path d="M19.500 4v4.500H15"/></symbol>
+        <symbol id="i-area" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7.5 12 4l7.5 3.5v9L12 20l-7.5-3.5z" stroke-dasharray="2.6 2.4" /><path d="M4.5 5v4M19.5 5v4M12 17.5v4" /></symbol>
+          <symbol id="i-level" viewBox="0 0 24 24"><path d="M2.500 16h19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.500 4.500v8m-2.500-2.500 2.500 2.500 2.500-2.500" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.500 12.500v-8m-2.500 2.500 2.500-2.500 2.500 2.500" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.500 20h3m3 0h3m3 0h3" stroke="currentColor" stroke-width="1.600" stroke-linecap="round" opacity="0.55"/></symbol>
+        <symbol id="i-dig" viewBox="0 0 24 24"><path d="m14 4 6 6-3 1-4-4z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="m15 9-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3.500 16.500 7.500 20.500c-1.500 1-4 .5-4.500-.5s-.500-2.500.500-3.500z" fill="currentColor"/></symbol>
+        <symbol id="i-erase" viewBox="0 0 24 24"><path d="M5 7h14M9.500 7V4.500h5V7M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.500 11v5.500M13.500 11v5.500" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor"/></symbol>
+        <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+        <symbol id="i-beacon" viewBox="0 0 24 24"><path d="M9.500 21 10.500 10h3l1 11zM9 10h6M10.500 10V6.500h3V10" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/><path d="M3 5.500 8 7M3 10.500l5-1M21 5.500 16 7M21 10.500l-5-1" stroke="currentColor" stroke-width="1.500" stroke-linecap="round"/></symbol>
+        <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9.500v5h3.500l5 4v-13l-5 4z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M16 9c1.500 1.500 1.500 4.500 0 6M18.500 6.500c3 3 3 8 0 11" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/></symbol>
+        <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.500v5h3.500l5 4v-13l-5 4z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="m16.500 9.500 5 5m0-5-5 5" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
+      </defs>
+    </svg>
+
+    <div id="app">
+      <canvas id="scene"></canvas>
+      <canvas id="overlay"></canvas>
+
+      <div id="hud" class="hidden">
+        <div id="upper">
+        <div id="topbar">
+          <div class="panel" id="resources">
+            <button class="chip" id="res-crew" data-tip="Crew|How many, and how many are idle. Click for Work."><svg><use href="#i-crew" /></svg><b>0</b><i></i></button>
+            <button class="tbtn" id="btn-stores" data-tip="Stores (N)|What the hold keeps, and how much to gather."><svg><use href="#i-stores" /></svg></button>
+            <button class="tbtn" id="btn-work" data-tip="Work (K)|Builders, workshops and your work areas."><svg><use href="#i-builder" /></svg></button>
+            <button class="tbtn" id="btn-defence" data-tip="Defence (O)|Who stands guard, and with what."><svg><use href="#i-knight" /></svg><b></b></button>
+            <button class="tbtn" id="btn-bell" data-tip="Bell (B)|All hands to the lighthouse. Again for all clear."><svg><use href="#i-bell" /></svg></button>
+          </div>
+
+          <div class="panel" id="clock">
+            <canvas id="dial" width="168" height="92"></canvas>
+            <div id="clock-text">
+              <div id="clock-title">Day 1</div>
+              <div id="clock-sub">Nightfall in 4:10</div>
+              <div id="clock-raid"></div>
+            </div>
+          </div>
+
+          <div class="panel" id="status">
+            <div id="beacon-row" data-tip="The lighthouse|If its fire goes out, the hold is lost.">
+              <svg><use href="#i-beacon" /></svg>
+              <div class="bar"><div id="beacon-fill"></div></div>
+              <span id="beacon-num">700</span>
+            </div>
+            <div id="speed">
+              <button data-speed="0" data-tip="Pause (Space)"><svg><use href="#i-pause" /></svg></button>
+              <button data-speed="1" class="on" data-tip="Normal speed">1&times;</button>
+              <button data-speed="2" data-tip="Double speed">2&times;</button>
+              <button data-speed="4" data-tip="Four times speed">4&times;</button>
+              <button id="btn-sound" data-tip="Sound on / off (M)"><svg><use href="#i-sound" /></svg></button>
+              <button id="btn-menu" data-tip="Menu (Esc)"><svg><use href="#i-menu" /></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="leftcol">
+          <div class="panel hidden" id="workpanel">
+            <div class="ptitle"><span>Work</span><span id="work-sum"></span></div>
+            <div id="roles"></div>
+            <div id="areas"></div>
+            <button id="btn-area" data-tip="Gather area (J)|Drag over trees, flax, boulders, ore or vents. Nothing is gathered anywhere else."><svg><use href="#i-area" /></svg><span>Gather area</span></button>
+          </div>
+          <div class="panel hidden" id="defpanel">
+            <div class="ptitle"><span>Defence</span><span id="def-sum"></span></div>
+            <div id="guards"></div>
+            <div id="crew-toggles">
+              <label data-tip="The crew takes cover by itself during a raid"><input type="checkbox" id="chk-shelter" checked /><span>Shelter at night</span></label>
+              <label data-tip="A broken block is planned again"><input type="checkbox" id="chk-rebuild" checked /><span>Rebuild what breaks</span></label>
+            </div>
+          </div>
+          <div class="panel hidden" id="players"></div>
+        </div>
+
+        <div class="panel hidden" id="storespanel">
+          <div class="ptitle"><span>Stores</span><button class="link" id="btn-stores-close" aria-label="Close">Close</button></div>
+          <div id="stores-rows"></div>
+          <div id="stores-foot" class="dim">Max: gathering stops there.</div>
+        </div>
+
+        <div id="notes"></div>
+        </div>
+        <div id="medalbanner"></div>
+
+        <div id="lower">
+          <div id="selinfo" class="panel hidden"></div>
+          <div class="panel" id="mapbox">
+            <canvas id="minimap" width="188" height="188"></canvas>
+          </div>
+          <div id="bottom">
+            <div id="hint"></div>
+            <div class="panel hidden" id="section"></div>
+            <div class="panel hidden" id="palette"></div>
+            <div class="panel hidden" id="toolopts"></div>
+            <div class="panel" id="toolbar"></div>
+          </div>
+        </div>
+        <div id="chatbar" class="panel hidden"><input id="chat-say" type="text" maxlength="200" spellcheck="false" placeholder="Say something. Enter sends." /></div>
+        <div id="pilemenu" class="hidden"></div>
+        <div id="thingpanel" class="panel hidden"></div>
+        <div id="catchup" class="panel hidden"></div>
+        <div id="tip" class="hidden"></div>
+        <div id="cursor-tip" class="hidden"></div>
+        <div id="pausedflag" class="hidden">Paused</div>
+        <div id="fps" class="hidden"></div>
+      </div>
+
+      <div id="menu">
+        <div id="title-screen" class="screen">
+          <div class="title-block">
+            <div class="kicker">A castle-building strategy game with physics</div>
+            <h1>Tidehold</h1>
+            <p class="lede">A rock in a cold sea, a fire that must not go out, and a handful of stubborn islanders with stone, timber, brimglass and one bad idea after another.</p>
+            <div class="title-actions">
+              <button class="primary" id="btn-start">Begin</button>
+              <button id="btn-together">Play together</button>
+              <button id="btn-load">Load</button>
+              <button id="btn-how">How to play</button>
+            </div>
+            <div class="lobby-status" id="load-status"></div>
+            <input id="load-file" type="file" accept=".tidehold" class="hidden" />
+            <div id="lobby" class="lobby hidden">
+              <div id="lobby-join">
+                <p class="lobby-lede">Everyone commands the same crew. Name the hold, and send the others the link.</p>
+                <div class="lobby-row">
+                  <label>Your name <input id="mp-name" type="text" maxlength="20" spellcheck="false" autocomplete="off" /></label>
+                  <label>Hold <input id="mp-room" type="text" maxlength="24" spellcheck="false" autocomplete="off" /></label>
+                </div>
+                <div class="lobby-row">
+                  <button class="primary" id="btn-mp-join">Join the hold</button>
+                  <button class="link" id="btn-mp-cancel">Back</button>
+                </div>
+                <div class="lobby-status" id="mp-error"></div>
+              </div>
+              <div id="lobby-room" class="hidden">
+                <div class="lobby-head"><span>Hold <b id="mp-roomname"></b></span><button class="link" id="btn-mp-copy">Copy the link to invite</button></div>
+                <div id="mp-players"></div>
+                <div id="mp-chat"></div>
+                <input id="mp-say" type="text" maxlength="200" spellcheck="false" autocomplete="off" placeholder="Say something to the others" />
+                <div class="lobby-row">
+                  <button class="primary" id="btn-mp-start">Begin together</button>
+                  <button class="link" id="btn-mp-leave">Leave</button>
+                </div>
+                <div class="lobby-status" id="mp-status"></div>
+              </div>
+            </div>
+            <div class="title-opts">
+              <label>Island <input id="seed" type="text" inputmode="numeric" maxlength="9" spellcheck="false" /></label>
+              <button class="link" id="btn-reroll">Another island</button>
+              <label>Game
+                <select id="mode">
+                  <option value="tide">Survive the tide</option>
+                  <option value="lights">Capture the lights</option>
+                  <option value="build">Build only</option>
+                  <option value="sandbox">Sandbox</option>
+                </select>
+              </label>
+              <label>Graphics
+                <select id="quality">
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </label>
+            </div>
+            <div class="placeholder-note">Everything you see is modelled in code.</div>
+          </div>
+        </div>
+
+        <div id="how-screen" class="screen hidden">
+          <div class="sheet">
+            <h2>How to play</h2>
+            <div class="cols">
+              <div>
+                <h3>Goal</h3>
+                <ul>
+                  <li>Keep the lighthouse burning. Raiders come from the sea at night.</li>
+                  <li><b>Survive the tide</b>: bronze at night 7, silver at 14, gold at 21.</li>
+                  <li><b>Capture the lights</b>: light every cairn on the islands.</li>
+                  <li><b>Build only</b>: no raiders. <b>Sandbox</b>: no raiders, and nothing costs anything.</li>
+                </ul>
+                <h3>Start</h3>
+                <ol>
+                  <li>Click level ground to place the lighthouse.</li>
+                  <li>Place the <b>sawhorse</b>: it is in your hand.</li>
+                  <li>Drag a <b>gather area</b> over trees (<b>J</b>).</li>
+                  <li>Lay out <b>stockpiles</b> (<b>6</b>).</li>
+                </ol>
+                <p>You start with three hands. A new soul comes every morning: click the lighthouse to call it out.</p>
+                <h3>Materials</h3>
+                <ul>
+                  <li>Tree &rarr; logs &rarr; planks, at a <b>sawhorse</b>.</li>
+                  <li>Boulders and grey rock &rarr; gravel. A stockpile full of gravel sets into 4 <b>stone</b>.</li>
+                  <li>Rust-red rock &rarr; ore. Yellow rock and vents &rarr; brimglass.</li>
+                  <li>10 ore + 10 brimglass &rarr; 1 <b>iron</b>, in a <b>furnace</b>, by itself.</li>
+                  <li>Flax &rarr; rope, at a <b>loom</b>.</li>
+                  <li><b>Benches</b> make arms, lamps and metal parts only to order: click one, press <b>+</b>.</li>
+                  <li>Only what lies on a stockpile is built with. One kind of thing to a stockpile.</li>
+                </ul>
+                <h3>Work</h3>
+                <ul>
+                  <li>Nothing is gathered outside a gather area.</li>
+                  <li>Each job and area has a most-hands number. The crew shares itself out.</li>
+                  <li><b>Work</b> (<b>K</b>): builders, workshops, areas. <b>Defence</b> (<b>O</b>): soldiers. <b>Stores</b> (<b>N</b>): what you have, and how much to gather.</li>
+                  <li>A sign over a hand or a place says what is wrong: no way, no stone, no room.</li>
+                </ul>
+                <h3>Building</h3>
+                <ul>
+                  <li>Keys <b>1</b>-<b>9</b> pick a section; hold or right-click for the rest of it.</li>
+                  <li>Drag a wall. <b>R</b> / <b>F</b> height, <b>Z</b> turns, <b>Shift</b> fills, <b>Alt</b> rings.</li>
+                  <li>Stone reaches 2 cells from its support, timber 3.</li>
+                  <li>Builders reach 2 up: give them stairs. Take away a support and the wall falls.</li>
+                  <li>Roof: drag along a wall top, then click a slope to go on up. Each course rests on the one below.</li>
+                  <li>Bridge: a post on each bank, then drag the deck across.</li>
+                  <li>Lamps and wards stand on the ground or hang on a stone wall.</li>
+                </ul>
+                <h3>Digging and mining</h3>
+                <ul>
+                  <li><b>Dig</b> (<b>G</b>): depth counts from the highest ground in the drag. A deep pit gets a ladder.</li>
+                  <li><b>Mine</b> (<b>U</b>): drag into a bank. <b>Shift</b>-drag opens a gallery.</li>
+                  <li>A mine roof more than 2 cells from rock or a post creaks, then falls. Leave pillars, or set posts.</li>
+                  <li><b>C</b> cuts the view open.</li>
+                </ul>
+                <h3>Save and load</h3>
+                <ul>
+                  <li>Menu (<b>Esc</b>): <b>Save to file</b> downloads the hold. <b>Load from file</b> takes it up again.</li>
+                </ul>
+              </div>
+              <div>
+                <h3>Controls</h3>
+                <table class="keys">
+                  <tr><td>Move / turn / zoom</td><td><b>W A S D</b>, <b>Q</b> / <b>E</b> or right-drag, scroll</td></tr>
+                  <tr><td>Select crew</td><td>Click, or drag a box</td></tr>
+                  <tr><td>Send, attack, fell</td><td>Right-click the place or the thing</td></tr>
+                  <tr><td>Give a thing a task</td><td>Click it</td></tr>
+                  <tr><td>Build sections</td><td><b>1</b>-<b>9</b>; <b>Tab</b> for all</td></tr>
+                  <tr><td>Same piece as under the cursor</td><td><b>P</b></td></tr>
+                  <tr><td>Height or depth / turn</td><td><b>R</b> / <b>F</b> / <b>Z</b></td></tr>
+                  <tr><td>Gather / dig / mine / fill / level</td><td><b>J</b> / <b>G</b> / <b>U</b> / <b>T</b> / <b>L</b></td></tr>
+                  <tr><td>Most hands for the work in hand</td><td><b>[</b> / <b>]</b></td></tr>
+                  <tr><td>Take down</td><td><b>X</b></td></tr>
+                  <tr><td>Cutaway</td><td><b>C</b>; <b>,</b> and <b>.</b> move it</td></tr>
+                  <tr><td>Stores / Work / Defence</td><td><b>N</b> / <b>K</b> / <b>O</b></td></tr>
+                  <tr><td>Bell</td><td><b>B</b></td></tr>
+                  <tr><td>Pause / speed</td><td><b>Space</b>, <b>+</b> / <b>-</b></td></tr>
+                  <tr><td>Home / sound / menu</td><td><b>H</b> / <b>M</b> / <b>Esc</b></td></tr>
+                  <tr><td>Chat / point (shared hold)</td><td><b>Enter</b> / <b>V</b></td></tr>
+                </table>
+                <h3>Raiders</h3>
+                <ul>
+                  <li>The first night is quiet. They burn away at dawn.</li>
+                  <li>They cannot climb: one cube up is all they jump. A wall two high stops them.</li>
+                  <li>So they break walls, and fill a ditch with cubes they dig nearby.</li>
+                </ul>
+                <table>
+                  <tr><td><b>Scuttler</b></td><td>Quick, weak, many. From night 2.</td></tr>
+                  <tr><td><b>Breaker</b></td><td>Slow and tough: takes walls apart. From night 4.</td></tr>
+                  <tr><td><b>Lobber</b></td><td>Throws tar over the wall. From night 5.</td></tr>
+                  <tr><td><b>Maw</b></td><td>Vast: breaks whatever is in front of it. On medal nights, and more after 7.</td></tr>
+                  <tr><td><b>Warden</b></td><td>Guards a drowned light, day and night.</td></tr>
+                </table>
+                <h3>Defence</h3>
+                <ul>
+                  <li>Soldiers need arms from a <b>weapon rack</b>: halberdier, knight, arbalist, archer.</li>
+                  <li>Archers shoot farther from a wall top. Give them steps up.</li>
+                  <li>War machines and traps are in section <b>7</b>.</li>
+                  <li>Wards (<b>8</b>) work only in light. <b>Relay lamps</b> carry the light on.</li>
+                  <li><b>Bell</b> (<b>B</b>): all hands to the lighthouse. Again for all clear.</li>
+                  <li>Wounds mend by day, once the shore is clear.</li>
+                </ul>
+                <h3>Lights and souls</h3>
+                <ul>
+                  <li>A <b>kindling ward</b> within 3 cells wakes a cairn light.</li>
+                  <li>Each lit cairn: one more soul every morning, and light for wards.</li>
+                  <li>A <b>drowned light</b> is guarded, and fights back while it is kindled.</li>
+                  <li>The fallen come back after two days. Click the lighthouse.</li>
+                </ul>
+                <h3>Playing together</h3>
+                <ul>
+                  <li><b>Play together</b>: name the hold, send the others the link.</li>
+                  <li>Everyone commands the same crew. Whoever has the link can join later.</li>
+                </ul>
+              </div>
+            </div>
+            <div class="sheet-actions"><button class="primary" id="btn-how-close">Got it</button></div>
+          </div>
+        </div>
+
+        <div id="pause-screen" class="screen hidden">
+          <div class="sheet small">
+            <h2 id="pause-title">Paused</h2>
+            <div class="stack">
+              <button class="primary" id="btn-resume">Back to the hold</button>
+              <button id="btn-save">Save to file</button>
+              <button id="btn-load2">Load from file</button>
+              <div class="dim" id="save-status"></div>
+              <button id="btn-how2">How to play</button>
+              <label class="row">Graphics
+                <select id="quality2">
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </label>
+              <label class="row">Sound <input type="range" id="vol-master" min="0" max="100" value="70" /></label>
+              <label class="row">Music <input type="range" id="vol-music" min="0" max="100" value="60" /></label>
+              <button id="btn-quit">Abandon this island</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="end-screen" class="screen hidden">
+          <div class="sheet small">
+            <div class="kicker" id="end-kicker"></div>
+            <div id="end-medal" class="medal hidden"></div>
+            <h2 id="end-title"></h2>
+            <p id="end-text"></p>
+            <div id="end-stats"></div>
+            <div class="stack">
+              <button class="primary" id="btn-end-primary"></button>
+              <button id="btn-end-secondary"></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="loading" class="screen">
+          <div class="loading-text">Raising the island&hellip;</div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
