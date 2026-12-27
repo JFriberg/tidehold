@@ -115,7 +115,8 @@ code, is how much one result is worth.
   `Shift`+`Z` swaps left for right. Stack them for a winding stair in a tower one cell wide.
 - **Timber frame:** posts and braced posts carry beams, and a beam reaches four cells from a
   post. Framed walls and windows fill a house wall, a palisade is a quick wall of stakes, and a
-  fence keeps things out without stopping an arrow. The crew walks past a post and under a
+  fence keeps things out without stopping an arrow. Fences join the fences beside them, so
+  corners, tees and crossings come by themselves. The crew walks past a post and under a
   beam. A post also props a mine roof.
 - **Roof:** a slope of shingles starts on a wall top and climbs inwards, each course resting on
   the one below, three courses up. A ridge closes two slopes and a peak four. A roof is set
@@ -251,7 +252,8 @@ dig or a mine you marked goes on, and what cannot be kept is set down by the wor
 heap (up to 80 of gravel, ore, brimglass or flax, 12 of anything else) and carried in as soon
 as a store has room. The same happens to what a smashed stockpile held, and to what a fallen
 islander was carrying. Blocks that fall off a wall and logs lie where they came to rest until
-someone carries them home.
+someone carries them home. What lies where something is built is set down beside it, never in
+a doorway, and a gate that is broken down drops its timbers beyond the gateway.
 What matters most:
 
 - Blocks need support. Stone hangs two cells out from something that reaches the ground, timber

@@ -9,7 +9,7 @@ import { Stage } from './render/stage';
 import { type Geo, modelMaterial, setArtFrame } from './art/kit';
 import { P } from './art/palette';
 import * as build from './art/build';
-import { BT } from './sim/config';
+import { BT, fenceForm, fenceSides } from './sim/config';
 import { WORK_SIZE, beaconObject, cairnObject, deviceObject, furnaceBars, furnaceStock } from './art/machines';
 import { masonryBlock } from './art/masonry';
 import { FILL_LEVELS, GOODS, type Mat, PILE_DECK, PILE_LEVELS, goods, logPiece, looseGoods, pileBase, pileGoods, pileKerb } from './art/goods';
@@ -527,12 +527,20 @@ scenes.timber = {
         set(edge ? BT.Roof : BT.RoofL, sx + dx, 1, sz + dz, face);
       }
     }
-    // A yard: palisade along the back, fence round the front with corners.
+    // A yard: palisade along the back, fence round the front, one fence that parts it and one across
+    // that. All of it is laid as straight fence, as in play: each piece takes its shape from those beside
+    // it, so the corner, the two places where three meet and the crossing come by themselves.
     for (let i = 0; i < 5; i++) set(BT.Palisade, 4 + i, 0, -3, 3);
-    for (let i = 0; i < 4; i++) set(BT.Fence, 5 + i, 0, 1, 1);
-    for (let i = 0; i < 3; i++) set(BT.Fence, 4, 0, -2 + i, 0);
-    set(BT.FenceL, 4, 0, 1, 3);
-    unit('worker', 'builder', 6.5, -0.5, Q);
+    const laid: [number, number][] = [[6, -1], [8, -1]];
+    for (let i = 0; i < 5; i++) laid.push([4 + i, 1]);
+    for (let i = 0; i < 3; i++) laid.push([4, -2 + i], [7, -2 + i]);
+    const fenced = new Set(laid.map(([fx, fz]) => `${fx},${fz}`));
+    const joint = new Map<number, Geo>([[0, whole.get(BT.Fence)!], [1, whole.get(BT.FenceL)!], [2, masonryBlock(BT.Fence, 0, 7)], [3, masonryBlock(BT.Fence, 0, 15)]]);
+    for (const [fx, fz] of laid) {
+      const [form, quarters] = fenceForm(fenceSides(BT.Fence, 0, fx, 0, fz, (ax, _y, az) => fenced.has(`${ax},${az}`)));
+      put(joint.get(form)!, fx + 0.5, 0.5, fz + 0.5, -quarters * Q);
+    }
+    unit('worker', 'builder', 5.5, -0.5, Q);
     // A frame: posts with braced heads, beams run between them; a deck of timber on one bay.
     for (const px of [-2, 1]) {
       set(BT.Post, px, 0, 2);

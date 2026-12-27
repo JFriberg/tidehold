@@ -22,6 +22,11 @@ export const DK_BOULDER = 2; // catapult shot
 export const DK_LOG = 3; // a log: a felled tree falls apart into them
 export const DK_ROCK = 4; // a boulder that lost its footing, or a piece of one
 
+/** Scratch values: a block's solid shape, a loose piece's room, a log's two ends. */
+const BLOCK_BOX = { x: 0, y: 0, z: 0, hx: 0, hy: 0, hz: 0 };
+const BOUNDS = { x: 0, y: 0, z: 0, hx: 0, hy: 0, hz: 0 };
+const ENDS = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0 };
+
 export interface Debris {
   /** Counts up from 1; the crew keep track of the piece they are fetching by it. */
   id: number;
@@ -235,15 +240,27 @@ export class Physics implements PhysHooks {
     this.wakeAll();
   }
 
-  addBlock(b: Block): void {
+  /**
+   * The solid shape a built block has for whatever tumbles against it: its middle, and half its size
+   * each way. False for one that has none (spikes lie flat on the floor, nothing to bump into).
+   */
+  blockBox(b: Block, out: { x: number; y: number; z: number; hx: number; hy: number; hz: number }): boolean {
+    if (b.type === BT.Spikes) return false;
     const def = BLOCKS[b.type];
-    if (b.type === BT.Spikes) return; // lies flat on the floor, nothing to bump into
     const [ex, ey, ez] = extent(b.type, b.dir);
     const tall = (def.flags & 16 ? 0.4 : 0.5) * ey; // devices are a little lower than their cells
     const slim = (def.flags & 1024) !== 0; // a pillar is slender
+    out.x = b.x + ex * 0.5; out.y = b.y + tall; out.z = b.z + ez * 0.5;
+    out.hx = slim ? 0.2 : 0.5 * ex; out.hy = tall; out.hz = slim ? 0.2 : 0.5 * ez;
+    return true;
+  }
+
+  addBlock(b: Block): void {
+    const box = BLOCK_BOX;
+    if (!this.blockBox(b, box)) return;
     const col = this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(slim ? 0.2 : 0.5 * ex, tall, slim ? 0.2 : 0.5 * ez)
-        .setTranslation(b.x + ex * 0.5, b.y + tall, b.z + ez * 0.5)
+      RAPIER.ColliderDesc.cuboid(box.hx, box.hy, box.hz)
+        .setTranslation(box.x, box.y, box.z)
         .setFriction(0.85)
         .setCollisionGroups(groups(G_STATIC, 0xffff)),
     );
@@ -738,6 +755,90 @@ export class Physics implements PhysHooks {
     const q = d.body.rotation();
     pos.x = p.x; pos.y = p.y; pos.z = p.z;
     quat.x = q.x; quat.y = q.y; quat.z = q.z; quat.w = q.w;
+  }
+
+  /**
+   * The room a loose piece takes up as it lies now: its middle, and half its size along x, y and z of
+   * the world. (A block may lie askew, a log along any line; a rock is as wide every way.)
+   */
+  bounds(d: Debris, out: { x: number; y: number; z: number; hx: number; hy: number; hz: number }): void {
+    const p = d.body.translation();
+    out.x = p.x; out.y = p.y; out.z = p.z;
+    if (d.kind !== DK_BLOCK && d.kind !== DK_LOG) {
+      out.hx = out.hy = out.hz = d.size;
+      return;
+    }
+    const q = d.body.rotation();
+    // How far each of the piece's own axes reaches along x, along y and along z of the world.
+    const xx = 1 - 2 * (q.y * q.y + q.z * q.z), xy = 2 * (q.x * q.y - q.w * q.z), xz = 2 * (q.x * q.z + q.w * q.y);
+    const yx = 2 * (q.x * q.y + q.w * q.z), yy = 1 - 2 * (q.x * q.x + q.z * q.z), yz = 2 * (q.y * q.z - q.w * q.x);
+    const zx = 2 * (q.x * q.z - q.w * q.y), zy = 2 * (q.y * q.z + q.w * q.x), zz = 1 - 2 * (q.x * q.x + q.y * q.y);
+    if (d.kind === DK_LOG) {
+      // Its length lies along its own y; across that it is round.
+      const across = (along: number): number => Math.abs(along) * d.size + LOG.r * Math.sqrt(Math.max(0, 1 - along * along));
+      out.hx = across(xy); out.hy = across(yy); out.hz = across(zy);
+      return;
+    }
+    out.hx = (Math.abs(xx) + Math.abs(xy) + Math.abs(xz)) * d.size;
+    out.hy = (Math.abs(yx) + Math.abs(yy) + Math.abs(yz)) * d.size;
+    out.hz = (Math.abs(zx) + Math.abs(zy) + Math.abs(zz)) * d.size;
+  }
+
+  /**
+   * How far a loose piece reaches into a box of the world (from x0, y0, z0 to x1, y1, z1): the least
+   * it would have to be moved to be clear of it. Nothing or less when they are apart. A block is
+   * measured as it lies, turned; a log along its length; a rock as a ball.
+   */
+  reach(d: Debris, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number {
+    const p = d.body.translation();
+    /** How far a point is from the box: nothing when it is in it. */
+    const away = (x: number, y: number, z: number): number => {
+      const dx = Math.max(x0 - x, 0, x - x1), dy = Math.max(y0 - y, 0, y - y1), dz = Math.max(z0 - z, 0, z - z1);
+      return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    };
+    if (d.kind === DK_LOG) {
+      // Nine points along its middle: none of them nearer the box than the log is thick.
+      this.logEnds(d, ENDS);
+      let least = Infinity;
+      for (let i = 0; i <= 8; i++) {
+        const t = i / 8;
+        least = Math.min(least, away(ENDS.ax + (ENDS.bx - ENDS.ax) * t, ENDS.ay + (ENDS.by - ENDS.ay) * t, ENDS.az + (ENDS.bz - ENDS.az) * t));
+      }
+      return LOG.r - least;
+    }
+    if (d.kind !== DK_BLOCK) return d.size - away(p.x, p.y, p.z);
+    this.bounds(d, BOUNDS);
+    const b = BOUNDS;
+    let deep = Math.min(Math.min(b.x + b.hx, x1) - Math.max(b.x - b.hx, x0), Math.min(b.y + b.hy, y1) - Math.max(b.y - b.hy, y0), Math.min(b.z + b.hz, z1) - Math.max(b.z - b.hz, z0));
+    if (deep <= 0) return deep;
+    // A block that lies turned takes less room than the square it stands in: measure across its own
+    // three sides as well.
+    const q = d.body.rotation();
+    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5, cz = (z0 + z1) * 0.5, hx = (x1 - x0) * 0.5, hy = (y1 - y0) * 0.5, hz = (z1 - z0) * 0.5;
+    const across = (ux: number, uy: number, uz: number): void => {
+      deep = Math.min(deep, d.size + hx * Math.abs(ux) + hy * Math.abs(uy) + hz * Math.abs(uz) - Math.abs((p.x - cx) * ux + (p.y - cy) * uy + (p.z - cz) * uz));
+    };
+    across(1 - 2 * (q.y * q.y + q.z * q.z), 2 * (q.x * q.y + q.w * q.z), 2 * (q.x * q.z - q.w * q.y));
+    across(2 * (q.x * q.y - q.w * q.z), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z + q.w * q.x));
+    across(2 * (q.x * q.z + q.w * q.y), 2 * (q.y * q.z - q.w * q.x), 1 - 2 * (q.x * q.x + q.y * q.y));
+    return deep;
+  }
+
+  /**
+   * Set a loose piece down somewhere else, as a hand would: its middle at (x, y, z), lying still. A
+   * block stands square on its base, turned by `turn` about the upright; a log lies level, along x
+   * or - with `turn` a quarter - along z; a rock is moved as it lies.
+   */
+  setDown(d: Debris, x: number, y: number, z: number, turn = 0): void {
+    const body = d.body;
+    body.setTranslation({ x, y, z }, true);
+    if (d.kind === DK_LOG) body.setRotation(turn ? { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 } : { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 }, true);
+    else if (d.kind === DK_BLOCK) body.setRotation({ x: 0, y: Math.sin(turn * 0.5), z: 0, w: Math.cos(turn * 0.5) }, true);
+    body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    d.rest = 0;
+    d.up = 0;
+    d.pvx = 0; d.pvy = 0; d.pvz = 0;
   }
 
   speedOf(d: Debris): number {

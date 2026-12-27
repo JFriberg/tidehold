@@ -758,6 +758,54 @@ export const FACES: readonly BT[] = [BT.Sawhorse, BT.Rack, BT.Loom, BT.Furnace, 
 /** The ways through a wall: the crew walks through them, raiders have to break them. */
 export const GATES: readonly BT[] = [BT.Door, BT.Gate, BT.IronGate];
 export const isGate = (t: BT): boolean => t === BT.Door || t === BT.Gate || t === BT.IronGate;
+export const isFence = (t: BT): boolean => t === BT.Fence || t === BT.FenceL;
+/**
+ * The sides a fence joins, as bits over +x, +z, -x, -z (the order of DIR4X / DIR4Z). A fence takes
+ * its shape from the fences beside it: with two or more it runs to each of them - straight on, round
+ * a corner, three ways, four. With one it runs straight on from that one (a corner piece: from it
+ * and round the corner it was laid with); with none it stands as it was laid.
+ * `fence` says whether a fence stands in a cell.
+ */
+export function fenceSides(type: BT, dir: number, x: number, y: number, z: number, fence: (x: number, y: number, z: number) => boolean): number {
+  let near = 0, n = 0;
+  for (let s = 0; s < 4; s++) {
+    if (!fence(x + DIR4X[s], y, z + DIR4Z[s])) continue;
+    near |= 1 << s;
+    n++;
+  }
+  if (n >= 2) return near;
+  const d = dir & 3;
+  if (type === BT.FenceL) {
+    // (As laid, its two rails run to the side it faces and to the one a quarter turn before it.)
+    const a = (d + 3) & 3;
+    if (n === 0) return (1 << a) | (1 << d);
+    const s = 31 - Math.clz32(near);
+    return near | (1 << ((a ^ s) & 1 ? a : d));
+  }
+  if (n === 1) return near & 5 ? 5 : 10;
+  return d & 1 ? 5 : 10;
+}
+/**
+ * How a fence that joins these sides is drawn: [which shape - 0 straight, 1 corner, 2 three ways,
+ * 3 four ways -, quarter turns]. The shapes run along x, to +x and +z, to +x, +z and -x; a quarter
+ * turn takes each side on to the next.
+ */
+export function fenceForm(sides: number): readonly [number, number] {
+  switch (sides & 15) {
+    case 15: return [3, 0];
+    case 5: return [0, 0];
+    case 10: return [0, 1];
+    case 3: return [1, 0];
+    case 6: return [1, 1];
+    case 12: return [1, 2];
+    case 9: return [1, 3];
+    case 7: return [2, 0]; // all but -z
+    case 14: return [2, 1]; // all but +x
+    case 13: return [2, 2]; // all but +z
+    case 11: return [2, 3]; // all but -x
+    default: return [0, sides & 10 ? 1 : 0];
+  }
+}
 /** The benches: each makes what has been asked of it (its orders), and nothing else. */
 export const BENCHES: readonly BT[] = [BT.Bench, BT.Armoury, BT.Bowyer, BT.Fitter];
 export const isBench = (t: BT): boolean => t === BT.Bench || t === BT.Armoury || t === BT.Bowyer || t === BT.Fitter;
@@ -1180,6 +1228,22 @@ export const CREW_MEND = 360;
 export const LOBBER = { crew: 11, machine: 13, beacon: 10.5 };
 /** Rubble that flies and is gone again. */
 export const MAX_DEBRIS = 240;
+/**
+ * Loose pieces where something is built. One that reaches more than `slack` into a piece just built
+ * is set down beside it: on the nearest open ground within `reach` cells (or, failing that, `far`),
+ * at its own level or up to `drop` below it - and never in a doorway, the `way` cells straight before
+ * a gate or a door and behind it. A block is set down a little
+ * askew, by `turn` to `turn + more` (radians) either way, so that it is still seen to lie loose.
+ * (`deep`: how far in one must lie to be set aside when a hold is taken up from a save.)
+ */
+export const SITE = { slack: 0.08, deep: 0.15, reach: 3, far: 6, drop: 4, way: 2, turn: 0.1, more: 0.15 };
+/**
+ * A gate or a door that is broken down bursts in with the blow. Its timbers come down on the far side,
+ * along the way through it: the lowest `out` cells beyond the gate, those of each level above one cell
+ * farther (as far as the way is open), still moving on at `speed` - too slow to hurt whoever stands
+ * there. They lie apart, and the gateway is seen to stand open.
+ */
+export const GATE_FLING = { out: 1, speed: 2.6 };
 /** Fallen blocks and logs, which stay until they are carried off: beyond this many the oldest are swept into heaps. */
 export const MAX_KEPT = 360;
 export const GRAVITY = 22;

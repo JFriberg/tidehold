@@ -1,6 +1,6 @@
 import {
   MAP, MAXY, SEA, GRID_N, BT, BLOCKS, RECIPES, F_SUPPORT, F_STRUCT, F_DEVICE, F_THIN, F_STAIR, F_SOLID_P, F_SOLID_E, STAIR_SHIFT, winderCode, stairStoneCells, FILL_RISE, M_GRASS, M_ROCK, M_SAND,
-  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, NODE_LOADS, sizeOf, extent, isStore, isFlight, isRoof, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE, MINE,
+  BEACON_HP, LIGHT, KINDLE, ALL_RES, TREE, NODE_LOADS, GATE_FLING, sizeOf, extent, isStore, isFlight, isRoof, isGate, idx, colOf, cellX, cellY, cellZ, type NodeKind, type ResKind, BEACON, DIR4X, DIR4Z, ROPE, MINE,
 } from './config';
 import { Terrain, NEIGH4 } from './terrain';
 import { RNG, fbm, smoothstep } from './rng';
@@ -243,6 +243,8 @@ export class World {
   onPileGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
   /** Called when a block goes that had materials lying at it (`got`): a blueprint with part of what it needs, a workshop with a charge waiting. */
   onGoodsGone: ((b: Block, how: 'debris' | 'vanish' | 'cancel') => void) | null = null;
+  /** A piece has just been built: the game sets aside whatever lay loose where it now stands. */
+  onBuilt: ((b: Block) => void) | null = null;
   /** Cells inside the ground the player has asked to be dug out (tunnels). */
   readonly boreSet = new Set<number>();
   /** Who is at work on a marked cell (unit id), and until when the crew leaves it alone because nobody could get to it. */
@@ -319,6 +321,11 @@ export class World {
     const i = idx(x, y, z);
     if (y < this.terrain.h[z * MAP + x] && !this.terrain.cave[i]) return true;
     return (this.flags[i] & (F_STRUCT | F_THIN)) === F_STRUCT;
+  }
+
+  /** A cell with nothing in it: no ground, nothing built. */
+  openCell(x: number, y: number, z: number): boolean {
+    return this.inGrid(x, y, z) && this.flags[idx(x, y, z)] === 0 && !this.terrain.ground(x, y, z);
   }
 
   /** Terrain or any built block with one of the given flags. */
@@ -446,6 +453,7 @@ export class World {
     }
     b.stress = this.localStress(b);
     this.phys?.addBlock(b);
+    this.onBuilt?.(b);
     this.navVersion++;
     this.structDirty = true;
     if (b.y < this.terrain.h[colOf(b.x, b.z)]) this.roofTouched.push(colOf(b.x, b.z)); // a prop under a roof
@@ -601,7 +609,24 @@ export class World {
           // A long stone breaks into its two halves, a gate into its timbers: one piece from every cell.
           // (A gate of iron is bent scrap: nothing of it is worth carrying back.)
           const piece = b.type === BT.IronGate ? BT.None : BLOCKS[b.type].density >= 1.5 ? BT.Stone : BT.Wood;
-          if (piece !== BT.None) for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) this.phys?.spawnDebris(piece, b.x + dx + 0.5, b.y + dy + 0.5, b.z + dz + 0.5, ix, iy, iz);
+          // A gate or a door bursts in with the blow that breaks it: its timbers come down beyond the
+          // gateway, the upper ones farthest, and do not lie stacked in it like a wall of their own.
+          const across = b.dir & 1 ? ix : iz;
+          const burst = isGate(b.type) && Math.abs(across) > 0.01 ? Math.sign(across) : 0;
+          const nx = b.dir & 1 ? burst : 0, nz = b.dir & 1 ? 0 : burst;
+          if (piece !== BT.None) {
+            for (let dy = 0; dy < ey; dy++) for (let dz = 0; dz < ez; dz++) for (let dx = 0; dx < ex; dx++) {
+              const x = b.x + dx, y = b.y + dy, z = b.z + dz;
+              if (!burst) {
+                this.phys?.spawnDebris(piece, x + 0.5, y + 0.5, z + 0.5, ix, iy, iz);
+                continue;
+              }
+              // (Only as far as the way is open: with a wall close behind the gate they stay this side of it.)
+              let out = 0;
+              while (out < GATE_FLING.out + dy && this.openCell(x + nx * (out + 1), y, z + nz * (out + 1))) out++;
+              this.phys?.spawnDebris(piece, x + nx * out + 0.5, y + 0.5, z + nz * out + 0.5, nx * GATE_FLING.speed, 0, nz * GATE_FLING.speed);
+            }
+          }
         }
       }
       this.navVersion++;

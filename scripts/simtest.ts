@@ -6,7 +6,7 @@ import {
   BT, MAP, MAXY, SEA, TICK, DAY_LEN, NIGHT_LEN, BALLISTA, JUMP, M_ORE, M_BRIM, M_ROCK, DIR4X, DIR4Z, DIG_DEPTH, DROWNED, KINDLE, PILE_CAPS, GRAVEL, TREE, FALL, BLOCKS, UNITS,
   DUG_RES, LOAD, NODE_YIELD, M_DIRT, FURNACE, ORDERS_MOST, WEAPON_OF, FIGHTERS, GARB_OF, LADDER, BUILD_CATS, QUICK_START, WORKS_CAT, WORK_CAT, GATES, dugYield, idx, cellX, cellY, cellZ, colOf, BUMP, LIMITED, START_WORKERS, REGROW, CAIRN_GUARD, FINAL_NIGHT, MAX_WORKERS,
   LOADED, LAMP_ITEMS, loadPace, GATHERED, GATHER_ALL, SOULS, BEACON, BEACON_MEND, ROPE, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, sizeOf, extent, isShaped, BUILD_ORDER, RECIPES, DIG_SPREAD, CREW_NAMES, type ResKind,
-  MEDALS, RAID_CAP, RAID_HP, MINE, ROOF_REACH, CREW_MEND, isRoof, isStairs, isFlight,
+  MEDALS, RAID_CAP, RAID_HP, MINE, ROOF_REACH, CREW_MEND, SITE, LOG, isRoof, isStairs, isFlight, fenceSides, fenceForm,
 } from '../src/sim/config';
 import { DK_LOG, DK_ROCK } from '../src/sim/physics';
 import { type Command, applyCommand, saneCommand } from '../src/sim/commands';
@@ -3647,6 +3647,184 @@ async function main(): Promise<void> {
     }
     check('an archer on a wall top hits a raider at the foot of the wall: straight below, along it, and on its other side', allHit, out.join('; '));
     gb.phys.dispose();
+  }
+
+  // ---- 31. what lies loose where something is built is set aside ------------------------------------------
+  {
+    const gs = new Game(seed, { sandbox: true });
+    const ws = gs.world, ts = gs.terrain, bs = ws.beacon, ps = gs.phys;
+    // Level, open ground for a wall eight cells long with six cells clear before and behind it.
+    let at: [number, number, number] | null = null;
+    for (let r = 10; r < 70 && !at; r += 2) for (let a = 0; a < 24 && !at; a++) {
+      const x = Math.round(bs.x + Math.cos((a * Math.PI) / 12) * r), z = Math.round(bs.z + Math.sin((a * Math.PI) / 12) * r);
+      if (x < 12 || z < 12 || x > MAP - 22 || z > MAP - 22) continue;
+      const h = ts.h[colOf(x, z)];
+      let ok = !ts.sea[colOf(x, z)];
+      for (let dz = -6; dz <= 6 && ok; dz++) for (let dx = -3; dx <= 14 && ok; dx++) {
+        const c = colOf(x + dx, z + dz);
+        if (ts.h[c] !== h || ts.sea[c] || ws.nodeAtCol(x + dx, z + dz) || ws.colBlocked[c]) ok = false;
+      }
+      if (ok) at = [x, h, z];
+    }
+    const [X, H, Z] = at ?? [0, 0, 0];
+    const P3 = { x: 0, y: 0, z: 0 }, Q4 = { x: 0, y: 0, z: 0, w: 1 };
+    const kept = (): typeof ps.debris => ps.debris.filter((d) => d.keep && !d.dead);
+    /** How far the loose pieces reach into a box of the world, at most. */
+    const deepest = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number => Math.max(-9, ...kept().map((d) => ps.reach(d, x0, y0, z0, x1, y1, z1)));
+    /** How many of them lie on another, and how many cells hold more than one. */
+    const heaped = (): [number, number] => {
+      const cells = new Map<string, number>();
+      let up = 0;
+      for (const d of kept()) {
+        ps.read(d, P3, Q4);
+        if (P3.y > H + 0.9) up++;
+        const k = `${Math.floor(P3.x)},${Math.floor(P3.z)}`;
+        cells.set(k, (cells.get(k) ?? 0) + 1);
+      }
+      return [up, [...cells.values()].filter((n) => n > 1).length];
+    };
+    // A wall three high with a gate in it, and the wall carried on over the gate.
+    for (const i of [0, 1, 2, 5, 6, 7]) for (let k = 0; k < 3; k++) ws.addBuilt(BT.Stone, X + i, H + k, Z);
+    const gate = ws.addBuilt(BT.Gate, X + 3, H, Z, 0)!;
+    for (const i of [3, 4]) ws.addBuilt(BT.Stone, X + i, H + 2, Z);
+    run(gs, 0.5);
+    // The lightest blow there is - a scuttler's - from the far side of it.
+    gs.damageBlock(gate, 99999, 0, 1, 1.5, true);
+    run(gs, 3);
+    {
+      const into = deepest(X + 3, H, Z, X + 5, H + 2, Z + 1);
+      const [up] = heaped();
+      check('a gate broken down leaves its four timbers lying apart beyond the gateway, even under a wall', !!at && kept().length === 4 && into <= SITE.slack && up === 0,
+        `${kept().length} timbers, ${into.toFixed(2)} into the gateway, ${up} lying on another`);
+    }
+    // It is planned again by itself, and built again: nothing to fetch in a sandbox.
+    let secs = 0;
+    while (secs < 150 && !ws.blockAt(X + 3, H, Z)?.built) {
+      run(gs, 1);
+      secs++;
+    }
+    run(gs, 2);
+    {
+      const again = ws.blockAt(X + 3, H, Z);
+      const into = deepest(X + 3, H, Z, X + 5, H + 2, Z + 1), way = deepest(X + 3, H, Z - 1, X + 5, H + 2, Z + 2);
+      check('built again, the gate stands clear: nothing loose in it or in its doorway, and no timber lost', !!again && again.built && again.type === BT.Gate && kept().length === 4 && into <= SITE.slack && way <= SITE.slack,
+        `rebuilt after ${secs} s, ${kept().length} timbers, ${into.toFixed(2)} into the gate, ${way.toFixed(2)} into the doorway`);
+    }
+    // The worst there is: the gate comes down with no blow at all, its timbers drop where it stood,
+    // one on another - and a new one is built at once, straight through them.
+    {
+      ws.removeBlock(ws.blockAt(X + 3, H, Z)!, 'debris');
+      run(gs, 2);
+      const n = kept().length;
+      const lay = deepest(X + 3, H, Z, X + 5, H + 2, Z + 1);
+      const made = ws.addBuilt(BT.Gate, X + 3, H, Z, 0);
+      run(gs, 1.5);
+      const into = deepest(X + 3, H, Z, X + 5, H + 2, Z + 1), way = deepest(X + 3, H, Z - 1, X + 5, H + 2, Z + 2);
+      const [up, shared] = heaped();
+      check('a gate built where its timbers lie stacked has them set down beside it, each on the ground by itself', n === 8 && lay > 0.3 && !!made && made.built && kept().length === 8 && into <= SITE.slack && way <= SITE.slack && up === 0 && shared === 0 && gs.tidyLoose() === 0,
+        `${n} timbers, ${lay.toFixed(2)} into the gateway before; after: ${kept().length} timbers, ${into.toFixed(2)} into the gate, ${way.toFixed(2)} into the doorway, ${up} on another, ${shared} cells shared`);
+    }
+    // A stone knocked out of a wall lies half in its old place: the new stone is not built through it.
+    {
+      const x = X + 10, z = Z;
+      ps.spawnDebris(BT.Stone, x + 0.5, H + 0.5, z + 0.9, 0, 0, 0);
+      run(gs, 1.5);
+      const stone = kept()[kept().length - 1];
+      const lay = ps.reach(stone, x, H, z, x + 1, H + 1, z + 1);
+      const made = ws.addBuilt(BT.Stone, x, H, z);
+      run(gs, 1.5);
+      ps.read(stone, P3, Q4);
+      const into = ps.reach(stone, x, H, z, x + 1, H + 1, z + 1);
+      const far = Math.hypot(P3.x - (x + 0.5), P3.z - (z + 0.9));
+      check('a stone built where a loose one lies has it set down beside it, within reach', lay > 0.3 && !!made && !stone.dead && stone.keep && into <= SITE.slack && far < 2 && Math.abs(P3.y - (H + stone.size)) < 0.08,
+        `${lay.toFixed(2)} in before, ${into.toFixed(2)} after, moved ${far.toFixed(2)}, lying at ${(P3.y - H).toFixed(2)} over the ground`);
+    }
+    // A log that lies across where a wall goes is laid down beside it.
+    {
+      const x = X + 10, z = Z + 3;
+      const log = ps.spawnLog(x + 1, H + LOG.r + 0.05, z + 0.5, 0, 0, 0, false, 0.3);
+      run(gs, 2);
+      const lay = ps.reach(log, x, H, z, x + 1, H + 1, z + 1);
+      const made = ws.addBuilt(BT.Stone, x, H, z);
+      run(gs, 2);
+      const ends = { ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0 };
+      ps.logEnds(log, ends);
+      const into = ps.reach(log, x, H, z, x + 1, H + 1, z + 1);
+      check('a log that lies where a stone is built is laid down beside it, level on the ground', lay > 0.2 && !!made && !log.dead && log.keep && into <= SITE.slack && Math.abs(ends.ay - (H + LOG.r)) < 0.1 && Math.abs(ends.by - (H + LOG.r)) < 0.1,
+        `${lay.toFixed(2)} in before, ${into.toFixed(2)} after, its ends ${(ends.ay - H).toFixed(2)} and ${(ends.by - H).toFixed(2)} over the ground`);
+    }
+    // A hold saved before any of this may hold a piece that lies right in something built: taking it up sets that aside.
+    {
+      const d = kept()[0];
+      ps.setDown(d, X + 0.5, H + 0.5, Z + 0.5, 0);
+      const lay = ps.reach(d, X, H, Z, X + 1, H + 1, Z + 1);
+      const tidied = gs.tidyLoose();
+      const into = ps.reach(d, X, H, Z, X + 1, H + 1, Z + 1);
+      check('a loose piece found lying inside a built block is set aside when the hold is taken up, and only that one', lay > 0.4 && tidied === 1 && into <= SITE.slack && gs.tidyLoose() === 0, `${lay.toFixed(2)} in before, ${tidied} set aside, ${into.toFixed(2)} in after`);
+    }
+  }
+
+  // ---- 32. a fence joins the fences beside it -----------------------------------------------------------------
+  {
+    // Sides as bits: +x 1, +z 2, -x 4, -z 8.
+    const stand = new Set<string>();
+    const there = (x: number, y: number, z: number): boolean => stand.has(`${x},${y},${z}`);
+    const lay = (...xz: [number, number][]): void => {
+      stand.clear();
+      for (const [x, z] of xz) stand.add(`${x},0,${z}`);
+    };
+    const sides = (type: BT, dir: number, x: number, z: number): number => fenceSides(type, dir, x, 0, z, there);
+    // Two straight runs laid one after the other, as a keeper drags them: along z, then along x from its end.
+    lay([0, 0], [0, 1], [0, 2], [0, 3], [1, 3], [2, 3]);
+    const corner = sides(BT.Fence, 0, 0, 3), next = sides(BT.Fence, 1, 1, 3), end = sides(BT.Fence, 1, 2, 3), start = sides(BT.Fence, 0, 0, 0);
+    check('two straight runs of fence that meet join round the corner, and each free end runs straight on', corner === 9 && next === 5 && end === 5 && start === 10, `corner ${corner}, next ${next}, end ${end}, start ${start}`);
+    lay([0, 1], [1, 1], [2, 1], [1, 2]);
+    const tee = sides(BT.Fence, 1, 1, 1);
+    lay([0, 1], [1, 1], [2, 1], [1, 0], [1, 2]);
+    const cross = sides(BT.Fence, 1, 1, 1);
+    check('where three runs of fence meet it goes three ways, where four meet four', tee === 7 && cross === 15, `three: ${tee}, four: ${cross}`);
+    lay([5, 5]);
+    const alone = [sides(BT.Fence, 1, 5, 5), sides(BT.Fence, 0, 5, 5), sides(BT.FenceL, 1, 5, 5), sides(BT.FenceL, 3, 5, 5)];
+    lay([5, 5], [6, 5]);
+    const led = [sides(BT.FenceL, 1, 5, 5), sides(BT.FenceL, 3, 5, 5), sides(BT.Fence, 0, 5, 5)];
+    check('a fence with none beside it stands as it was laid; a corner piece with one beside it runs from that one round its corner', alone.join() === '5,10,3,12' && led.join() === '3,9,5', `alone ${alone.join(' ')}, with one ${led.join(' ')}`);
+    // Every way of joining two sides or more has a shape, and a turn that puts its rails exactly there.
+    const SHAPES = [5, 3, 7, 15];
+    let wrong = 0;
+    for (let m = 3; m < 16; m++) {
+      if ((m & (m - 1)) === 0) continue;
+      const [form, quarters] = fenceForm(m);
+      let turned = 0;
+      for (let s = 0; s < 4; s++) if (SHAPES[form] & (1 << s)) turned |= 1 << ((s + quarters) & 3);
+      if (turned !== m) wrong++;
+    }
+    check('every way a fence joins has a shape and a turn that put its rails exactly there', wrong === 0, `${wrong} wrong`);
+    // In the world: a built fence joins built fences only, at its own level.
+    const gf = new Game(seed, { sandbox: true });
+    const wf = gf.world;
+    const built = (x: number, y: number, z: number): boolean => {
+      const n = wf.blockAt(x, y, z);
+      return !!n && n.built && (n.type === BT.Fence || n.type === BT.FenceL);
+    };
+    let fx = 0, fz = 0, fh = 0;
+    find: for (let r = 8; r < 60; r++) for (let a = 0; a < 24; a++) {
+      const x = Math.round(wf.beacon.x + Math.cos((a * Math.PI) / 12) * r), z = Math.round(wf.beacon.z + Math.sin((a * Math.PI) / 12) * r);
+      const h = gf.terrain.h[colOf(x, z)];
+      let ok = !gf.terrain.sea[colOf(x, z)];
+      for (let dz = -1; dz <= 3 && ok; dz++) for (let dx = -1; dx <= 3 && ok; dx++) {
+        const c = colOf(x + dx, z + dz);
+        if (gf.terrain.h[c] !== h || wf.nodeAtCol(x + dx, z + dz) || wf.colBlocked[c] || !wf.canPlace(BT.Fence, x + dx, h, z + dz)) ok = false;
+      }
+      if (ok) {
+        fx = x; fz = z; fh = h;
+        break find;
+      }
+    }
+    const a1 = wf.addBuilt(BT.Fence, fx, fh, fz, 0), a2 = wf.addBuilt(BT.Fence, fx, fh, fz + 1, 0), plan = wf.addBlueprint(BT.Fence, fx + 1, fh, fz + 1, 1);
+    const before = a2 ? fenceSides(a2.type, a2.dir, a2.x, a2.y, a2.z, built) : -1;
+    if (plan) wf.finishBlock(plan);
+    const after = a2 ? fenceSides(a2.type, a2.dir, a2.x, a2.y, a2.z, built) : -1;
+    check('a fence that stands turns its corner when the fence planned beside it is built, not before', !!a1 && !!a2 && !!plan && before === 10 && after === 9, `before ${before}, after ${after}`);
   }
 
   // ---- 7. a long soak with a fortified hold and heavier raids ---------------------------------

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BT, BLOCKS, BEACON, DIR4X, DIR4Z, F_STRUCT, FURNACE, LADDER, LOAD, MAP, TURNS_FLAT, extent, isBench, isGate, isShaped, isStairs, isTimber, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
+import { BT, BLOCKS, BEACON, DIR4X, DIR4Z, F_STRUCT, FURNACE, LADDER, LOAD, MAP, TURNS_FLAT, extent, fenceForm, fenceSides, idx, isBench, isFence, isGate, isShaped, isStairs, isTimber, M_BRIM, M_GRASS, M_ORE, M_ROCK, M_SAND, SEA, type ResKind, cellX, cellY, cellZ, sizeOf } from '../sim/config';
 import type { Game } from '../sim/game';
 import { PK_ARROW, PK_BOLT, PK_QUARREL, PK_SPARK } from '../sim/game';
 import { DK_BLOCK, DK_BOULDER, DK_CHUNK, DK_LOG, DK_ROCK } from '../sim/physics';
@@ -478,6 +478,10 @@ export class WorldView {
   private readonly masonry = new Map<number, Pool[]>();
   private readonly bpMasonry = new Map<number, Pool>();
   private readonly ghostMasonry = new Map<number, Pool>();
+  /** A fence where three runs meet, and where four do (see fenceForm): whole and broken, and their plain shapes for plans and for the cursor. */
+  private readonly fenceJoin: Pool[][];
+  private readonly bpFenceJoin: Pool[];
+  private readonly ghostFenceJoin: Pool[];
   private readonly ghostCorner: Pool;
   private readonly ghostPillar: Pool;
   private readonly ghostWinder: Pool[];
@@ -643,6 +647,12 @@ export class WorldView {
       bp.mesh.renderOrder = 6;
       this.bpMasonry.set(type, bp);
     }
+    // A fence joins the fences beside it: where three runs meet, and four, it has a shape of its own.
+    const FENCE_JOINS = [7, 15];
+    const planJoin = FENCE_JOINS.map((sides) => planMasonry(BT.Fence, sides));
+    this.fenceJoin = FENCE_JOINS.map((sides) => [new Pool(masonryBlock(BT.Fence, 0, sides), art, 8, g), new Pool(masonryBlock(BT.Fence, 1, sides), art, 4, g)]);
+    this.bpFenceJoin = planJoin.map((geo) => new Pool(geo, bpMat, 8, g, false));
+    for (const pool of this.bpFenceJoin) pool.mesh.renderOrder = 6;
     const treeGeo = [pine(0), pine(1), rowan()];
     // (A tree is drawn at up to 1.1 of its size, and a fifth taller again.)
     const treeShade = [pineShade(0), pineShade(1), rowanShade()];
@@ -702,6 +712,8 @@ export class WorldView {
       ghost.mesh.renderOrder = 7;
       this.ghostMasonry.set(type, ghost);
     }
+    this.ghostFenceJoin = planJoin.map((geo) => new Pool(geo, ghostMat, 8, g, false));
+    for (const pool of this.ghostFenceJoin) pool.mesh.renderOrder = 7;
 
     this.beacon = beaconObject();
     const b = game.world.beacon;
@@ -1211,11 +1223,21 @@ export class WorldView {
     (this.ghost.mesh.material as THREE.Material).depthTest = !xray;
     const pool = this.ghost;
     const flights = this.ghostStairs;
-    const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder, ...this.ghostMasonry.values()];
+    const shaped = [flights, this.ghostCorner, this.ghostPillar, ...this.ghostWinder, ...this.ghostMasonry.values(), ...this.ghostFenceJoin];
     pool.begin();
     for (const sp of shaped) sp.begin();
     for (const sp of this.ghostWhole.values()) sp.begin();
     const m = this.m;
+    // Fences being laid out join each other, and those that stand or are planned already.
+    const w = this.game.world;
+    let laid: Set<number> | null = null;
+    for (const cell of cells) if (cell.shaped !== undefined && isFence(cell.shaped) && w.inGrid(cell.x, cell.y, cell.z)) (laid ??= new Set()).add(idx(cell.x, cell.y, cell.z));
+    const fenceThere = (x: number, y: number, z: number): boolean => {
+      if (!w.inGrid(x, y, z)) return false;
+      if (laid!.has(idx(x, y, z))) return true;
+      const n = w.blockAt(x, y, z);
+      return !!n && isFence(n.type);
+    };
     for (const cell of cells) {
       const c = this.c.setHex(cell.ok ? okColor : badColor);
       if (cell.whole !== undefined) {
@@ -1226,9 +1248,15 @@ export class WorldView {
         continue;
       }
       if (cell.shaped !== undefined) {
-        const angle = shapedPose(cell.shaped, cell.x, cell.y, cell.z, cell.turn ?? 0, this.p);
+        let angle = shapedPose(cell.shaped, cell.x, cell.y, cell.z, cell.turn ?? 0, this.p);
+        let shape = this.ghostMasonry.get(cell.shaped)!;
+        if (laid && isFence(cell.shaped)) {
+          const [form, quarters] = fenceForm(fenceSides(cell.shaped, cell.turn ?? 0, cell.x, cell.y, cell.z, fenceThere));
+          shape = form >= 2 ? this.ghostFenceJoin[form - 2] : this.ghostMasonry.get(form ? BT.FenceL : BT.Fence)!;
+          angle = -quarters * QUARTER;
+        }
         m.compose(this.p, this.q.setFromAxisAngle(Y_AXIS, angle), this.s.set(1.02, 1.02, 1.02));
-        this.ghostMasonry.get(cell.shaped)!.push(m, c);
+        shape.push(m, c);
         continue;
       }
       // A piece with a shape of its own is shown as that shape, turned the way it will stand.
@@ -1274,7 +1302,17 @@ export class WorldView {
     const s = this.s;
     const pools = [...this.stone, ...this.longs, ...this.timber, ...this.stairs, ...this.stairStones, ...this.sideStairs, ...this.woodStairs, ...this.corners, ...this.pillars, ...this.winders, ...this.spans, this.rails, ...this.gateFrames, this.brackets];
     for (const pair of this.masonry.values()) pools.push(...pair);
+    for (const pair of this.fenceJoin) pools.push(...pair);
     for (const pool of pools) pool.begin();
+    // A fence takes its shape from the fences beside it: a built one from those that stand, a planned one from those planned as well.
+    const fenceBuilt = (x: number, y: number, z: number): boolean => {
+      const n = w.blockAt(x, y, z);
+      return !!n && n.built && isFence(n.type);
+    };
+    const fenceAny = (x: number, y: number, z: number): boolean => {
+      const n = w.blockAt(x, y, z);
+      return !!n && isFence(n.type);
+    };
     this.gates.length = 0;
     const t = w.terrain;
     for (const id of w.structs) {
@@ -1292,9 +1330,15 @@ export class WorldView {
         m.compose(p, q.setFromAxisAngle(Y_AXIS, turns * QUARTER), s);
         pool.push(m, c);
       } else if (isShaped(b.type)) {
-        const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        let angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        let pair = this.masonry.get(b.type)!;
+        if (isFence(b.type)) {
+          const [form, quarters] = fenceForm(fenceSides(b.type, b.dir, b.x, b.y, b.z, fenceBuilt));
+          pair = form >= 2 ? this.fenceJoin[form - 2] : this.masonry.get(form ? BT.FenceL : BT.Fence)!;
+          angle = -quarters * QUARTER;
+        }
         m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s);
-        this.masonry.get(b.type)![health > 0.5 ? 0 : 1].push(m, c);
+        pair[health > 0.5 ? 0 : 1].push(m, c);
       } else if (b.type === BT.StairStone) {
         // A flight and a block over two cells: the model is centred on the middle of them, and climbs towards +x.
         const [ex, , ez] = extent(b.type, b.dir);
@@ -1375,7 +1419,7 @@ export class WorldView {
       else this.winders[(b.dir & 4 ? 0 : 1) + (health > 0.5 ? 0 : 2)].push(m, c);
     }
     for (const pool of pools) pool.end();
-    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, ...this.bpMasonry.values()];
+    const bpShaped = [this.bpStairs, this.bpCorner, this.bpPillar, ...this.bpWinder, this.bpLong, ...this.bpMasonry.values(), ...this.bpFenceJoin];
     this.bpPool.begin();
     for (const pool of bpShaped) pool.begin();
     for (const whole of this.bpWhole.values()) whole.begin();
@@ -1404,11 +1448,17 @@ export class WorldView {
         continue;
       }
       if (isShaped(b.type)) {
-        const angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        let angle = shapedPose(b.type, b.x, b.y, b.z, b.dir, p);
+        let plan = this.bpMasonry.get(b.type)!;
+        if (isFence(b.type)) {
+          const [form, quarters] = fenceForm(fenceSides(b.type, b.dir, b.x, b.y, b.z, fenceAny));
+          plan = form >= 2 ? this.bpFenceJoin[form - 2] : this.bpMasonry.get(form ? BT.FenceL : BT.Fence)!;
+          angle = -quarters * QUARTER;
+        }
         m.compose(p, q.setFromAxisAngle(Y_AXIS, angle), s.set(0.95, 0.95, 0.95));
         if (bad) c.setRGB(1.0, 0.42, 0.34);
         else c.copy(isTimber(b.type) ? PAL.wood : PAL.stone).lerp(PLAN_BLUE, 0.5);
-        this.bpMasonry.get(b.type)!.push(m, c);
+        plan.push(m, c);
         continue;
       }
       if (b.type === BT.Long) {

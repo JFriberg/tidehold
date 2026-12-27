@@ -131,8 +131,8 @@ function loop(piers: Convex[]): Stone[] {
 /** A pier of a loop stone: from one corner to the other, between sill and head. */
 const pier = (x0: number, z0: number, x1: number, z1: number): Convex => slab(x0, -0.3, z0, x1, 0.3, z1, 0.028);
 
-/** The cut blocks a piece is made of. */
-function stones(type: BT): Stone[] {
+/** The cut blocks a piece is made of. (`join`: for a fence, the sides it runs to when those are not the two it is laid with.) */
+function stones(type: BT, join = 0): Stone[] {
   switch (type) {
     case BT.Loop: {
       // The slit runs from back to front and narrows towards the front: splayed jambs.
@@ -404,12 +404,19 @@ function stones(type: BT): Stone[] {
     }
     case BT.Fence:
     case BT.FenceL: {
-      // A post in the middle of the cell and two rails: across the face, or round a corner (to +x and +z).
+      // A post in the middle of the cell and two rails to every side it joins (bits over +x, +z, -x,
+      // -z): across the face, round a corner (to +x and +z) - or, where more runs meet, three ways
+      // and four. A rail that runs straight through is one length of timber.
+      const sides = join || (type === BT.Fence ? 5 : 3);
       const rail = (y: number, x0: number, z0: number, x1: number, z1: number): Stone => ({ c: slab(x0, y - 0.045, z0, x1, y + 0.045, z1, 0.012), skin: WOOD });
       const out: Stone[] = [{ c: slab(-0.07, -0.5, -0.07, 0.07, 0.27, 0.07, 0.015), skin: WOOD_D, top: true }];
       for (const y of [-0.2, 0.1]) {
-        if (type === BT.Fence) out.push(rail(y, -0.5, -0.03, 0.5, 0.03));
-        else out.push(rail(y, 0, -0.03, 0.5, 0.03), rail(y, -0.03, 0, 0.03, 0.5));
+        if ((sides & 5) === 5) out.push(rail(y, -0.5, -0.03, 0.5, 0.03));
+        else if (sides & 1) out.push(rail(y, 0, -0.03, 0.5, 0.03));
+        else if (sides & 4) out.push(rail(y, -0.5, -0.03, 0, 0.03));
+        if ((sides & 10) === 10) out.push(rail(y, -0.03, -0.5, 0.03, 0.5));
+        else if (sides & 2) out.push(rail(y, -0.03, 0, 0.03, 0.5));
+        else if (sides & 8) out.push(rail(y, -0.03, -0.5, 0.03, 0));
       }
       return out;
     }
@@ -485,12 +492,12 @@ const SPLIT: Skin = { c: [P.woodDark, P.trunk], vary: 0.1, rough: 0.97 };
  * pale. `level` 0 is whole. 1 is hard hit: an upper corner is knocked off right through the piece
  * and a lower one chipped, and the stones the break went through have settled and show raw.
  */
-export function masonryBlock(type: BT, level = 0): Geo {
+export function masonryBlock(type: BT, level = 0, join = 0): Geo {
   const long = type === BT.LongBay ? 2 : 1;
   const timber = isTimber(type);
   const flat: Geo[] = [];
   const parts: Geo[] = [];
-  for (const st of stones(type)) {
+  for (const st of stones(type, join)) {
     let skin = st.skin;
     if (level === 1) {
       const before = st.c.faces.length;
@@ -509,6 +516,6 @@ export function masonryBlock(type: BT, level = 0): Geo {
 }
 
 /** The plain shape of a shaped stone, for plans and the placing cursor. */
-export function planMasonry(type: BT): Geo {
-  return model(stones(type).map((st) => st.c.geo({ c: 0xffffff })), false);
+export function planMasonry(type: BT, join = 0): Geo {
+  return model(stones(type, join).map((st) => st.c.geo({ c: 0xffffff })), false);
 }

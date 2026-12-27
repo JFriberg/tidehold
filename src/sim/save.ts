@@ -56,7 +56,7 @@ const ARRAY_NAME = new Map<unknown, ArrayName>((Object.keys(ARRAYS) as ArrayName
  * Functions that hang on the game's objects. They are not written down: `Game.bind` makes them again.
  * Any other function found in the graph is a mistake worth hearing about at once.
  */
-const BOUND = new Set(['Game.rand', 'Game.laneFn', 'World.onPileGone', 'World.onGoodsGone']);
+const BOUND = new Set(['Game.rand', 'Game.laneFn', 'World.onPileGone', 'World.onGoodsGone', 'World.onBuilt']);
 /** Names that are never a field of anything saved (and that a file must not be able to set). */
 const FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -395,6 +395,8 @@ export async function loadGame(file: Uint8Array): Promise<Game> {
     throw new SaveError('The save is damaged.');
   }
   g.bind();
+  // (A hold saved before loose pieces were set aside when something was built where they lay.)
+  g.tidyLoose();
   g.world.events.length = 0;
   return g;
 }

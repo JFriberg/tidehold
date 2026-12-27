@@ -2,7 +2,7 @@ import {
   MAP, MAXY, SEA, DIR4X, DIR4Z, DAY_LEN, NIGHT_LEN, DUSK_WARN, FINAL_NIGHT, MEDALS, RAID_CAP, RAID_HP, CREW_MEND, WATER_HIGH, WATER_LOW, BT, BLOCKS, RECIPES, SPEND,
   UNITS, FIGHT, FURNACE, ORDERS_MOST, MAX_WORKERS, SOULS, START_WORKERS, BALLISTA, CATAPULT, KEG, WARD, WEAPONS, WEAPON_OF, LAMP_ITEMS, RES_ONE, BEACON_MEND,
   DIG_DEPTH, LADDER, RES_NAME, GRAVITY, F_STRUCT, M_ROCK, PILE_CAPS, GRAVEL, looseCap, LOAD, SPARK, MEND, KINDLE, MINE, isStore, sizeOf, resText, recipeFor,
-  DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, MOVABLE, LIMITED, LIMIT_MAX, START_LIMITS, extent, idx, colOf, cellX, cellY, cellZ, costText,
+  DROWNED, ALL_RES, LOG, TREE, TREE_BODY, BUMP, FALL, MAX_KEPT, SITE, F_SUPPORT, isGate, MOVABLE, LIMITED, LIMIT_MAX, START_LIMITS, extent, idx, colOf, cellX, cellY, cellZ, costText,
   loadPace, carryCap, STORE_ORDER, SAWHORSE, DIG_SPREAD, CREW_NAMES, REGROW, ROCKFALL, NODE_RES, NODE_YIELD, LEVEL_MAX, CAIRN_GUARD, GATHERED, GATHER_NODE, GATHER_ALL, WORK, JOB_IDLE, JOB_BUILD, JOB_CRAFT, AREA0, isFighter, isBench, FIGHTERS, type AreaKind, type Cost, type Fighter, type NodeKind, type Recipe, type ResKind, type Role, type SpendKind, type UnitKind, BEACON, type Goal, SIEGE,
 } from './config';
 import { RNG, clamp, smoothstep, hash2 } from './rng';
@@ -84,6 +84,9 @@ function waysApart(ax: number, az: number, bx: number, bz: number, cx: number, c
 /** The levels someone asked out of a cell tries to step to, in this order. */
 const NUDGE_DY = [0, 1, -1];
 
+/** Scratch values: the room a loose piece takes up, and the solid shape of a built block. */
+const ROOM = { x: 0, y: 0, z: 0, hx: 0, hy: 0, hz: 0 };
+const SOLID = { x: 0, y: 0, z: 0, hx: 0, hy: 0, hz: 0 };
 /** What a piece costs in a sandbox. */
 const FREE: Cost = {};
 
@@ -283,6 +286,7 @@ export class Game {
     this.laneFn = (u, to, last, dt) => this.lane(u, to, last, dt);
     this.world.onPileGone = (b, how) => this.pileGone(b, how);
     this.world.onGoodsGone = (b) => this.goodsGone(b);
+    this.world.onBuilt = (b) => this.clearSite(b);
   }
 
   // ---- clock ----------------------------------------------------------------------------------
@@ -3402,6 +3406,154 @@ export class Game {
       // (Straight onto a heap: `dropLoose` would only make a body of a log again.)
       const c = this.nav.standable(x, y, z) ? idx(x, y, z) : this.nav.nearestStandable(x, y, z, 5);
       if (c >= 0) w_add(this.world, c, kind);
+    }
+  }
+
+  // ---- loose pieces where something is built ---------------------------------------------------
+
+  /**
+   * A piece has just been built. Whatever lay loose where it now stands - the timbers of the gate
+   * that stood there before, a stone knocked out of the wall, a log - is set down on open ground
+   * beside it: nothing is built through what lies there.
+   */
+  private clearSite(b: Block): void {
+    const ph = this.phys;
+    if (ph.kept === 0) return;
+    const [ex, ey, ez] = extent(b.type, b.dir);
+    // A gate or a door is cleared with its doorway: the cell before it and the cell behind it.
+    const way = isGate(b.type) ? 1 : 0;
+    const wx = b.dir & 1 ? way : 0, wz = b.dir & 1 ? 0 : way;
+    let inWay: Debris[] | null = null;
+    for (const d of ph.debris) {
+      if (d.keep && !d.dead && ph.reach(d, b.x - wx, b.y, b.z - wz, b.x + ex + wx, b.y + ey, b.z + ez + wz) > SITE.slack) (inWay ??= []).push(d);
+    }
+    if (inWay) this.setAside(inWay);
+  }
+
+  /**
+   * A hold taken up from a save: a loose piece that lies inside something built - as one could, in a
+   * hold saved before such pieces were set aside - is set down beside it now. Says how many.
+   */
+  tidyLoose(): number {
+    const ph = this.phys, w = this.world;
+    if (ph.kept === 0) return 0;
+    const r = ROOM, box = SOLID;
+    let inWay: Debris[] | null = null;
+    for (const d of ph.debris) {
+      if (!d.keep || d.dead) continue;
+      ph.bounds(d, r);
+      let inside = false;
+      for (let y = Math.floor(r.y - r.hy); y <= Math.floor(r.y + r.hy) && !inside; y++) {
+        for (let z = Math.floor(r.z - r.hz); z <= Math.floor(r.z + r.hz) && !inside; z++) {
+          for (let x = Math.floor(r.x - r.hx); x <= Math.floor(r.x + r.hx) && !inside; x++) {
+            const b = w.blockAt(x, y, z);
+            if (!b || !b.built || !ph.blockBox(b, box)) continue;
+            inside = ph.reach(d, box.x - box.hx, box.y - box.hy, box.z - box.hz, box.x + box.hx, box.y + box.hy, box.z + box.hz) > SITE.deep;
+          }
+        }
+      }
+      if (inside) (inWay ??= []).push(d);
+    }
+    if (inWay) this.setAside(inWay);
+    return inWay ? inWay.length : 0;
+  }
+
+  /** Is this cell on the way in or out of a gate or a door, built or planned: one of the two cells straight before it or behind it? Nothing is set down there. */
+  private inDoorway(x: number, y: number, z: number): boolean {
+    for (let s = 0; s < 4; s++) {
+      for (let k = 1; k <= SITE.way; k++) {
+        const b = this.world.blockAt(x + DIR4X[s] * k, y, z + DIR4Z[s] * k);
+        // (A gate that lies along x is gone through along z, and the other way about.)
+        if (b && isGate(b.type) && (b.dir & 1) !== (s & 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Set loose pieces down on open ground near where they lie, as a builder clearing a site would:
+   * each on the nearest free place at its own level or below (one step up if there is no other),
+   * out of every doorway, and not on anything else that lies about.
+   */
+  private setAside(list: Debris[]): void {
+    const ph = this.phys, w = this.world, t = this.terrain;
+    const r = ROOM;
+    const taken = new Set<number>();
+    const take = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void => {
+      for (let y = y0; y <= y1; y++) for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) if (w.inGrid(x, y, z)) taken.add(idx(x, y, z));
+    };
+    for (const d of ph.debris) {
+      if (!d.keep || d.dead || list.includes(d)) continue;
+      ph.bounds(d, r);
+      take(Math.floor(r.x - r.hx + 0.15), Math.floor(r.y - r.hy + 0.15), Math.floor(r.z - r.hz + 0.15), Math.floor(r.x + r.hx - 0.15), Math.floor(r.y + r.hy - 0.15), Math.floor(r.z + r.hz - 0.15));
+    }
+    for (const q of w.loose.values()) taken.add(idx(q.x, q.y, q.z));
+    const free = (x: number, y: number, z: number): boolean => {
+      if (x < 1 || z < 1 || x >= MAP - 1 || z >= MAP - 1 || y < 1 || y >= MAXY - 1) return false;
+      const c = colOf(x, z), i = idx(x, y, z);
+      if (t.ground(x, y, z) || w.flags[i] !== 0 || w.cellBlock[i] !== 0 || taken.has(i)) return false;
+      if (w.colBlocked[c] && y >= t.h[c]) return false; // a tree or a boulder stands there
+      if (t.sea[c] && y < SEA) return false; // not into the water
+      return !this.inDoorway(x, y, z);
+    };
+    const held = (x: number, y: number, z: number): boolean => t.ground(x, y - 1, z) || (w.flags[idx(x, y - 1, z)] & F_SUPPORT) !== 0;
+    for (const d of list) {
+      ph.bounds(d, r);
+      const px = r.x, pz = r.z;
+      const level = Math.round(r.y - r.hy);
+      // What it needs: a block one cell; a rock as many as it is wide; a log two in a row, either way.
+      const log = d.kind === DK_LOG;
+      const wide = log ? 1 : Math.max(1, Math.ceil(d.size * 2 - 0.2));
+      const high = log ? 1 : wide;
+      const lays: (readonly [number, number])[] = log ? [[2, 1], [1, 2]] : [[wide, wide]];
+      const fits = (x: number, y: number, z: number, nx: number, nz: number): boolean => {
+        for (let dy = 0; dy < high; dy++) for (let dz = 0; dz < nz; dz++) for (let dx = 0; dx < nx; dx++) if (!free(x + dx, y + dy, z + dz)) return false;
+        return true;
+      };
+      const rests = (x: number, y: number, z: number, nx: number, nz: number): boolean => {
+        for (let dz = 0; dz < nz; dz++) for (let dx = 0; dx < nx; dx++) if (!held(x + dx, y, z + dz)) return false;
+        return true;
+      };
+      let best = Infinity, bx = 0, by = 0, bz = 0, bnx = 1, bnz = 1;
+      for (const reach of [SITE.reach, SITE.far]) {
+        const cx = Math.floor(px), cz = Math.floor(pz);
+        for (let z = cz - reach; z <= cz + reach; z++) {
+          for (let x = cx - reach; x <= cx + reach; x++) {
+            for (const [nx, nz] of lays) {
+              // Down from its own level to the first thing that carries it; failing that, one step up.
+              let y = level;
+              let ok = false;
+              if (fits(x, y, z, nx, nz)) {
+                for (let n = 0; n <= SITE.drop; n++, y--) {
+                  if (rests(x, y, z, nx, nz)) {
+                    ok = true;
+                    break;
+                  }
+                  if (!fits(x, y - 1, z, nx, nz)) break;
+                }
+              } else if (fits(x, level + 1, z, nx, nz) && rests(x, level + 1, z, nx, nz)) {
+                y = level + 1;
+                ok = true;
+              }
+              if (!ok) continue;
+              const ddx = x + nx * 0.5 - px, ddz = z + nz * 0.5 - pz;
+              const cost = ddx * ddx + ddz * ddz + (y > level ? 2.5 : (level - y) * 0.6);
+              if (cost < best) {
+                best = cost;
+                bx = x; by = y; bz = z; bnx = nx; bnz = nz;
+              }
+            }
+          }
+        }
+        if (best < Infinity) break;
+      }
+      // (With nowhere to put it - walled in on every side - it stays where it is.)
+      if (best === Infinity) continue;
+      const turn = (d.seed * 61.7) % 1 < 0.5 ? -1 : 1;
+      if (log) ph.setDown(d, bx + bnx * 0.5, by + LOG.r + 0.02, bz + bnz * 0.5, bnz === 2 ? 1 : 0);
+      else ph.setDown(d, bx + bnx * 0.5, by + d.size + 0.02, bz + bnz * 0.5, turn * (SITE.turn + SITE.more * ((d.seed * 17.3) % 1)));
+      d.badUntil = 0;
+      take(bx, by, bz, bx + bnx - 1, by + high - 1, bz + bnz - 1);
     }
   }
 
