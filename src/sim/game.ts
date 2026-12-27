@@ -2048,8 +2048,9 @@ export class Game {
   /** Put a hand to a job. What it was about is let go; what it carries is taken to a store first. */
   setJob(u: Unit, job: number): void {
     if (u.job === job || fights(u)) return;
-    // Whoever the keeper has sent somewhere goes there first, whatever work they are given meanwhile.
-    const sent = u.task && u.task.t === 'goto' && u.task.order ? u.task : null;
+    // Whoever the keeper has sent somewhere goes there first, whatever work they are given meanwhile -
+    // and so does one of the watch who is on the way to a rack for their arms.
+    const sent = u.task && ((u.task.t === 'goto' && u.task.order) || u.task.t === 'arm') ? u.task : null;
     const way = sent ? u.path : null;
     releaseTask(this, u);
     u.job = job;

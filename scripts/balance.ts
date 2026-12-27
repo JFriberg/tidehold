@@ -1,5 +1,5 @@
 // Headless balance runs: how do different ways of playing fare over the twenty-one nights, and which medal do they end with?
-// Run with: npm run balance [seed ...] [nothing|fighters|walls|fortress] [nights=N]
+// Run with: npm run balance [seed ...] [nothing|fighters|walls|fortress] [nights=N] [jitter=N]
 import RAPIER from '@dimforge/rapier3d-compat';
 import { Game } from '../src/sim/game';
 import { BEACON, BLOCKS, BT, DAY_LEN, FIGHTERS, FINAL_NIGHT, GATHERED, MEDALS, MEDAL_NAMES, NIGHT_LEN, LAMP_ITEM, LOAD, MAP, MAX_WORKERS, ORDERS_MOST, ROLES, TICK, cellX, cellY, cellZ, colOf, extent, idx, recipeFor, type ResKind } from '../src/sim/config';
@@ -183,9 +183,16 @@ const RING = { r: 5, h: 3 };
 /** `nights=N` on the command line: stop after this many nights (the whole game is twenty-one). */
 let lastNight = FINAL_NIGHT;
 
+/**
+ * `jitter=N` on the command line: throw the game's dice N times before the first day. The island and the play are
+ * the same and the run of luck is another. How far apart such runs end says how much one result is worth.
+ */
+let jitter = 0;
+
 let dumped = false;
 function play(seed: number, policy: Policy, quiet = false, trace = 0): NightLog[] {
   const g = new Game(seed);
+  for (let i = 0; i < jitter; i++) g.rand();
   const bumped = { day: 0, night: 0, up: 0, who: new Map<string, number>() };
   const douse = (): void => {
     if (douseDay > 0 && g.day >= douseDay) for (const c of g.world.cairns) if (c.foe) g.lightCairn(c);
@@ -593,6 +600,9 @@ async function main(): Promise<void> {
   showCrafts = raw.includes('crafts');
   const nightsArg = raw.find((a) => a.startsWith('nights='));
   if (nightsArg) lastNight = Math.max(1, Math.min(FINAL_NIGHT, Number(nightsArg.slice(7)) || FINAL_NIGHT));
+  const jitterArg = raw.find((a) => a.startsWith('jitter='));
+  if (jitterArg) jitter = Math.max(0, Math.floor(Number(jitterArg.slice(7)) || 0));
+  if (jitter) console.log(`with the dice thrown ${jitter} times first`);
   const douseArg = raw.find((a) => a.startsWith('douse='));
   if (douseArg) douseDay = Number(douseArg.slice(6)) || 0;
   // For trying a number out: npm run balance -- fortress 7 set=BALLISTA.cd:9.6,BUMP.dist:0

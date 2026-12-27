@@ -57,6 +57,14 @@ Other commands:
 
 Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or newer; `hosttest` needs git).
 
+Reading `npm run balance`: the night a hold falls tips on small things once the hold is near
+the edge, so one changed line can move it by several nights either way. To judge a change, play
+it and the code before it on six islands or more (`npm run balance -- 11 walls`, one island and
+one style to a run), and compare the beacon's health at each dawn over the first ten nights and
+the hands lost, not only the last night. `jitter=3` plays the same island and style with another
+run of luck (the dice are thrown three times first): how far apart such runs end, on the same
+code, is how much one result is worth.
+
 ## Playing
 
 - **A new hold** begins with the lighthouse in your hand: move over the land and click where it
@@ -259,10 +267,14 @@ What matters most:
 - Soldiers come in four trades, set in Defence (`O`). Each needs its arms from a bench, takes
   them from a weapon rack and changes into the clothes of the trade. Until the arms are there
   they work like everyone else, at the saw and the loom as well as the wall, and the Work panel
-  counts them; with the arms in hand they leave the work. So a hold whose every hand is set
-  down as a soldier still makes the planks its bows need.
-- Archers and arbalists on a wall lean out over its edge to shoot at what stands at its foot,
-  on either side and along it. From behind a second row of wall they cannot.
+  counts them. So a hold whose every hand is set down as a soldier still makes the planks its
+  bows need. The arms come first, though: once a rack holds some, whoever waits lets go of the
+  work, takes what they carry to a store and fetches them, and with the arms in hand they leave
+  the work.
+- Archers and arbalists shoot at the nearest raider in plain sight, and loose from where they
+  lean, so the arrow clears the wall they stand on. With nobody in plain sight they lean out
+  over the wall's edge for what stands tight at its foot, on either side and along it. From
+  behind a second row of wall they cannot.
 
   | Soldier | Arms | What they do |
   | --- | --- | --- |

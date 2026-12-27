@@ -3556,6 +3556,31 @@ async function main(): Promise<void> {
     check('sent to a tree by hand, one who waits for arms goes as a woodcutter, and one under arms stays',
       !!withBow && !!noBow && tree >= 0 && noBow.task?.t === 'gather' && noBow.guise === 'woodcutter' && noBow.role === 'archer' && withBow.task?.t !== 'gather' && withBow.armed,
       `the one without a bow: ${noBow?.task?.t ?? 'no task'}, seen as ${noBow?.guise}; the one with it: ${withBow?.task?.t ?? 'no task'}`);
+    // The arms come first. Everything on the island may be gathered, and the one who waits is out at that work
+    // when a second bow is hung on the rack: they let go of it within moments, take what they carry to a store,
+    // and bear the bow soon after. (When one who waited only built and carried, the watch armed as fast; it must still.)
+    gw.addArea('gather', 1, 1, MAP - 2, MAP - 2, GATHER_ALL, 3);
+    let atWork = 0;
+    for (let i = 0; i < 60 && atWork < 3; i++) {
+      run(gw, 1, keep);
+      atWork = noBow && noBow.task && noBow.task.t !== 'arm' && noBow.task.t !== 'deposit' && noBow.task.t !== 'goto' ? atWork + 1 : 0;
+    }
+    const wasAt = noBow?.task?.t ?? 'no task';
+    const wasJob = noBow?.job ?? -1;
+    gw.putIn(rack, 'bow', 1);
+    let letGo = -1, bore = -1;
+    const t0 = gw.time;
+    for (let i = 0; i < Math.round(150 / TICK) && bore < 0; i++) {
+      keep();
+      gw.update(TICK);
+      ww.events.length = 0;
+      if (!noBow) break;
+      if (letGo < 0 && (noBow.armed || noBow.task?.t === 'arm' || noBow.task?.t === 'deposit')) letGo = gw.time - t0;
+      if (noBow.armed) bore = gw.time - t0;
+    }
+    check('with a bow hung on the rack, one who waits lets go of the work they are at and goes for it',
+      !!noBow && atWork >= 3 && letGo >= 0 && letGo <= 3 && bore >= 0 && noBow.armed && noBow.job === JOB_IDLE && noBow.carryN === 0 && gw.res.bow === 0,
+      `was at ${wasAt} (job ${wasJob}); let go after ${letGo.toFixed(1)} s, armed after ${bore.toFixed(1)} s`);
     gw.phys.dispose();
   }
 

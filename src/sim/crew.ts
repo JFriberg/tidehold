@@ -1015,13 +1015,19 @@ function tickStoke(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: 
   walk(g.nav, u, dt, g.laneFn);
 }
 
-/** A fighter without arms goes for them, if a rack has some that nobody else is already on the way to. */
-function pickArm(g: Game, u: Unit): boolean {
+/** Does a rack hold arms for this fighter without any, that nobody else is already on the way to? */
+function armsFree(g: Game, u: Unit): boolean {
   if (u.armed || !isFighter(u.role)) return false;
-  const weapon = WEAPON_OF[u.role];
+  const have = g.res[WEAPON_OF[u.role]];
+  if (have <= 0) return false;
   let coming = 0;
   for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.role === u.role && o.task && o.task.t === 'arm') coming++;
-  if (g.res[weapon] <= coming) return false;
+  return have > coming;
+}
+
+/** A fighter without arms goes for them, if a rack has some that nobody else is already on the way to. */
+function pickArm(g: Game, u: Unit): boolean {
+  if (!armsFree(g, u)) return false;
   u.task = { t: 'arm' };
   u.path = null;
   return true;
@@ -1114,6 +1120,11 @@ function chooseWork(g: Game, u: Unit): void {
   if (u.carryN > 0) {
     // Something in hand. What was taken off a stockpile to build with goes on to a blueprint that wants it;
     // what was gathered is added to, if there is room in the basket; and else it is carried to a store.
+    // (One of the watch whose arms have come takes it to a store at once: the arms come first.)
+    if (waiting && armsFree(g, u)) {
+      u.task = { t: 'deposit' };
+      return;
+    }
     if (u.issued) {
       if (job === JOB_BUILD && pickBuild(g, u)) return;
     } else if (area && u.carry && u.carryN < carryCap(u.carry)) {
@@ -2058,21 +2069,24 @@ const LEAN_OUT = 0.14;
 const LEAN_DIRS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const AIM = { x: 0, z: 0 };
 
+/** How one who shoots has a line to a mark: not at all, in plain sight, or only by leaning out over the edge they stand on. */
+const SIGHT_NONE = 0, SIGHT_OPEN = 1, SIGHT_OVER = 2;
+
 /**
  * Where one who shoots looses from to hit `e`: at eye height, leaned towards the mark - or, when the
  * wall they stand on is in the way of that (a raider at its foot, or along it), leaned out over the
  * edge on the mark's side, just past the wall's face, with a clear line down. The place is left in
- * `AIM`. False: there is no clear line from where they stand.
+ * `AIM`, and the answer says which of the two it is - or that there is no clear line from where they stand.
  */
-function aimFrom(g: Game, u: Unit, e: Unit, eyeY: number): boolean {
+function aimFrom(g: Game, u: Unit, e: Unit, eyeY: number): number {
   const ex = e.x - u.x, ez = e.z - u.z;
   const ty = e.y + UNITS[e.kind].height * 0.6;
   const lean = LEAN / Math.max(0.5, Math.hypot(ex, ez));
   AIM.x = u.x + ex * lean;
   AIM.z = u.z + ez * lean;
-  if (g.nav.los(AIM.x, eyeY, AIM.z, e.x, ty, e.z)) return true;
+  if (g.nav.los(AIM.x, eyeY, AIM.z, e.x, ty, e.z)) return SIGHT_OPEN;
   // Leaning out only helps against what is below.
-  if (e.y > u.y - 1) return false;
+  if (e.y > u.y - 1) return SIGHT_NONE;
   const w = g.world;
   const cx = Math.floor(u.x), cz = Math.floor(u.z), ey = Math.floor(eyeY);
   let done = 0;
@@ -2099,11 +2113,11 @@ function aimFrom(g: Game, u: Unit, e: Unit, eyeY: number): boolean {
     if (!g.nav.los(ox, eyeY, oz, e.x, ty, e.z)) continue;
     AIM.x = ox;
     AIM.z = oz;
-    return true;
+    return SIGHT_OVER;
   }
   AIM.x = u.x + ex * lean;
   AIM.z = u.z + ez * lean;
-  return false;
+  return SIGHT_NONE;
 }
 
 function tickFighter(g: Game, u: Unit, dt: number): void {
@@ -2131,19 +2145,29 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
     u.think = 0.28 + g.rand() * 0.1;
     if (!u.forced) {
       if (shoots) {
+        // The nearest in plain sight - and with nobody in plain sight, the nearest of those under the wall, who are
+        // only to be hit by leaning out over its edge. (So whatever comes on in the open is shot at as it always was,
+        // and those at the foot of the wall are shot at as well, not instead.)
         let best: Unit | null = null;
         let bd = 1e9;
+        let under: Unit | null = null;
+        let ud = 1e9;
         g.forNear(1, u.x, u.z, range + 4, (e, d2) => {
           if (e.spawnT > 0.5) return;
           const up = u.y - e.y;
           const r = range + Math.min(4, Math.max(0, up) * 0.8);
           const d = Math.sqrt(d2 + up * up);
           if (d > r || d >= bd) return;
-          if (!aimFrom(g, u, e, eyeY)) return;
-          bd = d;
-          best = e;
+          const sight = aimFrom(g, u, e, eyeY);
+          if (sight === SIGHT_OPEN) {
+            bd = d;
+            best = e;
+          } else if (sight === SIGHT_OVER && d < ud) {
+            ud = d;
+            under = e;
+          }
         });
-        tgt = best ?? undefined;
+        tgt = best ?? under ?? undefined;
       } else {
         const cx = u.station >= 0 ? cellX(u.station) + 0.5 : u.x;
         const cz = u.station >= 0 ? cellZ(u.station) + 0.5 : u.z;
@@ -2180,7 +2204,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
       if (u.cd <= 0) {
         // The arrow leaves from where they sighted: leaned towards the mark, or out over the edge of the wall
         // for one at its foot. (It used to leave from the middle of their cell, and struck the wall top on the way down.)
-        if (!aimFrom(g, u, tgt, eyeY)) {
+        if (aimFrom(g, u, tgt, eyeY) === SIGHT_NONE) {
           // No clear line any more: hold the arrow, and look for another mark unless this one was pointed out.
           u.cd = 0.2;
           if (!u.forced) {
@@ -2341,6 +2365,16 @@ export function tickCrew(g: Game, u: Unit, dt: number): void {
       g.world.costVersion++;
     }
     pickArm(g, u);
+    t = u.task;
+  }
+  // By day too the arms come first, once a rack has some that nobody else is on the way to: what they were about
+  // is let go, and what they carry is taken to a store on the way. (An errand the keeper sent them on is finished
+  // first.) So the watch is as quick to arm as it was when one who waited only built and carried. As with the
+  // bell, the walk they were on ends with the step under way, and the way on is found from where it lands.
+  if (!g.sheltering && t && t.t !== 'arm' && t.t !== 'deposit' && t.t !== 'goto' && !u.kit && armsFree(g, u)) {
+    releaseTask(g, u);
+    if (u.carryN > 0) u.task = { t: 'deposit' };
+    else pickArm(g, u);
     t = u.task;
   }
 
