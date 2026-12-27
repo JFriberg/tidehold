@@ -3469,6 +3469,161 @@ async function main(): Promise<void> {
     gs.phys.dispose();
   }
 
+  // ---- 29. whoever is set down for the watch works until the arms are there ------------------------------
+  {
+    const gw = new Game(seed, { peaceful: true });
+    const ww = gw.world, tw = gw.terrain, bw = ww.beacon;
+    const keep = (): void => {
+      if (gw.clock > 150) gw.clock = 40;
+    };
+    // A small yard: logs on two stockpiles, two free ones, a sawhorse, and a weapon rack with nothing on it.
+    for (const [kind, n] of [['logs', 4], ['logs', 4], [null, 0], [null, 0]] as const) {
+      const b = gw.addPile(BT.Depot);
+      if (b && kind) {
+        gw.putIn(b, kind, n);
+        b.want = kind;
+      }
+    }
+    const rack = gw.addPile(BT.Rack)!;
+    gw.addPile(BT.Sawhorse);
+    // A plan that wants planks.
+    const px = bw.x + 8, pz = bw.z + 1;
+    const cells = [0, 1].map((i) => ({ x: px, y: tw.h[colOf(px, pz + i)], z: pz + i, type: BT.Wood }));
+    for (const c of cells) {
+      const nd = ww.nodeAtCol(c.x, c.z);
+      if (nd) ww.removeNode(nd);
+    }
+    const planned = gw.placeBlueprints(cells).placed;
+    // Every hand is set down as an archer, and there is not a bow in the hold.
+    const hands = (): Unit[] => gw.units.filter((u) => u.alive && u.team === 0);
+    const n0 = hands().length;
+    applyCommand(gw, { k: 'role', role: 'archer', delta: n0 });
+    const allSet = gw.countRole('archer') === n0 && gw.unarmed('archer') === n0;
+    let sawing = 0, counted = 0, signAtWork = 0, signIdle = 0;
+    const guises = new Set<string>();
+    const each = (): void => {
+      keep();
+      for (const u of hands()) {
+        if (u.task?.t === 'craft') sawing++;
+        if (u.task) guises.add(u.guise);
+        // The sign for the missing bow is up over those with nothing to do, and never over one with work in hand.
+        const sign = u.stuck === 'need' && u.stuckFor === 'bow' && gw.time - u.stuckT < 5;
+        if (sign && u.task) signAtWork++;
+        else if (sign) signIdle++;
+      }
+      counted = Math.max(counted, gw.jobCrew.build + gw.jobCrew.craft);
+    };
+    const builtW = (): number => cells.filter((c) => ww.blockAt(c.x, c.y, c.z)?.built).length;
+    // Until the logs are sawn and the timber stands - and a little longer, with nothing left to do.
+    for (let i = 0; i < 40 && !(builtW() === 2 && gw.res.logs === 0); i++) run(gw, 10, each);
+    run(gw, 8, each);
+    check('a hold whose every hand is set down for the watch still saws its planks and builds with them',
+      planned === 2 && allSet && sawing > 0 && builtW() === 2 && gw.res.logs === 0 && gw.res.wood > 0 && gw.countRole('archer') === n0,
+      `${n0} hands, all archers without a bow: ${builtW()}/2 timber built, logs left ${gw.res.logs}, planks in store ${gw.res.wood}`);
+    check('those waiting for arms are counted at their work, seen in its trade, and say what they wait for only with nothing to do',
+      counted > 0 && signAtWork === 0 && signIdle > 0 && guises.has('crafter') && hands().every((u) => !u.armed && u.garb === 0),
+      `most at work at once ${counted}; seen as ${[...guises].join(', ')}; ticks with the sign over an idle hand ${signIdle}, over one at work ${signAtWork}`);
+    // A bow is hung on the rack: one of them takes it up, changes clothes, and leaves the work to the others.
+    gw.putIn(rack, 'bow', 1);
+    rack.want = 'bow';
+    run(gw, 40, keep);
+    const armedW = hands().filter((u) => u.armed);
+    check('when a weapon is there, one of those waiting takes it up and leaves the work',
+      armedW.length === 1 && armedW[0].role === 'archer' && armedW[0].job === JOB_IDLE && armedW[0].garb === GARB_OF.archer && gw.unarmed('archer') === n0 - 1 && gw.res.bow === 0,
+      `${armedW.length} armed of ${n0}, still waiting ${gw.unarmed('archer')}`);
+    // One fewer archer: it is one of those still waiting who leaves the trade, not the one with the bow.
+    applyCommand(gw, { k: 'role', role: 'archer', delta: -1 });
+    run(gw, 2, keep);
+    check('one fewer under arms takes whoever still waits for theirs, and the one with the bow keeps it',
+      gw.countRole('archer') === n0 - 1 && hands().filter((u) => u.armed).length === 1 && gw.res.bow === 0 && gw.unarmed('archer') === n0 - 2,
+      `archers ${gw.countRole('archer')}, armed ${hands().filter((u) => u.armed).length}, bows on the rack ${gw.res.bow}`);
+    // Sent to a tree by hand: the one who still waits for a bow goes, as a woodcutter; the one with the bow keeps the post.
+    const withBow = hands().find((u) => u.armed);
+    const noBow = hands().find((u) => u.role === 'archer' && !u.armed);
+    let tree = -1;
+    let near = 1e9;
+    for (let i = 0; i < ww.nodes.length; i++) {
+      const nd = ww.nodes[i];
+      if (!nd || !nd.alive || nd.kind !== 'tree') continue;
+      const d = Math.hypot(nd.x - bw.x, nd.z - bw.z);
+      if (d < near) {
+        near = d;
+        tree = i;
+      }
+    }
+    if (withBow && noBow && tree >= 0) applyCommand(gw, { k: 'gather', ids: [withBow.id, noBow.id], node: tree });
+    run(gw, 0.5, keep);
+    check('sent to a tree by hand, one who waits for arms goes as a woodcutter, and one under arms stays',
+      !!withBow && !!noBow && tree >= 0 && noBow.task?.t === 'gather' && noBow.guise === 'woodcutter' && noBow.role === 'archer' && withBow.task?.t !== 'gather' && withBow.armed,
+      `the one without a bow: ${noBow?.task?.t ?? 'no task'}, seen as ${noBow?.guise}; the one with it: ${withBow?.task?.t ?? 'no task'}`);
+    gw.phys.dispose();
+  }
+
+  // ---- 30. an archer on a wall hits what stands at its foot ----------------------------------------------
+  {
+    const gb = new Game(seed, { peaceful: true });
+    const wb = gb.world, tb = gb.terrain, bb = wb.beacon;
+    // Level, open ground for a wall nine cells long with room on both sides.
+    let at: [number, number, number] | null = null;
+    for (let r = 12; r < 70 && !at; r += 2) for (let a = 0; a < 24 && !at; a++) {
+      const x = Math.round(bb.x + Math.cos((a * Math.PI) / 12) * r), z = Math.round(bb.z + Math.sin((a * Math.PI) / 12) * r);
+      if (x < 10 || z < 10 || x > MAP - 20 || z > MAP - 20) continue;
+      const h = tb.h[colOf(x, z)];
+      let ok = true;
+      for (let dz = -2; dz <= 10 && ok; dz++) for (let dx = -4; dx <= 7 && ok; dx++) {
+        const c = colOf(x + dx, z + dz);
+        if (tb.h[c] !== h || wb.nodeAtCol(x + dx, z + dz) || wb.colBlocked[c]) ok = false;
+      }
+      if (ok) at = [x, h, z];
+    }
+    const [X, h0, Z] = at ?? [0, 0, 0];
+    const archer = gb.units.find((u) => u.alive && u.team === 0)!;
+    gb.setRole(archer, 'archer');
+    archer.armed = true;
+    archer.garb = GARB_OF.archer;
+    const stand = (q: Unit, x: number, y: number, z: number): void => {
+      q.task = null; q.path = null; q.seg = null;
+      q.cell = idx(Math.floor(x), y, Math.floor(z));
+      q.ox = 0; q.oz = 0;
+      q.x = x; q.y = y; q.z = z;
+      q.spawnT = 0; q.stun = 0; q.vx = 0; q.vz = 0;
+      q.hp = q.maxHp;
+    };
+    const mark = gb.spawnEnemy('scuttler', idx(X + 1, h0, Z + 3));
+    const out: string[] = [];
+    let allHit = at !== null;
+    let tall = 0;
+    for (const upTo of [3, 7]) {
+      for (; tall < upTo; tall++) for (let z = Z; z < Z + 9; z++) wb.addBuilt(BT.Stone, X, h0 + tall, z);
+      // Straight below, three cells along the foot, and at the foot on the other side of the wall.
+      for (const [name, ox, oz] of [['below', 1.35, 3.5], ['along', 1.35, 6.5], ['behind', -0.35, 3.5]] as const) {
+        let loosed = 0, hit = 0, stuck = 0;
+        const shots = Math.round(11 / TICK), land = Math.round(1.5 / TICK);
+        for (let i = 0; i < shots + land; i++) {
+          gb.clock = DAY_LEN + 20;
+          stand(mark, X + ox, h0, Z + oz);
+          mark.alive = true;
+          stand(archer, X + 0.5, h0 + tall, Z + 3.5);
+          archer.station = archer.cell;
+          archer.posted = true;
+          // At the end the bow is held, so that every arrow in the air has landed before the raider is moved.
+          if (i >= shots) archer.cd = 1;
+          gb.update(TICK);
+          for (const ev of wb.events) {
+            if (ev.t === 'fire' && ev.kind === 'arrow') loosed++;
+            else if (ev.t === 'projHit') hit++;
+            else if (ev.t === 'projStick') stuck++;
+          }
+          wb.events.length = 0;
+        }
+        out.push(`wall ${tall} high, ${name}: ${hit}/${loosed}${stuck ? `, ${stuck} in the wall` : ''}`);
+        if (loosed < 4 || hit !== loosed || stuck > 0) allHit = false;
+      }
+    }
+    check('an archer on a wall top hits a raider at the foot of the wall: straight below, along it, and on its other side', allHit, out.join('; '));
+    gb.phys.dispose();
+  }
+
   // ---- 7. a long soak with a fortified hold and heavier raids ---------------------------------
   g = camp(uncapped(new Game(seed + 1)));
   const b2x = g.world.beacon.x;

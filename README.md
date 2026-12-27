@@ -152,6 +152,7 @@ Needs Node 18 or newer (the two network tests and `sitecheck` need Node 21 or ne
   carry, Workshops, and every gather area, dig, mine, fill and levelling. The game shares the
   hands out over all of it as evenly as it can.
 - **Defence (`O`):** sets how many of the crew are halberdiers, knights, arbalists and archers.
+  The Work panel's top line says how many hands are armed, and so do no other work.
   In a narrow window Stores, Work and Defence show one at a time: opening one closes the others.
 - **Signs:** work that stands still says why, where it stands. A hand who cannot get on shows a
   small sign over their head, and so does the plan, the area or the workshop itself: what it is
@@ -256,8 +257,12 @@ What matters most:
   work or back from the dead. The rock feeds thirty hands. The hold is lost when the beacon
   falls.
 - Soldiers come in four trades, set in Defence (`O`). Each needs its arms from a bench, takes
-  them from a weapon rack and changes into the clothes of the trade; with no arms to be had
-  they build and carry.
+  them from a weapon rack and changes into the clothes of the trade. Until the arms are there
+  they work like everyone else, at the saw and the loom as well as the wall, and the Work panel
+  counts them; with the arms in hand they leave the work. So a hold whose every hand is set
+  down as a soldier still makes the planks its bows need.
+- Archers and arbalists on a wall lean out over its edge to shoot at what stands at its foot,
+  on either side and along it. From behind a second row of wall they cannot.
 
   | Soldier | Arms | What they do |
   | --- | --- | --- |

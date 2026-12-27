@@ -369,6 +369,7 @@ button:disabled {
   text-transform: none;
   color: var(--ink-dim);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Every place of work the keeper has marked out: one row each, and the list scrolls when it is long. */

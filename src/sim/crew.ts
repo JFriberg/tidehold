@@ -43,7 +43,15 @@ const TRADE_OF: Record<NodeKind, Role> = { tree: 'woodcutter', flax: 'forager', 
 const ANYTHING: readonly ResKind[] = ['stone', 'wood', 'logs', 'gravel', 'ore', 'brim', 'flax'];
 
 function trade(g: Game, u: Unit, role: Role): void {
-  if (u.role === role || isFighter(u.role)) return;
+  if (isFighter(u.role)) {
+    // One of the watch, at work while the arms are not there: the trade shows in the tool, the calling stays.
+    if (u.guise !== role) {
+      u.guise = role;
+      g.world.ev({ t: 'role', id: u.id });
+    }
+    return;
+  }
+  if (u.role === role) return;
   u.role = role;
   g.world.ev({ t: 'role', id: u.id });
 }
@@ -1013,10 +1021,7 @@ function pickArm(g: Game, u: Unit): boolean {
   const weapon = WEAPON_OF[u.role];
   let coming = 0;
   for (const o of g.units) if (o !== u && o.alive && o.team === 0 && o.role === u.role && o.task && o.task.t === 'arm') coming++;
-  if (g.res[weapon] <= coming) {
-    g.noWeapon(u);
-    return false;
-  }
+  if (g.res[weapon] <= coming) return false;
   u.task = { t: 'arm' };
   u.path = null;
   return true;
@@ -1068,10 +1073,28 @@ function pickArea(g: Game, u: Unit, a: WorkArea, more: ResKind | null): boolean 
  * carrying, the workshops, or one of the areas the keeper marked out - and with no job, or nothing left
  * to do at it, has nothing to do (and goes and sits by the beacon).
  */
+/** For so long a sign about the work itself stays up over one who also waits for arms, before the sign for the arms takes its place. */
+const SIGN_KEEP = 4;
+
 function chooseTask(g: Game, u: Unit): void {
-  // A fighter who has no arms yet (one with arms in hand is not here at all) builds and carries meanwhile.
+  chooseWork(g, u);
+  if (!isFighter(u.role) || u.armed) return;
+  // One of the watch whose arms are not there yet says what they are waiting for - when there is nothing else
+  // for them to do, and the work has not just said what it lacks itself. With work in hand the sign comes down.
+  const weapon = WEAPON_OF[u.role];
+  const mine = u.stuck === 'need' && u.stuckFor === weapon;
+  if (u.task) {
+    if (mine) u.stuck = '';
+  } else if (mine || !u.stuck || g.time - u.stuckT >= SIGN_KEEP) g.noWeapon(u);
+}
+
+function chooseWork(g: Game, u: Unit): void {
+  // A fighter who has no arms yet (one with arms in hand is not here at all) works like the rest meanwhile,
+  // at whatever the game has put them to - the saw as well as the wall - and goes for the arms once a rack has them.
+  // (They used to build and carry and nothing else: a hold whose every hand was set down for the watch sawed no
+  // planks, and so never made the bows it was waiting for.)
   const waiting = isFighter(u.role);
-  const job = waiting ? JOB_BUILD : u.job;
+  const job = u.job;
   const area = job >= AREA0 ? g.areas.get(job) : undefined;
   if (u.kit) {
     if (job === JOB_BUILD && pickBuild(g, u)) return;
@@ -1875,6 +1898,9 @@ function tickArm(g: Game, u: Unit, dt: number): void {
     const rack = g.storeBeside(u, weapon, false);
     if (rack && g.takeOut(rack, weapon, 1) > 0) {
       u.armed = true;
+      // The work they did meanwhile is somebody else's now.
+      u.job = JOB_IDLE;
+      u.jobT = g.time;
       // The trade's clothes go on with the arms, here at the rack.
       u.garb = GARB_OF[u.role];
       g.world.ev({ t: 'armed', id: u.id, x: u.x, y: u.y + 1.0, z: u.z, kind: weapon });
@@ -2025,6 +2051,61 @@ function tickGoto(g: Game, u: Unit, t: Extract<NonNullable<Unit['task']>, { t: '
 
 // ---- fighters -------------------------------------------------------------------------------------
 
+/** How far an archer leans towards the mark to shoot, and how far out over the edge of what they stand on: past the face of the wall below. */
+const LEAN = 0.45;
+const LEAN_OUT = 0.14;
+/** The eight ways to lean out over an edge: the four sides first, then the corners. */
+const LEAN_DIRS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+const AIM = { x: 0, z: 0 };
+
+/**
+ * Where one who shoots looses from to hit `e`: at eye height, leaned towards the mark - or, when the
+ * wall they stand on is in the way of that (a raider at its foot, or along it), leaned out over the
+ * edge on the mark's side, just past the wall's face, with a clear line down. The place is left in
+ * `AIM`. False: there is no clear line from where they stand.
+ */
+function aimFrom(g: Game, u: Unit, e: Unit, eyeY: number): boolean {
+  const ex = e.x - u.x, ez = e.z - u.z;
+  const ty = e.y + UNITS[e.kind].height * 0.6;
+  const lean = LEAN / Math.max(0.5, Math.hypot(ex, ez));
+  AIM.x = u.x + ex * lean;
+  AIM.z = u.z + ez * lean;
+  if (g.nav.los(AIM.x, eyeY, AIM.z, e.x, ty, e.z)) return true;
+  // Leaning out only helps against what is below.
+  if (e.y > u.y - 1) return false;
+  const w = g.world;
+  const cx = Math.floor(u.x), cz = Math.floor(u.z), ey = Math.floor(eyeY);
+  let done = 0;
+  for (let n = 0; n < LEAN_DIRS.length; n++) {
+    // The side most towards the mark first.
+    let best = -1;
+    let most = -1e9;
+    for (let i = 0; i < LEAN_DIRS.length; i++) {
+      if (done & (1 << i)) continue;
+      const d = (LEAN_DIRS[i][0] * ex + LEAN_DIRS[i][1] * ez) / (i < 4 ? 1 : Math.SQRT2);
+      if (d > most) {
+        most = d;
+        best = i;
+      }
+    }
+    done |= 1 << best;
+    // (Nobody leans away from the mark to hit it.)
+    if (most < 0) break;
+    const dx = LEAN_DIRS[best][0], dz = LEAN_DIRS[best][1];
+    const ox = dx === 0 ? u.x : dx > 0 ? cx + 1 + LEAN_OUT : cx - LEAN_OUT;
+    const oz = dz === 0 ? u.z : dz > 0 ? cz + 1 + LEAN_OUT : cz - LEAN_OUT;
+    // Out over open air, not into the stone beside them.
+    if (w.opaque(Math.floor(ox), ey, Math.floor(oz))) continue;
+    if (!g.nav.los(ox, eyeY, oz, e.x, ty, e.z)) continue;
+    AIM.x = ox;
+    AIM.z = oz;
+    return true;
+  }
+  AIM.x = u.x + ex * lean;
+  AIM.z = u.z + ez * lean;
+  return false;
+}
+
 function tickFighter(g: Game, u: Unit, dt: number): void {
   u.cd -= dt;
   u.idle = false;
@@ -2058,9 +2139,7 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
           const r = range + Math.min(4, Math.max(0, up) * 0.8);
           const d = Math.sqrt(d2 + up * up);
           if (d > r || d >= bd) return;
-          const h = UNITS[e.kind].height * 0.6;
-          const lean = 0.45 / Math.max(0.5, Math.sqrt(d2));
-          if (!g.nav.los(u.x + (e.x - u.x) * lean, eyeY, u.z + (e.z - u.z) * lean, e.x, e.y + h, e.z)) return;
+          if (!aimFrom(g, u, e, eyeY)) return;
           bd = d;
           best = e;
         });
@@ -2099,14 +2178,26 @@ function tickFighter(g: Game, u: Unit, dt: number): void {
       }
       faceTo(u, tgt.x, tgt.z, dt);
       if (u.cd <= 0) {
+        // The arrow leaves from where they sighted: leaned towards the mark, or out over the edge of the wall
+        // for one at its foot. (It used to leave from the middle of their cell, and struck the wall top on the way down.)
+        if (!aimFrom(g, u, tgt, eyeY)) {
+          // No clear line any more: hold the arrow, and look for another mark unless this one was pointed out.
+          u.cd = 0.2;
+          if (!u.forced) {
+            u.target = 0;
+            u.think = 0;
+          }
+          return;
+        }
+        const ax = AIM.x, az = AIM.z;
         const bolt = u.role === 'arbalist';
         u.cd = F.cd * (0.9 + g.rand() * 0.2);
         u.swing = bolt ? 0.5 : 0.35;
         const dist = Math.hypot(flat, dy);
         const T = dist / F.speed;
         const h = UNITS[tgt.kind].height * 0.55;
-        g.shoot(bolt ? PK_QUARREL : PK_ARROW, 0, u.x, eyeY, u.z, tgt.x + tgt.vx * T * 0.9, tgt.y + h, tgt.z + tgt.vz * T * 0.9, T, F.dmg, F.knock, 0);
-        g.world.ev({ t: 'fire', x: u.x, y: eyeY, z: u.z, kind: bolt ? 'quarrel' : 'arrow' });
+        g.shoot(bolt ? PK_QUARREL : PK_ARROW, 0, ax, eyeY, az, tgt.x + tgt.vx * T * 0.9, tgt.y + h, tgt.z + tgt.vz * T * 0.9, T, F.dmg, F.knock, 0);
+        g.world.ev({ t: 'fire', x: ax, y: eyeY, z: az, kind: bolt ? 'quarrel' : 'arrow' });
       }
       return;
     }

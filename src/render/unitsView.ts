@@ -63,6 +63,9 @@ const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true
 const ringMatFoe = new THREE.MeshBasicMaterial({ color: 0xff6a55, transparent: true, opacity: 0.95, depthWrite: false, fog: false });
 
 /** The crew and the raiders. Every figure is posed from a few instanced parts each frame. */
+/** The trade a hand is seen in: its own - or, for one of the watch whose arms are not there yet, that of the work they do meanwhile. */
+const seenAs = (u: Unit): Role => (isFighter(u.role) && !u.armed ? u.guise || 'builder' : u.role);
+
 export class UnitsView {
   readonly group = new THREE.Group();
   private readonly anims = new Map<number, Anim>();
@@ -243,7 +246,7 @@ export class UnitsView {
             const t = u.task;
             // Sawing, weaving and cutting flax are done bent over the work; the rest is a blow at a time.
             if (t !== null && t.t === 'craft') lean += 0.2 + 0.05 * Math.sin(u.work * 9.5);
-            else if (t !== null && t.t === 'gather' && u.role === 'forager') lean += 0.42 + 0.08 * Math.sin(u.work * 6);
+            else if (t !== null && t.t === 'gather' && seenAs(u) === 'forager') lean += 0.42 + 0.08 * Math.sin(u.work * 6);
             else lean += 0.26 * (1 - this.lift(u.work));
           }
           lean += 0.3 * strike;
@@ -333,8 +336,8 @@ export class UnitsView {
   }
 
   private crew(u: Unit, a: Anim, time: number, strike: number, windup: number, climbing: boolean, moving: boolean, jump: number): void {
-    // One of the watch who has no weapon yet works with a builder's hands and mallet (and in a builder's clothes).
-    const role = isFighter(u.role) && !u.armed ? 'builder' : u.role;
+    // One of the watch who has no weapon yet works like the rest, with the tool of the work they are at (and in its clothes).
+    const role = seenAs(u);
     const sw = Math.sin(a.phase) * a.walk;
     const breathe = Math.sin(time * 1.7 + u.seed * 9) * 0.04;
     const twoHanded = role === 'woodcutter' || role === 'quarrier' || role === 'miner';
@@ -478,7 +481,7 @@ export class UnitsView {
 
     const r = RIG;
     // The clothes follow the weapon: the watch's go on at the rack, and come off there when it is hung back.
-    const worn: Role = u.garb > 0 ? (GARB[u.garb] ?? 'builder') : isFighter(u.role) ? 'builder' : u.role;
+    const worn: Role = u.garb > 0 ? (GARB[u.garb] ?? 'builder') : isFighter(u.role) ? u.guise || 'builder' : u.role;
     this.put(this.body.get(worn)!, local(L, 0, 0, 0));
     this.put(this.leg, local(L, r.hipX, r.hipY, 0, legL));
     this.put(this.leg, local(L, -r.hipX, r.hipY, 0, legR));

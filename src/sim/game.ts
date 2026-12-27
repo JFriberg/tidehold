@@ -1701,6 +1701,8 @@ export class Game {
     }
     u.armed = false;
     const was = u.maxHp;
+    // Whoever is set down for the watch goes on being seen in the trade they were at, until the arms are there.
+    if (isFighter(role) && !isFighter(u.role)) u.guise = u.role;
     u.role = role;
     u.maxHp = isFighter(role) ? FIGHT[role].hp : UNITS.worker.hp;
     u.hp = Math.max(1, Math.round((u.hp / was) * u.maxHp));
@@ -1717,7 +1719,8 @@ export class Game {
   /**
    * Put one more of the crew under arms (+1), or one fewer (-1). Only the four fighting trades are set
    * by hand: all other work is divided by the game. A new fighter is taken from those with nothing to
-   * do first, and then from whoever has least in hand.
+   * do first, and then from whoever has least in hand - and stays at their work until there are arms
+   * for them. One fewer: whoever still waits for arms leaves the trade first, and stays at their work.
    */
   adjustRole(role: Role, delta: number): boolean {
     if (!isFighter(role)) return false;
@@ -1736,20 +1739,27 @@ export class Game {
         this.note('Nobody left to arm.', 'warn');
         return false;
       }
-      pick.job = JOB_IDLE;
       this.setRole(pick, role);
       this.workT = WORK.every;
       return true;
     }
     let pick: Unit | null = null;
+    let most = -1;
     for (const u of this.units) {
       if (!u.alive || u.team !== 0 || u.role !== role) continue;
-      if (!pick || (u.idle && !pick.idle)) pick = u;
+      const v = (u.armed ? 0 : 2) + (u.idle ? 1 : 0);
+      if (v > most) {
+        most = v;
+        pick = u;
+      }
     }
     if (!pick) return false;
-    this.setRole(pick, 'builder');
-    pick.job = JOB_IDLE;
-    pick.jobT = this.time;
+    if (!pick.armed && pick.job !== JOB_IDLE) this.setRole(pick, this.tradeOf(pick.job));
+    else {
+      this.setRole(pick, 'builder');
+      pick.job = JOB_IDLE;
+      pick.jobT = this.time;
+    }
     this.workT = WORK.every;
     return true;
   }
@@ -2037,7 +2047,7 @@ export class Game {
 
   /** Put a hand to a job. What it was about is let go; what it carries is taken to a store first. */
   setJob(u: Unit, job: number): void {
-    if (u.job === job || isFighter(u.role)) return;
+    if (u.job === job || fights(u)) return;
     // Whoever the keeper has sent somewhere goes there first, whatever work they are given meanwhile.
     const sent = u.task && u.task.t === 'goto' && u.task.order ? u.task : null;
     const way = sent ? u.path : null;
@@ -2051,7 +2061,13 @@ export class Game {
     u.think = Math.min(u.think, 0.1);
     u.lastNode = 0;
     const role = this.tradeOf(job);
-    if (u.role !== role) {
+    if (isFighter(u.role)) {
+      // Set down for the watch and still without arms: the calling stays, the work shows in the tool.
+      if (u.guise !== role) {
+        u.guise = role;
+        this.world.ev({ t: 'role', id: u.id });
+      }
+    } else if (u.role !== role) {
       u.role = role;
       this.world.ev({ t: 'role', id: u.id });
     }
@@ -2093,7 +2109,8 @@ export class Game {
     ];
     for (const a of this.areas.values()) jobs.push({ id: a.id, cap: Math.min(a.max, a.left), n: 0, x: (a.x0 + a.x1 + 1) / 2, z: (a.z0 + a.z1 + 1) / 2 });
     const pool: Unit[] = [];
-    for (const u of this.units) if (u.alive && u.team === 0 && !isFighter(u.role)) pool.push(u);
+    // (Everyone but those under arms: whoever was set down for the watch works until the arms are there.)
+    for (const u of this.units) if (u.alive && u.team === 0 && !fights(u)) pool.push(u);
     // Round and round: one hand to each job that can use another.
     let hands = pool.length;
     for (let any = true; any && hands > 0;) {
@@ -4638,10 +4655,17 @@ export class Game {
     for (const id of ids) {
       const u = this.byId.get(id);
       if (!u || !u.alive || u.team !== 0 || u.rag) continue;
-      if (isFighter(u.role) || u.carryN > 0 || u.kit) continue;
+      // (Those under arms keep their post; one who still waits for arms goes like the rest.)
+      if (fights(u) || u.carryN > 0 || u.kit) continue;
       releaseTask(this, u);
-      if (u.role !== trade[node.kind]) {
-        u.role = trade[node.kind];
+      const as = trade[node.kind];
+      if (isFighter(u.role)) {
+        if (u.guise !== as) {
+          u.guise = as;
+          this.world.ev({ t: 'role', id: u.id });
+        }
+      } else if (u.role !== as) {
+        u.role = as;
         this.world.ev({ t: 'role', id: u.id });
       }
       u.lastNode = node.id;

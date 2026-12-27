@@ -149,6 +149,11 @@ export interface Unit {
   jobT: number;
   /** What it wears: 0 a worker's clothes, 1 a guard's, 2 an archer's. It changes at the weapon rack - when the weapon is taken, and when it is hung back. */
   garb: number;
+  /**
+   * One of the watch whose arms are not there yet works like the rest meanwhile: this is the trade it is
+   * seen in while it does (its `role` stays the calling it was set down for). Not set in holds saved before there was one.
+   */
+  guise: Role;
   /** The seat by the beacon it is heading for or sitting on with nothing to do (a cell), or -1. */
   seat: number;
   /** Sitting on its stool. */
@@ -185,7 +190,7 @@ export function makeUnit(id: number, kind: UnitKind, team: number, cell: number,
     cd: rand() * 0.5, think: rand() * 0.4, stun: 0, spawnT: 0, target: 0, forced: false, breakId: 0, station: -1, posted: false, postT: 0,
     rag: false, ragT: 0, ragFromY: 0, qx: 0, qy: 0, qz: 0, qw: 1,
     work: 0, swing: 0, hurt: 0, navV: 0, idle: false, lastNode: 0, burn: false, seed: rand(), repath: 0, slow: 0, gloom: 0, spare: 0, wait: 0, careful: false, kitHp: 0,
-    job: 0, jobT: 0, garb: 0, seat: -1, sat: false, inside: false, name: '', cube: false, src: -1, stuck: '', stuckFor: null, stuckT: -100,
+    job: 0, jobT: 0, garb: 0, guise: 'builder', seat: -1, sat: false, inside: false, name: '', cube: false, src: -1, stuck: '', stuckFor: null, stuckT: -100,
   };
 }
 

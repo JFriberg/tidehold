@@ -261,7 +261,7 @@ export class Hud {
       // Clicking the name selects everyone at that work.
       row.querySelector('.name')!.addEventListener('click', () => {
         const at = def.key === 'build' ? JOB_BUILD : def.key === 'craft' ? JOB_CRAFT : -1;
-        const ids = this.game.units.filter((u) => u.alive && u.team === 0 && (at < 0 ? u.role === def.key : u.job === at && !isFighter(u.role))).map((u) => u.id);
+        const ids = this.game.units.filter((u) => u.alive && u.team === 0 && (at < 0 ? u.role === def.key : u.job === at && !fights(u))).map((u) => u.id);
         this.controls.select(ids);
         this.host.sfx('click');
       });
@@ -1354,7 +1354,7 @@ export class Hud {
       return u.station >= 0 ? 'Holding a post' : 'Standing watch';
     }
     if (t?.t === 'arm') return isFighter(u.role) ? `Fetching ${RES_ONE_A[WEAPON_OF[u.role]]} from a rack` : 'Fetching arms from a rack';
-    if (!t) return g.sheltering ? 'Sheltering' : 'Looking for work';
+    if (!t) return g.sheltering ? 'Sheltering' : isFighter(u.role) ? `Waiting for ${RES_ONE_A[WEAPON_OF[u.role]]}` : 'Looking for work';
     switch (t.t) {
       case 'build': {
         const bp = g.world.blocks[t.bp];
@@ -1545,15 +1545,17 @@ export class Hud {
       }
     }
     this.updateAreas();
-    const sum = `${g.crew} hands${g.housed > 0 ? ` · ${g.housed} in the tower` : g.jobCrew.idle > 0 ? ` · ${g.jobCrew.idle} idle` : ''}`;
-    const sumEl = $('work-sum');
-    if (sumEl.textContent !== sum) sumEl.textContent = sum;
     // Under arms, and of those how many still wait for theirs: on the Defence button and in its panel.
     let guards = 0, bare = 0;
     for (const f of FIGHTERS) {
       guards += g.countRole(f);
       bare += g.unarmed(f);
     }
+    // (Whoever has arms does no other work: the Work panel says how many that is. Those still waiting for theirs work on.)
+    // (One line, whatever the numbers: "30 hands · 12 armed · 14 inside" is the longest it gets.)
+    const sum = `${g.crew} hands${guards > bare ? ` · ${guards - bare} armed` : ''}${g.housed > 0 ? ` · ${g.housed} inside` : g.jobCrew.idle > 0 ? ` · ${g.jobCrew.idle} idle` : ''}`;
+    const sumEl = $('work-sum');
+    if (sumEl.textContent !== sum) sumEl.textContent = sum;
     const defSum = guards === 0 ? 'nobody' : bare > 0 ? `${guards - bare} armed · ${bare} waiting` : `${guards} armed`;
     const defEl = $('def-sum');
     if (defEl.textContent !== defSum) defEl.textContent = defSum;
